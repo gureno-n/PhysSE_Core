@@ -1,0 +1,211 @@
+using System;
+using System.Collections.Generic;
+
+namespace PhysSE.Core
+{
+    /// <summary>
+    /// LLM 汎用レシピを構成する 14 種のハイブリッド原子音響プリミティブ（DSP 8種＋実物理素材 2種＋機構 4種）。
+    /// 既存プリセットに存在しない未知の音（SF・ファンタジー・日常フォーリー等）を
+    /// 最小トークンのタイムライン構造でリアルタイム合成するための基底要素。
+    /// </summary>
+    public enum AtomicPrimitiveKind
+    {
+        /// <summary>0.4〜8ms の超短トランジェント（スイッチ・ラッチ・火花・歯噛み）。</summary>
+        HardClick = 0,
+        /// <summary>最大6モードの減衰共鳴体（金属・木・ガラス・結晶・鐘・筐体）。</summary>
+        ModalBody = 1,
+        /// <summary>帯域スイープ付き表面摩擦・スティックスリップ（錆蝶番・擦れ・抜刀・布）。</summary>
+        FrictionSlide = 2,
+        /// <summary>気流ノイズ＋カルマン渦ホイッスル（風切り・スイング・蒸気・プラズマ唸り）。</summary>
+        VortexTone = 3,
+        /// <summary>非対称 Friedlander 衝撃波＋低域ピッチドロップ（爆発・打撃・扉閉・重低音）。</summary>
+        ShockPulse = 4,
+        /// <summary>Minnaert 型高速ピッチスイープ共鳴（気泡・水滴・レーザー・UI ブリップ）。</summary>
+        BubbleChirp = 5,
+        /// <summary>ポアソン〜準周期の微小粒子列（炭酸泡・ジッパー歯・焚き火・砂利・電弧）。</summary>
+        GrainBurst = 6,
+        /// <summary>倍音・FM・SVF 搭載の汎用トーン発振器（SF チャージ・シールド・警報・魔法）。</summary>
+        TonalOsc = 7,
+        /// <summary>既存 MaterialLibrary + ModalSynthesizer を直接呼び出す実物理剛体衝突（鉄・木・石・ガラス等）。</summary>
+        MaterialImpact = 8,
+        /// <summary>既存 MaterialLibrary + FrictionSynthesizer を直接呼び出す実物理粗面摩擦・軋み（錆鉄門・木擦れ等）。</summary>
+        MaterialFriction = 9,
+        /// <summary>機構ラッチ・カム・ストップ衝撃（超急峻ハードクリック＋微小バウンス＋過減衰筐体質量）。</summary>
+        MechLatch = 10,
+        /// <summary>高速金属レール・ピストン・シリンダー摺動（狭い共振ピークのない乾いた広帯域金属擦れ）。</summary>
+        RailSlide = 11,
+        /// <summary>実物理 Modal 歯車クリック連打（金庫ダイヤル・ゼンマイ巻き・クロスボウ弦引き・チェーン）。</summary>
+        RatchetTrain = 12,
+        /// <summary>分散チャープ金属コイルバネ共鳴（リコイルスプリング・バネ罠・ドアストッパー・張力解放）。</summary>
+        CoilSpring = 13
+    }
+
+    /// <summary>
+    /// 汎用レシピ内の 1 タイムラインレイヤー（フラット・省略可能設計）。
+    /// </summary>
+    [Serializable]
+    public sealed class AtomicLayer
+    {
+        /// <summary>使用する原子プリミティブ種別。</summary>
+        public AtomicPrimitiveKind Kind = AtomicPrimitiveKind.ModalBody;
+        /// <summary>開始時刻 [秒]。</summary>
+        public float TimeSec = 0f;
+        /// <summary>持続時間 [秒]。</summary>
+        public float DurationSec = 0.25f;
+        /// <summary>レイヤー音量（線形 0.0〜3.0）。</summary>
+        public float Gain = 0.8f;
+        /// <summary>ステレオ定位 (-1.0=左, 0.0=中央, +1.0=右)。</summary>
+        public float Pan = 0f;
+
+        /// <summary>開始中心周波数 [Hz]。</summary>
+        public float FreqStartHz = 440f;
+        /// <summary>終了中心周波数 [Hz]（0 以下の場合は FreqStartHz と同一）。</summary>
+        public float FreqEndHz = 0f;
+
+        /// <summary>アタック時間 [ms]。</summary>
+        public float AttackMs = 3.0f;
+        /// <summary>減衰時間定数 [ms]（GrainBurst では 1 粒の長さ [ms]）。</summary>
+        public float DecayMs = 80.0f;
+        /// <summary>フィルタ Q / 共鳴鋭さ (0.4〜32.0)。</summary>
+        public float Q = 2.5f;
+
+        /// <summary>非調和度 (0.0=調和倍音, 0.5=板・木, 1.0=金属鐘・結晶 / TonalOsc では FM 比)。</summary>
+        public float Inharmonicity = 0.25f;
+        /// <summary>表面粗さ・ノイズ配合・粒ジッター (0.0〜1.0)。</summary>
+        public float Roughness = 0.25f;
+        /// <summary>非線形ドライブ・倍音飽和 (0.0〜1.0)。</summary>
+        public float Drive = 0.0f;
+
+        /// <summary>GrainBurst 開始時の発生密度 [回/秒]。</summary>
+        public float RateStartHz = 40f;
+        /// <summary>GrainBurst 終了時の発生密度 [回/秒]（0 以下の場合は RateStartHz と同一）。</summary>
+        public float RateEndHz = 0f;
+        /// <summary>GrainBurst の規則性 (0.0=完全ランダム/ポアソン, 1.0=規則的クロック/ジッパー)。</summary>
+        public float Regularity = 0.2f;
+
+        /// <summary>AM/FM 変調周波数 [Hz]（0 で無効）。</summary>
+        public float ModRateHz = 0f;
+        /// <summary>AM/FM 変調深さ (0.0〜1.0)。</summary>
+        public float ModDepth = 0f;
+
+        // --- ハイブリッド実物理素材レイヤー用 (MaterialImpact / MaterialFriction) ---
+        /// <summary>物体Aの実物理素材（MaterialLibrary 20素材）。</summary>
+        public MaterialId MaterialA = MaterialId.Steel;
+        /// <summary>物体Bの実物理素材（MaterialLibrary 20素材）。</summary>
+        public MaterialId MaterialB = MaterialId.Steel;
+        /// <summary>物体Aの形状。</summary>
+        public ShapeKind ShapeA = ShapeKind.Plate;
+        /// <summary>物体Bの形状。</summary>
+        public ShapeKind ShapeB = ShapeKind.Box;
+        /// <summary>物体Aの代表サイズ [mm] (1〜3000)。</summary>
+        public float SizeAMm = 220f;
+        /// <summary>物体Bの代表サイズ [mm] (1〜3000)。</summary>
+        public float SizeBMm = 1000f;
+        /// <summary>衝突速度またはスライド速度 [m/s]。</summary>
+        public float SpeedMs = 3.0f;
+        /// <summary>硬さ (0〜1、負値で素材デフォルト自動使用)。</summary>
+        public float Hardness = -1f;
+        /// <summary>共鳴長 (0〜1、負値で素材デフォルト自動使用)。</summary>
+        public float Resonance = -1f;
+
+        public AtomicLayer Clone()
+        {
+            return new AtomicLayer
+            {
+                Kind = Kind,
+                TimeSec = TimeSec,
+                DurationSec = DurationSec,
+                Gain = Gain,
+                Pan = Pan,
+                FreqStartHz = FreqStartHz,
+                FreqEndHz = FreqEndHz,
+                AttackMs = AttackMs,
+                DecayMs = DecayMs,
+                Q = Q,
+                Inharmonicity = Inharmonicity,
+                Roughness = Roughness,
+                Drive = Drive,
+                RateStartHz = RateStartHz,
+                RateEndHz = RateEndHz,
+                Regularity = Regularity,
+                ModRateHz = ModRateHz,
+                ModDepth = ModDepth,
+                MaterialA = MaterialA,
+                MaterialB = MaterialB,
+                ShapeA = ShapeA,
+                ShapeB = ShapeB,
+                SizeAMm = SizeAMm,
+                SizeBMm = SizeBMm,
+                SpeedMs = SpeedMs,
+                Hardness = Hardness,
+                Resonance = Resonance
+            };
+        }
+    }
+
+    /// <summary>
+    /// LLM またはゲームロジックが生成する汎用音響レシピ DTO。
+    /// Pure C# (C# 9.0) で UnityEngine 非依存。
+    /// </summary>
+    [Serializable]
+    public sealed class AtomicRecipe
+    {
+        public string Name = "Untitled Atomic Recipe";
+        /// <summary>総尺 [秒]（0 以下の場合は全レイヤー終了時刻＋余韻から自動算出）。</summary>
+        public float DurationSec = 0f;
+        /// <summary>全体テンポ倍率 (0.25〜4.0)。大きいほど速い。</summary>
+        public float TempoScale = 1.0f;
+        /// <summary>全体ピッチ倍率 (0.25〜4.0)。ゲーム内の個体差バリエーション生成に有用。</summary>
+        public float PitchScale = 1.0f;
+        /// <summary>決定論的乱数シード。</summary>
+        public int Seed = 1024;
+        /// <summary>出力サンプルレート [Hz]。</summary>
+        public int SampleRate = 48000;
+        /// <summary>出力チャンネル数 (1=モノラル, 2=ステレオ)。</summary>
+        public int Channels = 2;
+
+        /// <summary>任意の 1D 音響管・筐体空洞共鳴（LengthM <= 0.002m でバイパス）。</summary>
+        public CavityParams Cavity = new CavityParams();
+        /// <summary>任意の軽量ステレオ拡散リバーブ配合量 (0.0〜1.0)。</summary>
+        public float ReverbMix = 0.0f;
+        /// <summary>リバーブ残響時間 RT60 [秒] (0.15〜4.0)。</summary>
+        public float ReverbRt60Sec = 0.8f;
+
+        public bool AutoNormalize = true;
+        public float TargetPeakDb = -1.0f;
+        public bool TrimSilence = true;
+
+        public List<AtomicLayer> Layers = new List<AtomicLayer>();
+
+        public AtomicRecipe Clone()
+        {
+            var copy = new AtomicRecipe
+            {
+                Name = Name,
+                DurationSec = DurationSec,
+                TempoScale = TempoScale,
+                PitchScale = PitchScale,
+                Seed = Seed,
+                SampleRate = SampleRate,
+                Channels = Channels,
+                Cavity = (Cavity ?? new CavityParams()).Clone(),
+                ReverbMix = ReverbMix,
+                ReverbRt60Sec = ReverbRt60Sec,
+                AutoNormalize = AutoNormalize,
+                TargetPeakDb = TargetPeakDb,
+                TrimSilence = TrimSilence,
+                Layers = new List<AtomicLayer>()
+            };
+
+            if (Layers != null)
+            {
+                for (int i = 0; i < Layers.Count; i++)
+                {
+                    if (Layers[i] != null)
+                        copy.Layers.Add(Layers[i].Clone());
+                }
+            }
+            return copy;
+        }
+    }
+}

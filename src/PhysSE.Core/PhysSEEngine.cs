@@ -1,0 +1,927 @@
+using System;
+using System.Diagnostics;
+
+namespace PhysSE.Core
+{
+    public sealed class AmbientScatterLayer
+    {
+        public PhysSESceneState State { get; set; }
+        public float Weight { get; set; } = 1.0f;
+        public float? MinDistanceM { get; set; }
+        public float? MaxDistanceM { get; set; }
+        public float? MinElevationDeg { get; set; }
+        public float? MaxElevationDeg { get; set; }
+    }
+
+    public sealed class RenderResult
+    {
+        public float[] Samples { get; }
+        public int Channels { get; }
+        public int SampleRate { get; }
+        public int FrameCount => Channels > 0 ? Samples.Length / Channels : 0;
+        public float DurationSec => SampleRate > 0 ? (float)FrameCount / SampleRate : 0f;
+        public float PeakLinear { get; }
+        public float PeakDb { get; }
+        public float RmsDb { get; }
+        public bool WasSoftLimited { get; }
+        public SimulationTimeline Timeline { get; }
+        public double RenderTimeMs { get; }
+        public float TrimLeadOffsetSec { get; }
+
+        public RenderResult(
+            float[] samples,
+            int channels,
+            int sampleRate,
+            float peakLinear,
+            float rmsLinear,
+            bool wasSoftLimited,
+            SimulationTimeline timeline,
+            double renderTimeMs,
+            float trimLeadOffsetSec = 0f)
+        {
+            Samples = samples;
+            Channels = channels;
+            SampleRate = sampleRate;
+            PeakLinear = peakLinear;
+            PeakDb = MathEx.LinearToDb(peakLinear);
+            RmsDb = MathEx.LinearToDb(rmsLinear);
+            WasSoftLimited = wasSoftLimited;
+            Timeline = timeline;
+            RenderTimeMs = renderTimeMs;
+            TrimLeadOffsetSec = trimLeadOffsetSec;
+        }
+    }
+
+    public sealed class PhenomenonDescriptor
+    {
+        public PhenomenonId Id { get; }
+        public string SnakeCaseId { get; }
+        public string Status { get; }
+        public bool SupportsGenerateMaterial { get; }
+        public string Description { get; }
+
+        public PhenomenonDescriptor(
+            PhenomenonId id,
+            string snakeCaseId,
+            string status,
+            bool supportsGenerateMaterial,
+            string description)
+        {
+            Id = id;
+            SnakeCaseId = snakeCaseId;
+            Status = status;
+            SupportsGenerateMaterial = supportsGenerateMaterial;
+            Description = description;
+        }
+    }
+
+    /// <summary>
+    /// シーン状態 DTO から決定論的に物理音響波形を生成するメインファサード。
+    /// </summary>
+    public static class PhysSEEngine
+    {
+        /// <summary>
+        /// Core・MCP tools/list・inspect_capabilities で単一共有する物理現象の公式カタログ。
+        /// </summary>
+        public static readonly System.Collections.Generic.IReadOnlyList<PhenomenonDescriptor> PhenomenaCatalog =
+            new System.Collections.ObjectModel.ReadOnlyCollection<PhenomenonDescriptor>(new[]
+            {
+                new PhenomenonDescriptor(PhenomenonId.ContactFluid, "contact_fluid", "supported", true, "2物体衝突・摩擦・転がり・脆性破壊・統一水流体音響"),
+                new PhenomenonDescriptor(PhenomenonId.FlowingWater, "flowing_water", "planned", false, "物体B傾斜角 (slopeDeg) に応じた連続流水モデル（予約枠・未実装）"),
+                new PhenomenonDescriptor(PhenomenonId.AirWind, "air_wind", "supported", true, "風切り音・気流乱流・カルマン渦放出モデル"),
+                new PhenomenonDescriptor(PhenomenonId.BalloonBurst, "balloon_burst", "supported", true, "膜破裂・急激膨張圧力波モデル"),
+                new PhenomenonDescriptor(PhenomenonId.FlameCombustion, "flame_combustion", "supported", true, "燃焼音・爆燃・連続パルス燃焼モデル"),
+                new PhenomenonDescriptor(PhenomenonId.PaperSheet, "paper_sheet", "supported", true, "紙・シートのめくり／折れ／裂けモデル"),
+                new PhenomenonDescriptor(PhenomenonId.SpringRatchet, "spring_ratchet", "supported", true, "ばね・ラチェット機構モデル"),
+                new PhenomenonDescriptor(PhenomenonId.SizzleCut, "sizzle_cut", "supported", true, "揚げ物・焼き音・切断モデル"),
+                new PhenomenonDescriptor(PhenomenonId.CompoundAction, "compound_action", "supported", true, "複合ステップ物理アクションモデル"),
+                new PhenomenonDescriptor(PhenomenonId.AtomicRecipe, "atomic_recipe", "dedicated_tool", false, "14プリミティブ原子レシピ（MCP では synthesize_recipe ツールを使用）")
+            });
+
+        public static string GetPhenomenonSnakeCase(PhenomenonId id)
+        {
+            for (int i = 0; i < PhenomenaCatalog.Count; i++)
+            {
+                if (PhenomenaCatalog[i].Id == id)
+                    return PhenomenaCatalog[i].SnakeCaseId;
+            }
+            return "contact_fluid";
+        }
+
+        public static void ValidateRenderablePhenomenon(PhenomenonId phenomenon)
+        {
+            if (phenomenon == PhenomenonId.FlowingWater)
+            {
+                throw new NotSupportedException(
+                    "物理現象 'flowing_water' は将来の PhysSE.Core 拡張向け予約枠であり未実装です。");
+            }
+            if (!Enum.IsDefined(typeof(PhenomenonId), phenomenon))
+            {
+                throw new ArgumentOutOfRangeException(nameof(phenomenon), $"未定義の物理現象です: '{phenomenon}'");
+            }
+        }
+        /// <summary>
+        /// UI の 3 モード（Single / Compound / Ambient）と現象指定・散乱フラグを整合させ、
+        /// 実行すべき正規化モードを解決する。後方互換のため、明示フラグや連続現象が指定された場合は適切に昇格する。
+        /// </summary>
+        public static SynthesisMode ResolveEffectiveMode(PhysSESceneState state)
+        {
+            if (state == null) return SynthesisMode.Single;
+
+            if (state.Simulation != null && state.Simulation.EnableAmbientScatter)
+                return SynthesisMode.Ambient;
+
+            if (state.SynthesisMode == SynthesisMode.Ambient)
+                return SynthesisMode.Ambient;
+
+            if (state.Phenomenon == PhenomenonId.AirWind)
+                return SynthesisMode.Ambient;
+
+            if (state.Phenomenon == PhenomenonId.FlameCombustion
+                && !CombustionSynthesizer.IsSingleShot(state.Phenomenon, state.Combustion))
+                return SynthesisMode.Ambient;
+
+            if (state.Phenomenon == PhenomenonId.CompoundAction
+                && state.CompoundAction != null
+                && state.CompoundAction.ActionType == CompoundActionKind.FishSizzle)
+                return SynthesisMode.Ambient;
+
+            if (state.SynthesisMode == SynthesisMode.Compound)
+                return SynthesisMode.Compound;
+
+            if (state.Phenomenon == PhenomenonId.CompoundAction
+                || state.Phenomenon == PhenomenonId.AtomicRecipe
+                || state.Phenomenon == PhenomenonId.PaperSheet
+                || state.Phenomenon == PhenomenonId.SizzleCut)
+                return SynthesisMode.Compound;
+
+            if (state.Phenomenon == PhenomenonId.SpringRatchet)
+            {
+                bool hasRatchet = state.SpringRatchet != null
+                    && state.SpringRatchet.RatchetMix > 1e-3f
+                    && (state.SpringRatchet.TeethRateStartHz > 0.1f || state.SpringRatchet.TeethRateEndHz > 0.1f);
+                return hasRatchet ? SynthesisMode.Compound : SynthesisMode.Single;
+            }
+
+            return SynthesisMode.Single;
+        }
+
+
+        /// <summary>
+        /// LLM 汎用レシピ（原子プリミティブ列）を最小オーバーヘッドで直接レンダリングする高速エントリポイント。
+        /// リアルタイムゲーム内生成・NativeAOT/DLL 組み込み・MCP ツールから直接呼び出し可能。
+        /// </summary>
+        public static RenderResult RenderRecipe(AtomicRecipe recipe)
+        {
+            if (recipe == null) throw new ArgumentNullException(nameof(recipe));
+
+            var sw = Stopwatch.StartNew();
+            int sampleRate = MathEx.Clamp(recipe.SampleRate, 22050, 96000);
+            int requestedChannels = recipe.Channels <= 1 ? 1 : 2;
+            int channels = requestedChannels;
+            float durationSec = AtomicRecipeSynthesizer.EstimateDurationSec(recipe);
+            long totalFrames64 = Math.Max(16L, (long)Math.Ceiling((double)durationSec * sampleRate));
+            AudioProcessor.ValidatePcmBufferBudget(totalFrames64, channels, AudioProcessor.MaxPcmBudgetBytes, "RenderRecipe 出力バッファ");
+            int totalFrames = (int)totalFrames64;
+
+            float[] buffer = new float[checked(totalFrames * channels)];
+            AtomicRecipeSynthesizer.Synthesize(buffer, channels, sampleRate, recipe);
+
+            float revMix = MathEx.Clamp01(MathEx.Sanitize(recipe.ReverbMix, 0f));
+            if (revMix > 0.005f)
+            {
+                float rt60 = MathEx.Clamp(MathEx.Sanitize(recipe.ReverbRt60Sec, 0.8f), 0.15f, 4.0f);
+                buffer = AudioProcessor.ApplySpatialReverb(
+                    buffer,
+                    ref channels,
+                    sampleRate,
+                    rt60Sec: rt60,
+                    preDelayMs: 12f,
+                    damping: 0.42f,
+                    diffusion: 0.78f,
+                    stereoWidth: requestedChannels == 2 ? 0.85f : 0f,
+                    wetMix: revMix,
+                    dryMix: 1.0f,
+                    extendTail: true);
+
+                // 直接 API で channels=1 かつ残響指定された場合もモノ出力契約を維持する
+                if (requestedChannels == 1 && channels != 1)
+                {
+                    buffer = AudioProcessor.ConvertChannels(buffer, ref channels, 1);
+                }
+            }
+
+            var export = new ExportSettings
+            {
+                SampleRate = sampleRate,
+                BitDepth = WavBitDepth.Pcm16,
+                UsagePreset = requestedChannels == 1 ? ExportUsagePreset.VRChatSpatialMonoDry : ExportUsagePreset.StandaloneStereoWet,
+                AutoNormalize = recipe.AutoNormalize,
+                TargetPeakDb = MathEx.Clamp(MathEx.Sanitize(recipe.TargetPeakDb, -1.0f), -18f, -0.1f),
+                OutputGainDb = 0f,
+                TrimSilence = recipe.TrimSilence
+            };
+
+            float[] finalSamples = AudioPostProcessor.Process(
+                buffer,
+                channels,
+                sampleRate,
+                export,
+                out float peakLinear,
+                out float rmsLinear,
+                out bool wasLimited,
+                out float trimLeadOffsetSec,
+                bypassTrimSilence: !recipe.TrimSilence,
+                bypassLeadingFade: true);
+
+            var timeline = new SimulationTimeline
+            {
+                PredictedImpactPoint = Vec3.Zero,
+                PredictedImpactTimeSec = 0f,
+                AudioActivityEndSec = (float)(finalSamples.Length / Math.Max(1, channels)) / sampleRate
+            };
+
+            sw.Stop();
+            return new RenderResult(finalSamples, channels, sampleRate, peakLinear, rmsLinear, wasLimited, timeline, sw.Elapsed.TotalMilliseconds, trimLeadOffsetSec);
+        }
+
+        public static RenderResult Render(PhysSESceneState state)
+        {
+            if (state == null) throw new ArgumentNullException(nameof(state));
+            ValidateRenderablePhenomenon(state.Phenomenon);
+
+            var sw = Stopwatch.StartNew();
+            SynthesisMode effectiveMode = ResolveEffectiveMode(state);
+
+            // Ambient モード: 粒子散布 (Scatter) または連続環境合成 (AirWind / 連続燃焼 / Sizzle) を統一出口で処理
+            if (effectiveMode == SynthesisMode.Ambient && state.Simulation.EnableAmbientScatter)
+                return RenderAmbientScatter(state, sw);
+
+            if (state.Phenomenon == PhenomenonId.AtomicRecipe)
+            {
+                var recipe = (state.AtomicRecipe ?? new AtomicRecipe()).Clone();
+                bool recipeForceMonoDry = state.Export.UsagePreset == ExportUsagePreset.VRChatSpatialMonoDry;
+                recipe.SampleRate = MathEx.Clamp(state.Export.SampleRate, 22050, 96000);
+                recipe.Channels = recipeForceMonoDry ? 1 : 2;
+                if (recipeForceMonoDry)
+                    recipe.ReverbMix = 0f;
+                recipe.Seed = state.Simulation.Seed;
+                recipe.AutoNormalize = state.Export.AutoNormalize;
+                recipe.TargetPeakDb = state.Export.TargetPeakDb;
+                recipe.TrimSilence = state.Export.TrimSilence;
+                if (state.Cavity != null && state.Cavity.LengthM > CavityResonator.BypassLengthThresholdM
+                    && (recipe.Cavity == null || recipe.Cavity.LengthM <= CavityResonator.BypassLengthThresholdM))
+                {
+                    recipe.Cavity = state.Cavity.Clone();
+                }
+                return RenderRecipe(recipe);
+            }
+
+            if (state.Phenomenon != PhenomenonId.ContactFluid)
+            {
+                return RenderNonContactPhenomenon(state, sw, effectiveMode);
+            }
+
+            int sampleRate = MathEx.Clamp(state.Export.SampleRate, 22050, 96000);
+            float baseDurationSec = MathEx.Clamp(state.Simulation.DurationSec, 0.3f, 20.0f);
+
+            var timeline = PhysicsTrajectoryEvaluator.Evaluate(state);
+            var defA = MaterialLibrary.Get(state.BodyA.Material);
+            var defB = MaterialLibrary.Get(state.BodyB.Material);
+            bool hasWater = defA.IsLiquid || defB.IsLiquid;
+
+            // 全物理イベント（破壊・飛沫・流体波揺れ・床バウンド・転がり・金属余韻・空洞共鳴）が完全に鎮まるまで録音長を自動拡張
+            float requiredTailSec = ComputeRequiredDryTailSec(state, timeline, defA, defB, hasWater);
+            float durationSec = state.Export.TrimSilence
+                ? MathEx.Clamp(Math.Max(baseDurationSec, requiredTailSec), 0.3f, 20.0f)
+                : baseDurationSec;
+            int totalSamples = (int)(durationSec * sampleRate);
+
+            float[] dryMono = new float[totalSamples];
+
+            bool hasPhysicalFracture = state.Simulation.EnableDebrisOrSplash
+                                       && timeline.PhysicalFractureSeverity > 0.001f
+                                       && timeline.FracturedBodyIndex >= 0;
+            float resSup = MathEx.Clamp01(state.Simulation.ResonanceSuppression);
+            float bubbleSup = MathEx.Clamp01(state.Simulation.BubbleToneSuppression);
+
+            // 1. 衝突イベント合成（剛体モーダル＋物理破壊クラック＋流体シミュレーション）
+            for (int i = 0; i < timeline.Impacts.Count; i++)
+            {
+                var ev = timeline.Impacts[i];
+                int evSeed = state.Simulation.Seed + i * 131;
+                ModalSynthesizer.SynthesizeImpactPair(dryMono, sampleRate, ev, state.BodyA, state.BodyB, evSeed, resSup);
+                if (hasWater && i == 0)
+                {
+                    WaterSynthesizer.SynthesizeWaterImpact(dryMono, sampleRate, ev, state.BodyA, state.BodyB, state.Simulation.DebrisAmount, evSeed + 503, resSup, bubbleSup);
+                }
+                else if (i == 0 && hasPhysicalFracture)
+                {
+                    DebrisSynthesizer.SynthesizeFractureCrack(dryMono, sampleRate, ev, state.BodyA, state.BodyB, state.Simulation.DebrisAmount, timeline.PhysicalFractureSeverity, timeline.FracturedBodyIndex, evSeed + 701);
+                    DebrisSynthesizer.SynthesizeMicroDebrisCloud(dryMono, sampleRate, ev, state.BodyA, state.BodyB, state.Simulation.DebrisAmount, timeline.PhysicalFractureSeverity, timeline.FracturedBodyIndex, evSeed + 907);
+                }
+            }
+
+            // 衝突音OFFでも物理破壊が発生している場合はクラック＆微細破片雲を発生させる
+            if (timeline.Impacts.Count == 0 && !hasWater && hasPhysicalFracture)
+            {
+                float fracSpeed = Math.Max(0.5f, (timeline.EffectiveVelocityA - timeline.EffectiveVelocityB).Length);
+                var fracEv = new ImpactEvent(timeline.PredictedImpactTimeSec, timeline.PredictedImpactPoint, Vec3.UnitY, fracSpeed, 0f, 1.0f);
+                DebrisSynthesizer.SynthesizeFractureCrack(dryMono, sampleRate, fracEv, state.BodyA, state.BodyB, state.Simulation.DebrisAmount, timeline.PhysicalFractureSeverity, timeline.FracturedBodyIndex, state.Simulation.Seed + 701);
+                DebrisSynthesizer.SynthesizeMicroDebrisCloud(dryMono, sampleRate, fracEv, state.BodyA, state.BodyB, state.Simulation.DebrisAmount, timeline.PhysicalFractureSeverity, timeline.FracturedBodyIndex, state.Simulation.Seed + 907);
+            }
+
+            // 1b. 床面衝突イベント合成（物体Bと同期した物理床での落下・再バウンド）
+            // 物体Aが強く脆性破壊した場合は「割れずに残った本体」の床バウンドを抑制し、破片散乱との二重鳴りを防ぐ
+            if (state.Room.EnableFloor && timeline.FloorImpacts.Count > 0)
+            {
+                float intactScale = (hasPhysicalFracture && timeline.FracturedBodyIndex == 0)
+                    ? MathEx.Clamp01(1.0f - timeline.PhysicalFractureSeverity * 2.8f)
+                    : 1.0f;
+                if (intactScale > 0.08f)
+                {
+                    var floorBody = state.CreateSyncedFloorBodyParams();
+                    for (int i = 0; i < timeline.FloorImpacts.Count; i++)
+                    {
+                        var fev = timeline.FloorImpacts[i];
+                        var scaledFev = intactScale < 0.999f
+                            ? new ImpactEvent(fev.TimeSec, fev.Position, fev.Normal, fev.NormalSpeed, fev.TangentialSpeed, fev.ImpulseScale * intactScale)
+                            : fev;
+                        ModalSynthesizer.SynthesizeImpactPair(dryMono, sampleRate, scaledFev, state.BodyA, floorBody, state.Simulation.Seed + 4100 + i * 173, resSup);
+                    }
+                }
+            }
+
+            // 2. 摩擦イベント合成
+            for (int i = 0; i < timeline.Frictions.Count; i++)
+            {
+                var ev = timeline.Frictions[i];
+                FrictionSynthesizer.SynthesizeFriction(dryMono, sampleRate, ev, state.BodyA, state.BodyB, state.Simulation.Seed + i * 257 + 19, resSup);
+            }
+
+            // 2b. 床転がり・破片転がり収束合成
+            if (timeline.BodyRolls.Count > 0)
+            {
+                var floorBody = state.CreateSyncedFloorBodyParams();
+                bool debrisIsSideA = timeline.FracturedBodyIndex == 0;
+                MaterialId debMat = debrisIsSideA ? state.BodyA.Material : state.BodyB.Material;
+                float debHard = debrisIsSideA ? state.BodyA.Hardness : state.BodyB.Hardness;
+                float debRes = debrisIsSideA ? state.BodyA.Resonance : state.BodyB.Resonance;
+
+                for (int i = 0; i < timeline.BodyRolls.Count; i++)
+                {
+                    var roll = timeline.BodyRolls[i];
+                    if (roll.IsDebris)
+                    {
+                        if (hasPhysicalFracture)
+                            DebrisSynthesizer.SynthesizeDebrisRoll(dryMono, sampleRate, roll, debMat, floorBody.Material, debHard, debRes, timeline.PhysicalFractureSeverity, resSup);
+                    }
+                    else if (state.Room.EnableFloor)
+                    {
+                        FrictionSynthesizer.SynthesizeRolling(dryMono, sampleRate, roll, state.BodyA, floorBody, roll.Seed, resSup);
+                    }
+                }
+            }
+
+            // 3. 破壊された破片バウンス・水滴の床/水面落下音合成
+            bool debrisIsA = timeline.FracturedBodyIndex == 0;
+            MaterialId debrisMat = debrisIsA ? state.BodyA.Material : state.BodyB.Material;
+            MaterialId floorMat = state.Room.EnableFloor
+                ? state.BodyB.Material
+                : (debrisIsA ? state.BodyB.Material : state.BodyA.Material);
+            float debrisHardness = debrisIsA ? state.BodyA.Hardness : state.BodyB.Hardness;
+            float floorHardness = state.Room.EnableFloor
+                ? state.BodyB.Hardness
+                : (debrisIsA ? state.BodyB.Hardness : state.BodyA.Hardness);
+            float debrisRes = debrisIsA ? state.BodyA.Resonance : state.BodyB.Resonance;
+
+            bool landingOnWater = WaterSynthesizer.IsPoolRole(state.BodyA, state.BodyB)
+                               || WaterSynthesizer.IsPoolRole(state.BodyB, state.BodyA);
+
+            for (int i = 0; i < timeline.DebrisDrops.Count; i++)
+            {
+                var drop = timeline.DebrisDrops[i];
+                if (drop.IsWaterDrop)
+                {
+                    WaterSynthesizer.SynthesizeWaterDropHit(dryMono, sampleRate, drop, landingOnWater, resSup, bubbleSup);
+                }
+                else if (hasPhysicalFracture)
+                {
+                    DebrisSynthesizer.SynthesizeDebrisBounce(dryMono, sampleRate, drop, debrisMat, floorMat, debrisHardness, floorHardness, debrisRes, timeline.PhysicalFractureSeverity, resSup);
+                }
+            }
+
+            // 3b. 汎用 1D 空洞共鳴（LengthM > 0.002m の場合のみ適用、それ以外は完全バイパス）
+            if (state.Cavity != null && state.Cavity.LengthM > CavityResonator.BypassLengthThresholdM)
+            {
+                CavityResonator.ApplyInPlace(dryMono, sampleRate, state.Cavity, resSup);
+            }
+
+            // 4. 部屋反響・マイク定位処理（反響が十分小さくなるまで自動延長）
+            bool forceMonoDry = state.Export.UsagePreset == ExportUsagePreset.VRChatSpatialMonoDry;
+            float[] spatial = RoomAcousticsProcessor.ProcessToOutputChannels(
+                dryMono,
+                sampleRate,
+                timeline.PredictedImpactPoint,
+                state.Microphone,
+                state.Room,
+                forceMonoDry,
+                out int outChannels);
+
+            // 5. ポストプロセス（リミッタ・ノーマライズ・無音トリム＋余韻フェード）
+            float[] finalSamples = AudioPostProcessor.Process(
+                spatial,
+                outChannels,
+                sampleRate,
+                state.Export,
+                out float peakLinear,
+                out float rmsLinear,
+                out bool wasLimited,
+                out float trimLeadOffsetSec);
+
+            sw.Stop();
+            return new RenderResult(finalSamples, outChannels, sampleRate, peakLinear, rmsLinear, wasLimited, timeline, sw.Elapsed.TotalMilliseconds, trimLeadOffsetSec);
+        }
+
+        /// <summary>
+        /// 汎用燃焼 (FlameCombustion)・破裂 (BalloonBurst)・気流 (AirWind) の専用合成パイプライン。
+        /// 合成器 -> CavityResonator -> RoomAcousticsProcessor -> AudioPostProcessor の順に処理する。
+        /// </summary>
+        private static RenderResult RenderNonContactPhenomenon(PhysSESceneState state, Stopwatch sw, SynthesisMode effectiveMode)
+        {
+            int sampleRate = MathEx.Clamp(state.Export.SampleRate, 22050, 96000);
+            float resSup = MathEx.Clamp01(state.Simulation.ResonanceSuppression);
+
+            bool isSingleShot = effectiveMode == SynthesisMode.Single
+                && (state.Phenomenon == PhenomenonId.BalloonBurst
+                    || state.Phenomenon == PhenomenonId.SpringRatchet
+                    || (state.Phenomenon == PhenomenonId.FlameCombustion
+                        && CombustionSynthesizer.IsSingleShot(state.Phenomenon, state.Combustion)));
+
+            float cavityTailSec = (state.Cavity != null && state.Cavity.LengthM > CavityResonator.BypassLengthThresholdM)
+                ? CavityResonator.EstimateTailSec(state.Cavity, resSup)
+                : 0f;
+
+            float requestedContinuousSec = MathEx.Clamp(MathEx.Sanitize(state.ContinuousDurationSec, 3.0f), 0.05f, 120.0f);
+            float durationSec;
+            if (isSingleShot)
+            {
+                float baseEst = state.Phenomenon == PhenomenonId.SpringRatchet
+                    ? 1.25f
+                    : CombustionSynthesizer.EstimateSingleShotDurationSec(state.Phenomenon, state.Combustion);
+                float estimatedSingleSec = baseEst + cavityTailSec + 0.15f;
+                durationSec = state.Export.TrimSilence
+                    ? MathEx.Clamp(Math.Max(estimatedSingleSec, 0.35f), 0.35f, 20.0f)
+                    : MathEx.Clamp(Math.Max(requestedContinuousSec, estimatedSingleSec), 0.05f, 120.0f);
+            }
+            else
+            {
+                durationSec = requestedContinuousSec;
+            }
+
+            int totalSamples = Math.Max(1, (int)Math.Round(durationSec * sampleRate));
+            float[] dryMono = new float[totalSamples];
+
+            // 1. 現象別シンセサイザー
+            if (state.Phenomenon == PhenomenonId.AirWind)
+            {
+                AirWindSynthesizer.Synthesize(dryMono, sampleRate, state.AirWind, state.Simulation.Seed, resSup);
+            }
+            else if (state.Phenomenon == PhenomenonId.PaperSheet)
+            {
+                PaperSheetSynthesizer.Synthesize(dryMono, sampleRate, state.PaperSheet, state.Simulation.Seed, resSup);
+            }
+            else if (state.Phenomenon == PhenomenonId.SpringRatchet)
+            {
+                SpringRatchetSynthesizer.Synthesize(dryMono, sampleRate, state.SpringRatchet, state.Simulation.Seed, resSup);
+            }
+            else if (state.Phenomenon == PhenomenonId.SizzleCut)
+            {
+                SizzleCutSynthesizer.Synthesize(dryMono, sampleRate, state.SizzleCut, state.Simulation.Seed, resSup);
+            }
+            else if (state.Phenomenon == PhenomenonId.CompoundAction)
+            {
+                CompoundActionSynthesizer.Synthesize(dryMono, sampleRate, state.CompoundAction, state.Simulation.Seed, resSup);
+            }
+            else if (state.Phenomenon == PhenomenonId.BalloonBurst || state.Phenomenon == PhenomenonId.FlameCombustion)
+            {
+                CombustionSynthesizer.Synthesize(dryMono, sampleRate, state.Phenomenon, state.Combustion, state.Simulation.Seed, resSup);
+            }
+            else
+            {
+                throw new NotSupportedException($"物理現象 '{GetPhenomenonSnakeCase(state.Phenomenon)}' は未対応です。");
+            }
+
+            // 2. 空洞共鳴（LengthM > 0.002m の場合のみ）
+            if (state.Cavity != null && state.Cavity.LengthM > CavityResonator.BypassLengthThresholdM)
+            {
+                CavityResonator.ApplyInPlace(dryMono, sampleRate, state.Cavity, resSup);
+            }
+
+            // 3. 部屋反響・マイク定位処理
+            Vec3 sourcePos = state.BodyA != null ? state.BodyA.Position : Vec3.Zero;
+            bool forceMonoDry = state.Export.UsagePreset == ExportUsagePreset.VRChatSpatialMonoDry;
+            float[] spatial = RoomAcousticsProcessor.ProcessToOutputChannels(
+                dryMono,
+                sampleRate,
+                sourcePos,
+                state.Microphone,
+                state.Room,
+                forceMonoDry,
+                out int outChannels);
+
+            // 連続音時はリバーブ自動延長分を含めず指定長を維持
+            if (!isSingleShot)
+            {
+                int targetInterleavedLen = totalSamples * outChannels;
+                if (spatial.Length > targetInterleavedLen)
+                {
+                    Array.Resize(ref spatial, targetInterleavedLen);
+                }
+            }
+
+            // 4. ポストプロセス（連続音時は TrimSilence をバイパスして指定長を維持、単発時は通常処理）
+            float[] finalSamples = AudioPostProcessor.Process(
+                spatial,
+                outChannels,
+                sampleRate,
+                state.Export,
+                out float peakLinear,
+                out float rmsLinear,
+                out bool wasLimited,
+                out float trimLeadOffsetSec,
+                bypassTrimSilence: !isSingleShot);
+
+            var timeline = new SimulationTimeline
+            {
+                PredictedImpactPoint = sourcePos,
+                PredictedImpactTimeSec = 0f,
+                AudioActivityEndSec = durationSec
+            };
+
+            sw.Stop();
+            return new RenderResult(finalSamples, outChannels, sampleRate, peakLinear, rmsLinear, wasLimited, timeline, sw.Elapsed.TotalMilliseconds, trimLeadOffsetSec);
+        }
+
+        /// <summary>
+        /// 現在の物理シーンから 3 種の微小揺らぎ単発粒子波形を生成し、
+        /// 汎用連続粒子床 (DenseBed) ＋ 3D 空間ランダム散布 ＋ 距離連動 D/R 拡散リバーブで合成する。
+        /// </summary>
+        private static RenderResult RenderAmbientScatter(PhysSESceneState state, Stopwatch sw)
+        {
+            int sampleRate = MathEx.Clamp(state.Export.SampleRate, 22050, 96000);
+            float outDurationSec = MathEx.Clamp(state.Simulation.DurationSec, 1.0f, 120.0f);
+            bool forceMonoDry = state.Export.UsagePreset == ExportUsagePreset.VRChatSpatialMonoDry;
+            int outChannels = forceMonoDry ? 1 : 2;
+
+            var mixSpec = new TimelineMixSpec
+            {
+                SampleRate = sampleRate,
+                Channels = outChannels,
+                BitDepth = state.Export.BitDepth,
+                DurationSec = outDurationSec,
+                Seed = state.Simulation.Seed
+            };
+
+            var sourceIds = new System.Collections.Generic.List<string>(3);
+            SimulationTimeline refTimeline = null;
+
+            for (int v = 0; v < 3; v++)
+            {
+                PhysSESceneState particleState = state.Clone();
+                particleState.Simulation.EnableAmbientScatter = false;
+                particleState.Simulation.Seed = state.Simulation.Seed + v * 97;
+                particleState.Simulation.DurationSec = Math.Min(state.Simulation.DurationSec, 1.6f);
+                particleState.Room.EnableReverb = false;
+                particleState.Export.UsagePreset = ExportUsagePreset.VRChatSpatialMonoDry;
+                particleState.Export.AutoNormalize = false;
+                particleState.Export.OutputGainDb = 0f;
+                particleState.Export.TrimSilence = true;
+
+                RenderResult pRes = Render(particleState);
+                if (v == 0) refTimeline = pRes.Timeline;
+
+                string srcId = $"particle_{v}";
+                mixSpec.Sources[srcId] = new TimelineSourceData(srcId, $"inline:{srcId}", pRes.Samples, pRes.Channels, pRes.SampleRate);
+                sourceIds.Add(srcId);
+            }
+
+            float maxDist = MathEx.Clamp(state.Simulation.ScatterDistanceMaxM, 1.5f, 25.0f);
+            float effectiveStereoWidth = forceMonoDry
+                ? 0f
+                : MathEx.Clamp01(MathEx.Sanitize(state.Microphone.StereoWidth, 0.85f));
+            float bedMix = MathEx.Clamp01(state.Simulation.DenseBedMix);
+            if (bedMix > 0.01f)
+            {
+                float bedGainDb = MathEx.LinearToDb(bedMix) + 3.0f;
+                mixSpec.ScatterTracks.Add(new TimelineScatterTrackSpec
+                {
+                    Id = "dense_bed",
+                    Mode = TimelineScatterMode.DenseBed,
+                    Sources = new System.Collections.Generic.List<string>(sourceIds),
+                    StartSec = 0f,
+                    EndSec = outDurationSec,
+                    GainDbRange = new[] { bedGainDb, bedGainDb },
+                    PitchRange = new[] { 0.84f, 1.18f },
+                    DistanceRangeM = new[] { Math.Max(1.4f, maxDist * 0.20f), maxDist },
+                    AzimuthRangeDeg = new[] { -180f, 180f },
+                    AreaWeightedDistance = true,
+                    StereoWidth = effectiveStereoWidth,
+                    ModulationHz = 0.18f,
+                    ModulationDepth = 0.26f,
+                    FadeInSec = Math.Min(0.25f, outDurationSec * 0.15f),
+                    FadeOutSec = Math.Min(0.35f, outDurationSec * 0.18f)
+                });
+            }
+
+            float scatterRate = MathEx.Clamp(state.Simulation.ScatterRatePerSec, 0f, 160f);
+            if (scatterRate >= 0.5f)
+            {
+                mixSpec.ScatterTracks.Add(new TimelineScatterTrackSpec
+                {
+                    Id = "near_3d_scatter",
+                    Mode = TimelineScatterMode.Poisson,
+                    Sources = new System.Collections.Generic.List<string>(sourceIds),
+                    StartSec = 0f,
+                    EndSec = outDurationSec,
+                    RatePerSec = scatterRate,
+                    ModulationHz = 0.22f,
+                    ModulationDepth = 0.22f,
+                    GainDbRange = new[] { -6.0f, 1.5f },
+                    PitchRange = new[] { 0.82f, 1.22f },
+                    DistanceRangeM = new[] { 0.7f, Math.Max(1.8f, maxDist * 0.65f) },
+                    AzimuthRangeDeg = new[] { -180f, 180f },
+                    ElevationRangeDeg = new[] { -10f, 45f },
+                    AreaWeightedDistance = true,
+                    StereoWidth = effectiveStereoWidth,
+                    FadeInSec = 0.002f,
+                    FadeOutSec = 0.015f,
+                    MaxEvents = MathEx.Clamp((int)Math.Ceiling(scatterRate * outDurationSec * 1.5f), 64, 4000)
+                });
+            }
+
+            float rvMix = MathEx.Clamp01(state.Simulation.SpatialReverbMix);
+            if (!forceMonoDry && rvMix > 0.01f)
+            {
+                mixSpec.SpatialReverb = new TimelineSpatialReverbSpec
+                {
+                    Enabled = true,
+                    Rt60Sec = MathEx.Clamp(state.Simulation.SpatialReverbRt60Sec, 0.2f, 4.0f),
+                    PreDelayMs = 14f,
+                    Damping = MathEx.Clamp(state.Room.Absorption, 0.12f, 0.88f),
+                    Diffusion = 0.82f,
+                    StereoWidth = effectiveStereoWidth,
+                    WetMix = rvMix,
+                    CriticalDistanceM = MathEx.Clamp(maxDist * 0.25f, 1.2f, 5.0f)
+                };
+            }
+
+            TimelineMixResult mixRes = TimelineMixer.Mix(mixSpec);
+
+            ExportSettings postExport = state.Export.Clone();
+            postExport.TrimSilence = false; // 環境音・連続粒子床は設定尺とフェードを保持
+            float[] finalSamples = AudioPostProcessor.Process(
+                mixRes.Samples,
+                mixRes.Channels,
+                mixRes.SampleRate,
+                postExport,
+                out float peakLinear,
+                out float rmsLinear,
+                out bool wasLimited,
+                out float trimLeadOffsetSec);
+
+            sw.Stop();
+            return new RenderResult(
+                finalSamples,
+                mixRes.Channels,
+                mixRes.SampleRate,
+                peakLinear,
+                rmsLinear,
+                wasLimited,
+                refTimeline ?? PhysicsTrajectoryEvaluator.Evaluate(state),
+                sw.Elapsed.TotalMilliseconds,
+                trimLeadOffsetSec);
+        }
+
+        /// <summary>
+        /// 複数プリセット／複数素材のレイヤーを、アプリ内蔵の環境散布バランス（DenseBed＋3D Poisson＋共有 SpatialReverb）で一括合成する。
+        /// </summary>
+        public static RenderResult RenderAmbientScatterMultiLayer(
+            PhysSESceneState masterState,
+            System.Collections.Generic.IReadOnlyList<AmbientScatterLayer> layers)
+        {
+            if (masterState == null) throw new ArgumentNullException(nameof(masterState));
+            if (layers == null || layers.Count == 0)
+            {
+                var single = masterState.Clone();
+                single.Simulation.EnableAmbientScatter = true;
+                return Render(single);
+            }
+
+            var sw = Stopwatch.StartNew();
+            int sampleRate = MathEx.Clamp(masterState.Export.SampleRate, 22050, 96000);
+            float outDurationSec = MathEx.Clamp(masterState.Simulation.DurationSec, 1.0f, 120.0f);
+            bool forceMonoDry = masterState.Export.UsagePreset == ExportUsagePreset.VRChatSpatialMonoDry;
+            int outChannels = forceMonoDry ? 1 : 2;
+
+            var mixSpec = new TimelineMixSpec
+            {
+                SampleRate = sampleRate,
+                Channels = outChannels,
+                BitDepth = masterState.Export.BitDepth,
+                DurationSec = outDurationSec,
+                Seed = masterState.Simulation.Seed
+            };
+
+            float totalWeight = 0f;
+            for (int i = 0; i < layers.Count; i++)
+            {
+                if (layers[i]?.State != null)
+                    totalWeight += Math.Max(0.01f, layers[i].Weight);
+            }
+            if (totalWeight <= 0f) totalWeight = 1f;
+
+            float maxDist = MathEx.Clamp(masterState.Simulation.ScatterDistanceMaxM, 1.5f, 25.0f);
+            float effectiveStereoWidth = forceMonoDry
+                ? 0f
+                : MathEx.Clamp01(MathEx.Sanitize(masterState.Microphone.StereoWidth, 0.85f));
+            float bedMix = MathEx.Clamp01(masterState.Simulation.DenseBedMix);
+            float totalScatterRate = MathEx.Clamp(masterState.Simulation.ScatterRatePerSec, 0f, 160f);
+
+            SimulationTimeline refTimeline = null;
+
+            for (int lIdx = 0; lIdx < layers.Count; lIdx++)
+            {
+                AmbientScatterLayer layer = layers[lIdx];
+                if (layer?.State == null) continue;
+
+                float normW = Math.Max(0.01f, layer.Weight) / totalWeight;
+                var layerSourceIds = new System.Collections.Generic.List<string>(3);
+
+                for (int v = 0; v < 3; v++)
+                {
+                    PhysSESceneState particleState = layer.State.Clone();
+                    particleState.Simulation.EnableAmbientScatter = false;
+                    particleState.Simulation.Seed = masterState.Simulation.Seed + lIdx * 313 + v * 97;
+                    particleState.Simulation.DurationSec = Math.Min(Math.Max(particleState.Simulation.DurationSec, 0.3f), 1.6f);
+                    particleState.Room.EnableReverb = false;
+                    particleState.Export.SampleRate = sampleRate;
+                    particleState.Export.UsagePreset = ExportUsagePreset.VRChatSpatialMonoDry;
+                    particleState.Export.AutoNormalize = false;
+                    particleState.Export.OutputGainDb = 0f;
+                    particleState.Export.TrimSilence = true;
+
+                    RenderResult pRes = Render(particleState);
+                    if (refTimeline == null) refTimeline = pRes.Timeline;
+
+                    string srcId = $"layer{lIdx}_p{v}";
+                    mixSpec.Sources[srcId] = new TimelineSourceData(srcId, $"inline:{srcId}", pRes.Samples, pRes.Channels, pRes.SampleRate);
+                    layerSourceIds.Add(srcId);
+                }
+
+                float layerMinDist = layer.MinDistanceM.HasValue ? MathEx.Clamp(layer.MinDistanceM.Value, 0.3f, 25.0f) : 0.7f;
+                float layerMaxDist = layer.MaxDistanceM.HasValue ? MathEx.Clamp(layer.MaxDistanceM.Value, layerMinDist + 0.2f, 25.0f) : Math.Max(1.8f, maxDist * 0.65f);
+                float layerMinEl = layer.MinElevationDeg.HasValue ? MathEx.Clamp(layer.MinElevationDeg.Value, -90f, 90f) : -10f;
+                float layerMaxEl = layer.MaxElevationDeg.HasValue ? MathEx.Clamp(layer.MaxElevationDeg.Value, layerMinEl, 90f) : 45f;
+
+                if (bedMix > 0.01f)
+                {
+                    // 全レイヤー合成時の総エネルギーが単一レイヤー時の bedMix と等価になるよう sqrt(normW) で按分
+                    float layerBedGainDb = MathEx.LinearToDb(bedMix * (float)Math.Sqrt(normW)) + 3.0f;
+                    mixSpec.ScatterTracks.Add(new TimelineScatterTrackSpec
+                    {
+                        Id = $"dense_bed_{lIdx}",
+                        Mode = TimelineScatterMode.DenseBed,
+                        Sources = new System.Collections.Generic.List<string>(layerSourceIds),
+                        StartSec = 0f,
+                        EndSec = outDurationSec,
+                        GainDbRange = new[] { layerBedGainDb, layerBedGainDb },
+                        PitchRange = new[] { 0.84f, 1.18f },
+                        DistanceRangeM = new[] { Math.Max(1.4f, maxDist * 0.20f), maxDist },
+                        AzimuthRangeDeg = new[] { -180f, 180f },
+                        AreaWeightedDistance = true,
+                        StereoWidth = effectiveStereoWidth,
+                        ModulationHz = 0.16f + (lIdx % 3) * 0.03f,
+                        ModulationDepth = 0.24f,
+                        FadeInSec = Math.Min(0.25f, outDurationSec * 0.15f),
+                        FadeOutSec = Math.Min(0.35f, outDurationSec * 0.18f)
+                    });
+                }
+
+                float layerRate = totalScatterRate * normW;
+                if (layerRate >= 0.2f)
+                {
+                    mixSpec.ScatterTracks.Add(new TimelineScatterTrackSpec
+                    {
+                        Id = $"near_3d_scatter_{lIdx}",
+                        Mode = TimelineScatterMode.Poisson,
+                        Sources = new System.Collections.Generic.List<string>(layerSourceIds),
+                        StartSec = 0f,
+                        EndSec = outDurationSec,
+                        RatePerSec = layerRate,
+                        ModulationHz = 0.19f + (lIdx % 3) * 0.04f,
+                        ModulationDepth = 0.22f,
+                        GainDbRange = new[] { -6.0f, 1.5f },
+                        PitchRange = new[] { 0.82f, 1.22f },
+                        DistanceRangeM = new[] { layerMinDist, layerMaxDist },
+                        AzimuthRangeDeg = new[] { -180f, 180f },
+                        ElevationRangeDeg = new[] { layerMinEl, layerMaxEl },
+                        AreaWeightedDistance = true,
+                        StereoWidth = effectiveStereoWidth,
+                        FadeInSec = 0.002f,
+                        FadeOutSec = 0.015f,
+                        MaxEvents = MathEx.Clamp((int)Math.Ceiling(layerRate * outDurationSec * 1.5f), 64, 6000)
+                    });
+                }
+            }
+
+            float rvMix = MathEx.Clamp01(masterState.Simulation.SpatialReverbMix);
+            if (!forceMonoDry && rvMix > 0.01f)
+            {
+                mixSpec.SpatialReverb = new TimelineSpatialReverbSpec
+                {
+                    Enabled = true,
+                    Rt60Sec = MathEx.Clamp(masterState.Simulation.SpatialReverbRt60Sec, 0.2f, 4.0f),
+                    PreDelayMs = 14f,
+                    Damping = MathEx.Clamp(masterState.Room.Absorption, 0.12f, 0.88f),
+                    Diffusion = 0.82f,
+                    StereoWidth = effectiveStereoWidth,
+                    WetMix = rvMix,
+                    CriticalDistanceM = MathEx.Clamp(maxDist * 0.25f, 1.2f, 5.0f)
+                };
+            }
+
+            TimelineMixResult mixRes = TimelineMixer.Mix(mixSpec);
+
+            ExportSettings postExport = masterState.Export.Clone();
+            postExport.TrimSilence = false;
+            float[] finalSamples = AudioPostProcessor.Process(
+                mixRes.Samples,
+                mixRes.Channels,
+                mixRes.SampleRate,
+                postExport,
+                out float peakLinear,
+                out float rmsLinear,
+                out bool wasLimited,
+                out float trimLeadOffsetSec);
+
+            sw.Stop();
+            return new RenderResult(
+                finalSamples,
+                mixRes.Channels,
+                mixRes.SampleRate,
+                peakLinear,
+                rmsLinear,
+                wasLimited,
+                refTimeline ?? PhysicsTrajectoryEvaluator.Evaluate(masterState),
+                sw.Elapsed.TotalMilliseconds,
+                trimLeadOffsetSec);
+        }
+
+        private static float ComputeRequiredDryTailSec(
+            PhysSESceneState state,
+            SimulationTimeline timeline,
+            MaterialDefinition defA,
+            MaterialDefinition defB,
+            bool hasWater)
+        {
+            float lastEnd = Math.Max(timeline.AudioActivityEndSec, timeline.PredictedImpactTimeSec + 0.15f);
+
+            // モーダル共振の減衰余韻を見積もる（真鍮やガラスなど長余韻素材も途中で切らない）
+            float modalRingTail = 0.18f;
+            if (!defA.IsLiquid || !defB.IsLiquid)
+            {
+                float supMult = MathEx.Lerp(1.0f, 2.8f, MathEx.Clamp01(state.Simulation.ResonanceSuppression));
+                float minDamp = float.MaxValue;
+                if (!defA.IsLiquid) minDamp = Math.Min(minDamp, defA.BaseDamping * MathEx.Lerp(2.2f, 0.35f, state.BodyA.Resonance) * supMult);
+                if (!defB.IsLiquid) minDamp = Math.Min(minDamp, defB.BaseDamping * MathEx.Lerp(2.2f, 0.35f, state.BodyB.Resonance) * supMult);
+                if (minDamp < float.MaxValue)
+                    modalRingTail = MathEx.Clamp(8.2f / Math.Max(1.6f, minDamp), 0.18f, 3.2f);
+            }
+
+            float maxImpactTime = timeline.PredictedImpactTimeSec;
+            for (int i = 0; i < timeline.Impacts.Count; i++)
+                maxImpactTime = Math.Max(maxImpactTime, timeline.Impacts[i].TimeSec);
+            for (int i = 0; i < timeline.FloorImpacts.Count; i++)
+                maxImpactTime = Math.Max(maxImpactTime, timeline.FloorImpacts[i].TimeSec);
+            lastEnd = Math.Max(lastEnd, maxImpactTime + modalRingTail);
+
+            if (hasWater && timeline.Impacts.Count > 0)
+            {
+                float waterDepth = WaterSynthesizer.IsPoolRole(state.BodyB, state.BodyA)
+                    ? WaterSynthesizer.ComputeEffectiveWaterDepthM(state.BodyB)
+                    : WaterSynthesizer.ComputeEffectiveWaterDepthM(state.BodyA);
+                float sloshSec = FluidAcousticsSimulator.EstimateUnifiedSloshTailSec(
+                    state.BodyA, state.BodyB, timeline.Impacts[0].NormalSpeed, state.Simulation.DebrisAmount, waterDepth);
+                lastEnd = Math.Max(lastEnd, timeline.Impacts[0].TimeSec + sloshSec + 0.18f);
+            }
+
+            if (state.Cavity != null && state.Cavity.LengthM > CavityResonator.BypassLengthThresholdM)
+            {
+                lastEnd += CavityResonator.EstimateTailSec(state.Cavity, state.Simulation.ResonanceSuppression);
+            }
+
+            return lastEnd + 0.10f;
+        }
+    }
+}

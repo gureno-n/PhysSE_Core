@@ -1,0 +1,604 @@
+using System.Collections.Generic;
+using System.Text.Json;
+using PhysSE.Core;
+
+namespace PhysSE.McpServer
+{
+    public static class McpToolDefinitions
+    {
+        private static string BuildGenerateMaterialPhenomenaEnumJson()
+        {
+            var names = new List<string>();
+            for (int i = 0; i < PhysSEEngine.PhenomenaCatalog.Count; i++)
+            {
+                var d = PhysSEEngine.PhenomenaCatalog[i];
+                if (d.SupportsGenerateMaterial)
+                    names.Add($"\"{d.SnakeCaseId}\"");
+            }
+            return "[" + string.Join(", ", names) + "]";
+        }
+        private const string Vec3SchemaJson = @"
+        {
+          ""type"": [""array"", ""object""],
+          ""description"": ""3D vector as [x, y, z] array or {x, y, z} object""
+        }";
+
+        private const string BodySceneSchemaJson = @"
+        {
+          ""type"": ""object"",
+          ""additionalProperties"": false,
+          ""description"": ""Physical body configuration. Note: bodyB also serves as physical floor material when room.enableFloor is true."",
+          ""properties"": {
+            ""label"": { ""type"": ""string"" },
+            ""material"": {
+              ""type"": ""string"",
+              ""enum"": [
+                ""Granite"", ""Sandstone"", ""Pebble"",
+                ""Steel"", ""Aluminum"", ""BrassBell"", ""Gold"", ""Silver"", ""Copper"",
+                ""HardwoodOak"", ""SoftwoodCedar"", ""HollowWoodBox"",
+                ""Water"", ""Glass"", ""TemperedGlass"", ""HardPlastic"",
+                ""Rubber"", ""SoilSand"", ""FoliageLeaf"", ""ClothFabric""
+              ]
+            },
+            ""shape"": { ""type"": ""string"", ""enum"": [""Sphere"", ""Box"", ""Cylinder"", ""Plate"", ""WaterPool""] },
+            ""position"": " + Vec3SchemaJson + @",
+            ""velocity"": " + Vec3SchemaJson + @",
+            ""speedMs"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 450.0, ""description"": ""Override scalar speed [m/s] along current velocity direction (ignored if velocity is also set)"" },
+            ""sizeMm"": { ""type"": ""number"", ""minimum"": 1.0, ""maximum"": 3000.0, ""description"": ""Uniform characteristic size [mm] (resets custom axis sizes)"" },
+            ""sizeM"": { ""type"": ""number"", ""minimum"": 0.001, ""maximum"": 3.0, ""description"": ""Uniform characteristic size [m]"" },
+            ""size"": { ""type"": ""number"", ""minimum"": 0.001, ""maximum"": 3.0 },
+            ""sizeMm3"": " + Vec3SchemaJson + @",
+            ""sizeM3"": " + Vec3SchemaJson + @",
+            ""sizeXMm"": { ""type"": ""number"", ""minimum"": 1.0, ""maximum"": 3000.0 },
+            ""sizeYMm"": { ""type"": ""number"", ""minimum"": 1.0, ""maximum"": 3000.0 },
+            ""sizeZMm"": { ""type"": ""number"", ""minimum"": 1.0, ""maximum"": 3000.0 },
+            ""sizeX"": { ""type"": ""number"", ""minimum"": 0.001, ""maximum"": 3.0 },
+            ""sizeY"": { ""type"": ""number"", ""minimum"": 0.001, ""maximum"": 3.0 },
+            ""sizeZ"": { ""type"": ""number"", ""minimum"": 0.001, ""maximum"": 3.0 },
+            ""hardness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Attack sharpness and high-frequency excitation"" },
+            ""resonance"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Modal sustain/ring length"" },
+            ""roughness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Micro surface friction texture"" },
+            ""unevenness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Macroscopic surface bumps during sliding"" },
+            ""waterDepth"": { ""type"": ""number"", ""minimum"": 0.001, ""maximum"": 5.0, ""description"": ""Water depth [m] for WaterPool/liquid (0.001-0.025m shallow film/puddle, 0.03m+ deep pool). Overrides WaterPool sizeY/sizeYMm."" },
+            ""isStatic"": { ""type"": ""boolean"" },
+            ""slopeDeg"": { ""type"": ""number"" },
+            ""aimAtBodyB"": { ""type"": ""boolean"", ""description"": ""Prefer root scene.aimAtBodyB; directs bodyA velocity toward bodyB"" }
+          }
+        }";
+
+        private const string AudioOperationItemSchemaJson = @"
+        {
+          ""type"": ""object"",
+          ""required"": [""type""],
+          ""properties"": {
+            ""type"": {
+              ""type"": ""string"",
+              ""enum"": [
+                ""trim"", ""auto_trim_silence"", ""fade"", ""gain"",
+                ""pitch_speed"", ""resample"", ""channels"", ""pan"",
+                ""normalize_peak"", ""limiter"", ""spatial_reverb""
+              ]
+            },
+            ""startSec"": { ""type"": ""number"" },
+            ""endSec"": { ""type"": ""number"" },
+            ""thresholdDb"": { ""type"": ""number"" },
+            ""tailThresholdDb"": { ""type"": ""number"" },
+            ""leadMarginMs"": { ""type"": ""number"" },
+            ""tailMarginMs"": { ""type"": ""number"" },
+            ""fadeInSec"": { ""type"": ""number"" },
+            ""fadeOutSec"": { ""type"": ""number"" },
+            ""curve"": { ""type"": ""string"", ""enum"": [""linear"", ""cosine"", ""exponential""] },
+            ""gainDb"": { ""type"": ""number"" },
+            ""rate"": { ""type"": ""number"" },
+            ""semitones"": { ""type"": ""number"" },
+            ""targetSampleRate"": { ""type"": ""integer"" },
+            ""targetChannels"": { ""type"": ""integer"", ""enum"": [1, 2] },
+            ""pan"": { ""type"": ""number"", ""minimum"": -1.0, ""maximum"": 1.0 },
+            ""targetDb"": { ""type"": ""number"" },
+            ""ceilingDb"": { ""type"": ""number"" },
+            ""wetMix"": { ""type"": ""number"" },
+            ""dryMix"": { ""type"": ""number"" },
+            ""rt60Sec"": { ""type"": ""number"" },
+            ""preDelayMs"": { ""type"": ""number"" },
+            ""damping"": { ""type"": ""number"" },
+            ""diffusion"": { ""type"": ""number"" },
+            ""stereoWidth"": { ""type"": ""number"" },
+            ""extendTail"": { ""type"": ""boolean"" }
+          },
+          ""additionalProperties"": false
+        }";
+
+        public static object[] GetToolDefinitions()
+        {
+            string phenomenaEnumJson = BuildGenerateMaterialPhenomenaEnumJson();
+            return new object[]
+            {
+                new
+                {
+                    name = "inspect_capabilities",
+                    description = "Get supported physical materials, shapes, interaction modes, presets, parameter ranges and units (1mm-3.0m 3-axis size, waterDepth, floor/usagePreset behavior), non-timbral DSP operations, mix_timeline schema keys, and planned phenomena.",
+                    inputSchema = ParseSchema(@"
+                    {
+                      ""type"": ""object"",
+                      ""properties"": {
+                        ""includePresets"": { ""type"": ""boolean"", ""default"": true },
+                        ""includeMaterials"": { ""type"": ""boolean"", ""default"": true },
+                        ""includeSchemas"": { ""type"": ""boolean"", ""default"": true },
+                        ""presetFilter"": { ""type"": ""string"", ""description"": ""Optional substring filter for preset name or file name"" }
+                      },
+                      ""additionalProperties"": false
+                    }")
+                },
+                new
+                {
+                    name = "generate_material",
+                    description = "Synthesize deterministic physical audio WAV file(s) from PhysSE.Core using a base preset and/or explicit physical scene parameters. For continuous 3D ambient soundscapes (e.g. rain on leaves + soil + puddle), set simulation.enableAmbientScatter=true (single material) or pass ambientLayers (multiple presets/materials blended with the built-in balanced DenseBed + 3D Poisson + SpatialReverb engine). Suppression parameters are fixed automatically per preset/material pair. Normal responses return only factual output metadata and failure flags (path, durationSec, impactCount, peakDb, rmsDb, isSilent, clipped).",
+                    inputSchema = ParseSchema(@"
+                    {
+                      ""type"": ""object"",
+                      ""properties"": {
+                        ""outputPath"": { ""type"": ""string"", ""description"": ""Output .wav file path for single generation (or base name for variations)"" },
+                        ""outputDir"": { ""type"": ""string"", ""description"": ""Output directory when generating multiple variations or auto-naming"" },
+                        ""overwrite"": { ""type"": ""boolean"", ""default"": false, ""description"": ""Explicitly allow overwriting existing output file(s)"" },
+                        ""fileNamePrefix"": { ""type"": ""string"", ""default"": ""PhysSE"" },
+                        ""basePreset"": { ""type"": ""string"", ""description"": ""Preset index (1-based), preset name, or file name"" },
+                        ""saveSceneJsonPath"": { ""type"": ""string"", ""description"": ""Optional path to write the resolved .physse.json state"" },
+                        ""phenomenon"": { ""type"": ""string"", ""enum"": " + phenomenaEnumJson + @", ""default"": ""contact_fluid"" },
+                        ""scene"": {
+                          ""type"": ""object"",
+                          ""additionalProperties"": false,
+                          ""description"": ""Explicit physical scene overrides applied over basePreset (or default state). Use aimAtBodyB:true after positioning bodies if needed."",
+                          ""properties"": {
+                            ""presetName"": { ""type"": ""string"" },
+                            ""synthesisMode"": { ""type"": ""string"", ""enum"": [""Single"", ""Compound"", ""Ambient""] },
+                            ""phenomenon"": { ""type"": ""string"", ""enum"": " + phenomenaEnumJson + @" },
+                            ""continuousDurationSec"": { ""type"": ""number"", ""minimum"": 0.05, ""maximum"": 120.0, ""description"": ""Continuous phenomenon duration [sec] (0.05-120.0)"" },
+                            ""aimAtBodyB"": { ""type"": ""boolean"", ""description"": ""Redirect bodyA velocity toward bodyB"" },
+                            ""bodyA"": " + BodySceneSchemaJson + @",
+                            ""bodyB"": " + BodySceneSchemaJson + @",
+                            ""microphone"": {
+                              ""type"": ""object"",
+                              ""additionalProperties"": false,
+                              ""properties"": {
+                                ""position"": " + Vec3SchemaJson + @",
+                                ""yawDeg"": { ""type"": ""number"" },
+                                ""pitchDeg"": { ""type"": ""number"" },
+                                ""stereoWidth"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 }
+                              }
+                            },
+                            ""room"": {
+                              ""type"": ""object"",
+                              ""additionalProperties"": false,
+                              ""properties"": {
+                                ""dimensions"": " + Vec3SchemaJson + @",
+                                ""absorption"": { ""type"": ""number"", ""minimum"": 0.05, ""maximum"": 0.95 },
+                                ""enableReverb"": { ""type"": ""boolean"", ""description"": ""Note: overwritten to false if export.usagePreset is VRChatSpatialMonoDry unless also set alongside room"" },
+                                ""enableFloor"": { ""type"": ""boolean"", ""description"": ""When true, y=0 acts as a physical floor matching bodyB material for gravity rebounds"" }
+                              }
+                            },
+                            ""simulation"": {
+                              ""type"": ""object"",
+                              ""additionalProperties"": false,
+                              ""properties"": {
+                                ""mode"": { ""type"": ""string"", ""enum"": [""Auto"", ""Impact"", ""Friction"", ""ImpactAndSlide""] },
+                                ""enableImpact"": { ""type"": ""boolean"" },
+                                ""enableFriction"": { ""type"": ""boolean"" },
+                                ""enableDebrisOrSplash"": { ""type"": ""boolean"" },
+                                ""debrisAmount"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+                                ""slideDurationSec"": { ""type"": ""number"", ""minimum"": 0.05, ""maximum"": 20.0 },
+                                ""durationSec"": { ""type"": ""number"", ""minimum"": 0.3, ""maximum"": 120.0, ""description"": ""Output duration [sec] (up to 20s for single contact; up to 120s for enableAmbientScatter / ambientLayers)."" },
+                                ""enableAmbientScatter"": { ""type"": ""boolean"", ""description"": ""When true, synthesizes a continuous 3D ambient particle stream (3D spatial scatter + internal DenseBed + shared spatial reverb) directly in a single generate_material call over durationSec."" },
+                                ""denseBedMix"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Continuous DenseBed background ratio [0..1] used when enableAmbientScatter is true."" },
+                                ""scatterRatePerSec"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 160.0, ""description"": ""Discrete 3D particle arrival rate [events/sec] used when enableAmbientScatter is true."" },
+                                ""scatterDistanceMaxM"": { ""type"": ""number"", ""minimum"": 1.5, ""maximum"": 25.0, ""description"": ""Maximum 3D scatter radius [m] used when enableAmbientScatter is true."" },
+                                ""spatialReverbMix"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Shared 3D spatial reverb wet mix [0..1] used when enableAmbientScatter is true."" },
+                                ""spatialReverbRt60Sec"": { ""type"": ""number"", ""minimum"": 0.2, ""maximum"": 4.0, ""description"": ""Shared 3D spatial reverb RT60 [sec] used when enableAmbientScatter is true."" },
+                                ""seed"": { ""type"": ""integer"" }
+                              }
+                            },
+                            ""export"": {
+                              ""type"": ""object"",
+                              ""additionalProperties"": false,
+                              ""properties"": {
+                                ""usagePreset"": { ""type"": ""string"", ""enum"": [""VRChatSpatialMonoDry"", ""StandaloneStereoWet"", ""Custom""] },
+                                ""sampleRate"": { ""type"": ""integer"", ""minimum"": 22050, ""maximum"": 96000 },
+                                ""bitDepth"": { ""type"": [""integer"", ""string""], ""description"": ""16, 24, 32 (or Pcm16, Pcm24, Float32)"" },
+                                ""autoNormalize"": { ""type"": ""boolean"" },
+                                ""targetPeakDb"": { ""type"": ""number"", ""minimum"": -24.0, ""maximum"": -0.05 },
+                                ""outputGainDb"": { ""type"": ""number"", ""minimum"": -24.0, ""maximum"": 24.0 },
+                                ""trimSilence"": { ""type"": ""boolean"" },
+                                ""batchVelocitySteps"": { ""type"": ""integer"", ""minimum"": 1, ""maximum"": 5 },
+                                ""batchVariationsPerStep"": { ""type"": ""integer"", ""minimum"": 1, ""maximum"": 8 },
+                                ""fileNamePrefix"": { ""type"": ""string"" }
+                              }
+                            },
+                            ""cavity"": {
+                              ""type"": ""object"",
+                              ""additionalProperties"": false,
+                              ""properties"": {
+                                ""lengthM"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 5.0, ""description"": ""1D acoustic tube/cavity effective length [m] (<=0.002 bypasses)"" },
+                                ""damping"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Internal tube damping and high-frequency absorption [0..1]"" },
+                                ""apertureBrightness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Open-end radiation brightness [0..1]"" },
+                                ""wetMix"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Cavity resonator wet mix [0..1]"" }
+                              }
+                            },
+                            ""combustion"": {
+                              ""type"": ""object"",
+                              ""additionalProperties"": false,
+                              ""properties"": {
+                                ""releaseEnergyJ"": { ""type"": ""number"", ""minimum"": 0.1, ""maximum"": 1000000.0, ""description"": ""Released energy [J]"" },
+                                ""pulseRateStartHz"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 300.0, ""description"": ""Initial combustion pulse rate [Hz] (<=0.01 with pulseRateEndHz<=0.01 for single-shot)"" },
+                                ""pulseRateEndHz"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 300.0, ""description"": ""Final combustion pulse rate [Hz]"" },
+                                ""regularity"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Pulse regularity [0..1] (0=Poisson random, 1=quasi-periodic)"" },
+                                ""expansionMs"": { ""type"": ""number"", ""minimum"": 0.5, ""maximum"": 500.0, ""description"": ""Positive-pressure expansion duration [ms]"" },
+                                ""turbulenceMix"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Turbulent combustion noise mix [0..1]"" }
+                              }
+                            },
+                            ""airWind"": {
+                              ""type"": ""object"",
+                              ""additionalProperties"": false,
+                              ""properties"": {
+                                ""windSpeedStartMs"": { ""type"": ""number"", ""minimum"": 0.5, ""maximum"": 100.0, ""description"": ""Initial relative wind speed [m/s]"" },
+                                ""windSpeedEndMs"": { ""type"": ""number"", ""minimum"": 0.5, ""maximum"": 100.0, ""description"": ""Final relative wind speed [m/s]"" },
+                                ""obstacleSizeMm"": { ""type"": ""number"", ""minimum"": 1.0, ""maximum"": 5000.0, ""description"": ""Representative obstacle or gap size [mm]"" },
+                                ""turbulence"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Turbulence intensity [0..1]"" }
+                              }
+                            },
+                            ""paperSheet"": {
+                              ""type"": ""object"",
+                              ""additionalProperties"": false,
+                              ""properties"": {
+                                ""action"": { ""type"": ""string"", ""enum"": [""PageTurn"", ""Snap"", ""Crumple"", ""Tear""] },
+                                ""thicknessMm"": { ""type"": ""number"" },
+                                ""stiffness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+                                ""speedMs"": { ""type"": ""number"" },
+                                ""sheetSizeMm"": { ""type"": ""number"" },
+                                ""fiberRoughness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 }
+                              }
+                            },
+                            ""springRatchet"": {
+                              ""type"": ""object"",
+                              ""additionalProperties"": false,
+                              ""properties"": {
+                                ""coilFrequencyHz"": { ""type"": ""number"" },
+                                ""wireThicknessMm"": { ""type"": ""number"" },
+                                ""tension"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+                                ""damping"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+                                ""teethRateStartHz"": { ""type"": ""number"" },
+                                ""teethRateEndHz"": { ""type"": ""number"" },
+                                ""ratchetMix"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+                                ""springTwangMix"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 }
+                              }
+                            },
+                            ""sizzleCut"": {
+                              ""type"": ""object"",
+                              ""additionalProperties"": false,
+                              ""properties"": {
+                                ""mode"": { ""type"": ""string"", ""enum"": [""Sizzle"", ""KnifeChop"", ""SizzleAndChop""] },
+                                ""oilTempC"": { ""type"": ""number"" },
+                                ""moisture"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+                                ""bubbleRateHz"": { ""type"": ""number"" },
+                                ""crispness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+                                ""chopRateHz"": { ""type"": ""number"" },
+                                ""boardHardness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 }
+                              }
+                            },
+                            ""compoundAction"": {
+                              ""type"": ""object"",
+                              ""additionalProperties"": false,
+                              ""properties"": {
+                                ""actionType"": { ""type"": ""string"", ""enum"": [""Custom"", ""LockAndLatch"", ""ReloadCycle"", ""SafeDial"", ""CrossbowLoadFire"", ""SwordDrawSheath"", ""FishSizzle"", ""KnifeChopBoard"", ""PaperFlipCrumple"", ""ClockworkWind""] },
+                                ""tempoScale"": { ""type"": ""number"", ""minimum"": 0.25, ""maximum"": 4.0 },
+                                ""intensity"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 3.0 },
+                                ""metalBright"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+                                ""steps"": {
+                                  ""type"": ""array"",
+                                  ""maxItems"": 64,
+                                  ""items"": {
+                                    ""type"": ""object"",
+                                    ""properties"": {
+                                      ""timeSec"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 120.0 },
+                                      ""durationSec"": { ""type"": ""number"", ""minimum"": 0.005, ""maximum"": 10.0 },
+                                      ""kind"": { ""type"": ""string"" },
+                                      ""pitchHz"": { ""type"": ""number"", ""minimum"": 30.0, ""maximum"": 16000.0 },
+                                      ""intensity"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 3.0 },
+                                      ""damping"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+                                      ""speedStart"": { ""type"": ""number"", ""minimum"": 0.1, ""maximum"": 5.0 },
+                                      ""speedEnd"": { ""type"": ""number"", ""minimum"": 0.1, ""maximum"": 5.0 }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        ""ambientLayers"": {
+                          ""type"": ""array"",
+                          ""minItems"": 1,
+                          ""maxItems"": 8,
+                          ""description"": ""Multi-preset / multi-material continuous 3D ambient scatter layers rendered with PhysSE.Core built-in balance (internal DenseBed + 3D Poisson + shared SpatialReverb). Global durationSec, denseBedMix, scatterRatePerSec, scatterDistanceMaxM, spatialReverbMix, spatialReverbRt60Sec, and export settings are taken from root scene."",
+                          ""items"": {
+                            ""type"": ""object"",
+                            ""additionalProperties"": false,
+                            ""properties"": {
+                              ""basePreset"": { ""type"": ""string"", ""description"": ""Preset index (1-based), preset name, file name, or .physse.json path"" },
+                              ""scene"": { ""type"": ""object"", ""description"": ""Optional physical scene overrides for this layer (same schema as root scene)"" },
+                              ""weight"": { ""type"": ""number"", ""minimum"": 0.01, ""maximum"": 100.0, ""default"": 1.0, ""description"": ""Relative occurrence/density weight of this layer"" },
+                              ""minDistanceM"": { ""type"": ""number"", ""minimum"": 0.3, ""maximum"": 25.0 },
+                              ""maxDistanceM"": { ""type"": ""number"", ""minimum"": 0.5, ""maximum"": 25.0 },
+                              ""minElevationDeg"": { ""type"": ""number"", ""minimum"": -90.0, ""maximum"": 90.0 },
+                              ""maxElevationDeg"": { ""type"": ""number"", ""minimum"": -90.0, ""maximum"": 90.0 }
+                            }
+                          }
+                        },
+                        ""variations"": {
+                          ""type"": ""object"",
+                          ""description"": ""Generate up to 8 randomized parameter variations within specified [min, max] ranges"",
+                          ""properties"": {
+                            ""count"": { ""type"": ""integer"", ""minimum"": 1, ""maximum"": 8, ""default"": 1 },
+                            ""seedStart"": { ""type"": ""integer"", ""default"": 1024 },
+                            ""sizeARangeMm"": { ""type"": ""array"", ""items"": { ""type"": ""number"" }, ""minItems"": 2, ""maxItems"": 2, ""description"": ""BodyA size range in mm [min, max] (overrides sizeARangeM)"" },
+                            ""sizeBRangeMm"": { ""type"": ""array"", ""items"": { ""type"": ""number"" }, ""minItems"": 2, ""maxItems"": 2, ""description"": ""BodyB size range in mm [min, max] (overrides sizeBRangeM)"" },
+                            ""sizeARangeM"": { ""type"": ""array"", ""items"": { ""type"": ""number"" }, ""minItems"": 2, ""maxItems"": 2 },
+                            ""sizeBRangeM"": { ""type"": ""array"", ""items"": { ""type"": ""number"" }, ""minItems"": 2, ""maxItems"": 2 },
+                            ""speedRangeMs"": { ""type"": ""array"", ""items"": { ""type"": ""number"" }, ""minItems"": 2, ""maxItems"": 2 },
+                            ""hardnessARange"": { ""type"": ""array"", ""items"": { ""type"": ""number"" }, ""minItems"": 2, ""maxItems"": 2 },
+                            ""resonanceARange"": { ""type"": ""array"", ""items"": { ""type"": ""number"" }, ""minItems"": 2, ""maxItems"": 2 },
+                            ""resonanceBRange"": { ""type"": ""array"", ""items"": { ""type"": ""number"" }, ""minItems"": 2, ""maxItems"": 2 },
+                            ""waterDepthRangeM"": { ""type"": ""array"", ""items"": { ""type"": ""number"" }, ""minItems"": 2, ""maxItems"": 2 },
+                            ""debrisAmountRange"": { ""type"": ""array"", ""items"": { ""type"": ""number"" }, ""minItems"": 2, ""maxItems"": 2 }
+                          }
+                        },
+                        ""velocityBatch"": { ""type"": ""boolean"", ""default"": false, ""description"": ""Export velocity-step variations via BatchExporter (capped at 12 files total)"" },
+                        ""includeDetails"": { ""type"": ""boolean"", ""default"": false, ""description"": ""Include resolved physical paramsSummary and extended timing/format fields (no spectral analysis)"" }
+                      },
+                      ""additionalProperties"": false
+                    }")
+                },
+                new
+                {
+                    name = "process_audio",
+                    description = "Apply offline non-timbral editing, spatial, peak-safety, and reverb operations (trim, auto_trim_silence, fade, gain, pitch_speed, resample, channels, pan, normalize_peak, limiter, spatial_reverb) to a WAV file. Spectral EQ and compression are intentionally excluded; shape timbre via generate_material physics parameters and distance/3D placement.",
+                    inputSchema = ParseSchema(@"
+                    {
+                      ""type"": ""object"",
+                      ""required"": [""inputPath"", ""outputPath""],
+                      ""properties"": {
+                        ""inputPath"": { ""type"": ""string"" },
+                        ""outputPath"": { ""type"": ""string"" },
+                        ""overwrite"": { ""type"": ""boolean"", ""default"": false, ""description"": ""Explicitly allow overwriting existing output file"" },
+                        ""bitDepth"": { ""type"": ""integer"", ""enum"": [16, 24, 32] },
+                        ""operations"": {
+                          ""type"": ""array"",
+                          ""maxItems"": 32,
+                          ""items"": " + AudioOperationItemSchemaJson + @"
+                        }
+                      },
+                      ""additionalProperties"": false
+                    }")
+                },
+                new
+                {
+                    name = "mix_timeline",
+                    description = "Mix multiple WAV files or inline PhysSE physical scenes using explicit timed events, discrete Poisson/GranularLoop scatter tracks, 3D positioning (position3D / azimuthDeg / elevationDeg / distanceM with physical distance attenuation & air absorption), shared distance-linked D/R spatialReverb bus, and master editing/safety operations. For continuous DenseBed ambient textures, use generate_material with enableAmbientScatter:true or ambientLayers instead.",
+                    inputSchema = ParseSchema(@"
+                    {
+                      ""type"": ""object"",
+                      ""required"": [""outputPath""],
+                      ""properties"": {
+                        ""outputPath"": { ""type"": ""string"" },
+                        ""eventsSidecarPath"": { ""type"": ""string"" },
+                        ""writeEventsSidecar"": { ""type"": ""boolean"", ""default"": true },
+                        ""overwrite"": { ""type"": ""boolean"", ""default"": false, ""description"": ""Explicitly allow overwriting existing output/sidecar files"" },
+                        ""sampleRate"": { ""type"": ""integer"", ""default"": 48000 },
+                        ""channels"": { ""type"": ""integer"", ""enum"": [1, 2], ""default"": 2 },
+                        ""bitDepth"": { ""type"": ""integer"", ""enum"": [16, 24, 32], ""default"": 16 },
+                        ""durationSec"": { ""type"": ""number"", ""minimum"": 0.05, ""maximum"": 120.0 },
+                        ""seed"": { ""type"": ""integer"", ""default"": 1024 },
+                        ""sources"": {
+                          ""type"": ""object"",
+                          ""description"": ""Map of sourceId -> WAV path string, { path }, or { basePreset, scene } inline synthesis"",
+                          ""additionalProperties"": {
+                            ""description"": ""String path to WAV, or object with 'path' or 'basePreset'+'scene'"",
+                            ""type"": [""string"", ""object""]
+                          }
+                        },
+                        ""events"": {
+                          ""type"": ""array"",
+                          ""maxItems"": 512,
+                          ""description"": ""Explicit timed audio placements with 3D spatialization, distance attenuation, pitch variation, trim, and fades."",
+                          ""items"": {
+                            ""type"": ""object"",
+                            ""required"": [""source""],
+                            ""properties"": {
+                              ""id"": { ""type"": ""string"" },
+                              ""source"": { ""type"": ""string"", ""description"": ""Source ID from 'sources' or direct WAV path"" },
+                              ""timeSec"": { ""type"": ""number"", ""default"": 0.0 },
+                              ""trimStartSec"": { ""type"": ""number"", ""default"": 0.0 },
+                              ""trimEndSec"": { ""type"": ""number"" },
+                              ""gainDb"": { ""type"": ""number"", ""default"": 0.0, ""description"": ""Added directly to distanceM attenuation"" },
+                              ""pitchScale"": { ""type"": ""number"", ""default"": 1.0 },
+                              ""pan"": { ""type"": ""number"", ""minimum"": -1.0, ""maximum"": 1.0, ""default"": 0.0 },
+                              ""itdMs"": { ""type"": ""number"", ""description"": ""Optional interaural time difference [-3..3 ms]; defaults to pan*0.35ms (or 0.65ms when 3D coords are used)"" },
+                              ""distanceM"": { ""type"": ""number"", ""description"": ""Distance [m] for physical attenuation + air LPF (added on top of gainDb)"" },
+                              ""position3D"": { ""type"": ""array"", ""items"": { ""type"": ""number"" }, ""minItems"": 3, ""maxItems"": 3, ""description"": ""Optional 3D listener-relative position [x(right+), y(up+), z(front+)] in meters"" },
+                              ""azimuthDeg"": { ""type"": ""number"", ""description"": ""Optional horizontal azimuth [deg] (0=front, +90=right, -90=left, +-180=back)"" },
+                              ""elevationDeg"": { ""type"": ""number"", ""description"": ""Optional elevation [deg] (-90..+90)"" },
+                              ""reverbSend"": { ""type"": ""number"", ""description"": ""Optional explicit send level to spatialReverb bus (0..4); auto-computed from distance & criticalDistanceM if omitted"" },
+                              ""fadeInSec"": { ""type"": ""number"", ""default"": 0.002 },
+                              ""fadeOutSec"": { ""type"": ""number"", ""default"": 0.008 }
+                            }
+                          }
+                        },
+                        ""scatterTracks"": {
+                          ""type"": ""array"",
+                          ""maxItems"": 16,
+                          ""description"": ""Stochastic Poisson or GranularLoop discrete particle scatter tracks. Use 'gainDbRange' [min, max]; distanceRangeM attenuation is added on top of gainDbRange."",
+                          ""items"": {
+                            ""type"": ""object"",
+                            ""required"": [""sources""],
+                            ""properties"": {
+                              ""id"": { ""type"": ""string"" },
+                              ""mode"": { ""type"": ""string"", ""enum"": [""Poisson"", ""GranularLoop""], ""default"": ""Poisson"" },
+                              ""sources"": { ""type"": ""array"", ""items"": { ""type"": ""string"" } },
+                              ""startSec"": { ""type"": ""number"", ""default"": 0.0 },
+                              ""endSec"": { ""type"": ""number"", ""default"": 5.0 },
+                              ""ratePerSec"": { ""type"": ""number"", ""default"": 20.0 },
+                              ""modulationHz"": { ""type"": ""number"", ""default"": 0.0 },
+                              ""modulationDepth"": { ""type"": ""number"", ""default"": 0.0 },
+                              ""grainIntervalSec"": { ""type"": ""number"", ""default"": 0.14 },
+                              ""jitterSec"": { ""type"": ""number"", ""default"": 0.03 },
+                              ""trimStartRangeSec"": { ""type"": ""array"", ""items"": { ""type"": ""number"" } },
+                              ""trimDurationRangeSec"": { ""type"": ""array"", ""items"": { ""type"": ""number"" } },
+                              ""gainDbRange"": { ""type"": ""array"", ""items"": { ""type"": ""number"" }, ""description"": ""Random gain range [min, max] in dB (combined additively with distanceRangeM; alias 'gainRangeDb' accepted with warning)"" },
+                              ""pitchRange"": { ""type"": ""array"", ""items"": { ""type"": ""number"" } },
+                              ""panRange"": { ""type"": ""array"", ""items"": { ""type"": ""number"" } },
+                              ""distanceRangeM"": { ""type"": ""array"", ""items"": { ""type"": ""number"" }, ""description"": ""Random distance [min, max] in meters for attenuation + air LPF (added to gainDbRange)"" },
+                              ""azimuthRangeDeg"": { ""type"": ""array"", ""items"": { ""type"": ""number"" }, ""description"": ""3D horizontal azimuth range [minDeg, maxDeg] (e.g. [-180, 180] for surround)"" },
+                              ""elevationRangeDeg"": { ""type"": ""array"", ""items"": { ""type"": ""number"" }, ""description"": ""3D elevation range [minDeg, maxDeg]"" },
+                              ""areaWeightedDistance"": { ""type"": ""boolean"", ""default"": false, ""description"": ""Sample distance proportional to 2D ring area (r ~ sqrt(u), density ~ 2*pi*r dr)"" },
+                              ""stereoWidth"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""default"": 0.92, ""description"": ""L/R spatial stereo width across scatter modes (0=mono, 1=wide)"" },
+                              ""reverbSend"": { ""type"": ""number"", ""description"": ""Optional explicit send level to spatialReverb bus"" },
+                              ""fadeInSec"": { ""type"": ""number"", ""default"": 0.002, ""description"": ""Per-grain fade-in [sec] (keep much shorter than trimDurationRangeSec, e.g. 0.001-0.01s)."" },
+                              ""fadeOutSec"": { ""type"": ""number"", ""default"": 0.015, ""description"": ""Per-grain fade-out [sec]."" },
+                              ""maxEvents"": { ""type"": ""integer"", ""minimum"": 1, ""maximum"": 6000, ""default"": 4000 }
+                            }
+                          }
+                        },
+                        ""spatialReverb"": {
+                          ""type"": ""object"",
+                          ""description"": ""Shared 3D diffuse stereo FDN reverb bus with automatic distance-linked Direct/Reverb (D/R) ratio."",
+                          ""properties"": {
+                            ""enabled"": { ""type"": ""boolean"", ""default"": true },
+                            ""rt60Sec"": { ""type"": ""number"", ""default"": 1.1 },
+                            ""preDelayMs"": { ""type"": ""number"", ""default"": 12.0 },
+                            ""damping"": { ""type"": ""number"", ""default"": 0.45 },
+                            ""diffusion"": { ""type"": ""number"", ""default"": 0.80 },
+                            ""stereoWidth"": { ""type"": ""number"", ""default"": 1.0 },
+                            ""wetMix"": { ""type"": ""number"", ""default"": 0.30 },
+                            ""criticalDistanceM"": { ""type"": ""number"", ""default"": 2.5 }
+                          }
+                        },
+                        ""masterOperations"": {
+                          ""type"": ""array"",
+                          ""maxItems"": 32,
+                          ""items"": " + AudioOperationItemSchemaJson + @"
+                        }
+                      },
+                      ""additionalProperties"": false
+                    }")
+                },
+                new
+                {
+                    name = "synthesize_recipe",
+                    description = "Synthesize any sound in milliseconds from a hybrid 14-primitive LLM Universal Atomic Recipe: Real-Material Physics (MaterialImpact, MaterialFriction for heavy metal/wood/stone scrapes & creaks), Mechanical Physics (MechLatch, RailSlide [12-180ms short metal slide only], RatchetTrain [effective max 125 Hz, max 360 events], CoilSpring for guns, locks, safes, crossbows, machinery), and DSP/FX (HardClick, ModalBody, FrictionSlide [blade scrape with inharmonicity>=0.65 or soft cloth/paper rub only], VortexTone, ShockPulse, BubbleChirp, GrainBurst, TonalOsc for SF/fantasy/air/energy).",
+                    inputSchema = ParseSchema(@"
+                    {
+                      ""type"": ""object"",
+                      ""required"": [""recipe""],
+                      ""properties"": {
+                        ""recipe"": {
+                          ""type"": ""object"",
+                          ""required"": [""layers""],
+                          ""properties"": {
+                            ""name"": { ""type"": ""string"" },
+                            ""durationSec"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 30.0 },
+                            ""tempoScale"": { ""type"": ""number"", ""minimum"": 0.25, ""maximum"": 4.0, ""default"": 1.0 },
+                            ""pitchScale"": { ""type"": ""number"", ""minimum"": 0.25, ""maximum"": 4.0, ""default"": 1.0 },
+                            ""seed"": { ""type"": ""integer"", ""default"": 1024 },
+                            ""sampleRate"": { ""type"": ""integer"", ""default"": 48000 },
+                            ""channels"": { ""type"": ""integer"", ""enum"": [1, 2], ""default"": 2 },
+                            ""reverbMix"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""default"": 0.0 },
+                            ""reverbRt60Sec"": { ""type"": ""number"", ""minimum"": 0.15, ""maximum"": 4.0, ""default"": 0.8 },
+                            ""autoNormalize"": { ""type"": ""boolean"", ""default"": true },
+                            ""targetPeakDb"": { ""type"": ""number"", ""default"": -1.0 },
+                            ""trimSilence"": { ""type"": ""boolean"", ""default"": true },
+                            ""cavity"": {
+                              ""type"": ""object"",
+                              ""properties"": {
+                                ""lengthM"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 5.0 },
+                                ""damping"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+                                ""apertureBrightness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+                                ""wetMix"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 }
+                              }
+                            },
+                            ""layers"": {
+                              ""type"": ""array"",
+                              ""minItems"": 1,
+                              ""maxItems"": 64,
+                              ""items"": {
+                                ""type"": ""object"",
+                                ""required"": [""kind""],
+                                ""properties"": {
+                                  ""kind"": {
+                                    ""type"": ""string"",
+                                    ""enum"": [""HardClick"", ""ModalBody"", ""FrictionSlide"", ""VortexTone"", ""ShockPulse"", ""BubbleChirp"", ""GrainBurst"", ""TonalOsc"", ""MaterialImpact"", ""MaterialFriction"", ""MechLatch"", ""RailSlide"", ""RatchetTrain"", ""CoilSpring""]
+                                  },
+                                  ""timeSec"": { ""type"": ""number"", ""minimum"": 0.0 },
+                                  ""durationSec"": { ""type"": ""number"", ""minimum"": 0.005 },
+                                  ""gain"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 3.0 },
+                                  ""pan"": { ""type"": ""number"", ""minimum"": -1.0, ""maximum"": 1.0 },
+                                  ""freqStartHz"": { ""type"": ""number"", ""minimum"": 20.0, ""maximum"": 20000.0 },
+                                  ""freqEndHz"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 20000.0 },
+                                  ""attackMs"": { ""type"": ""number"", ""minimum"": 0.2, ""maximum"": 2000.0 },
+                                  ""decayMs"": { ""type"": ""number"", ""minimum"": 0.35, ""maximum"": 4000.0 },
+                                  ""q"": { ""type"": ""number"", ""minimum"": 0.4, ""maximum"": 32.0 },
+                                  ""inharmonicity"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+                                  ""roughness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+                                  ""drive"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+                                  ""rateStartHz"": { ""type"": ""number"", ""minimum"": 2.0, ""maximum"": 800.0, ""description"": ""Event rate [Hz] (RatchetTrain effective max: 125 Hz, max 360 events)"" },
+                                  ""rateEndHz"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 800.0, ""description"": ""Ending event rate [Hz] (RatchetTrain effective max: 125 Hz)"" },
+                                  ""regularity"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+                                  ""modRateHz"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 600.0 },
+                                  ""modDepth"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+                                  ""materialA"": { ""type"": ""string"", ""description"": ""MaterialLibrary ID for MaterialImpact/MaterialFriction (e.g. Steel, HardwoodOak, Granite, Glass)"" },
+                                  ""materialB"": { ""type"": ""string"", ""description"": ""Second MaterialLibrary ID for MaterialImpact/MaterialFriction"" },
+                                  ""shapeA"": { ""type"": ""string"", ""enum"": [""Sphere"", ""Box"", ""Cylinder"", ""Plate"", ""WaterPool""] },
+                                  ""shapeB"": { ""type"": ""string"", ""enum"": [""Sphere"", ""Box"", ""Cylinder"", ""Plate"", ""WaterPool""] },
+                                  ""sizeAMm"": { ""type"": ""number"", ""minimum"": 1.0, ""maximum"": 3000.0 },
+                                  ""sizeBMm"": { ""type"": ""number"", ""minimum"": 1.0, ""maximum"": 3000.0 },
+                                  ""speedMs"": { ""type"": ""number"", ""minimum"": 0.05, ""maximum"": 80.0 },
+                                  ""hardness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+                                  ""resonance"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        ""outputPath"": { ""type"": ""string"", ""description"": ""Target .wav file path"" },
+                        ""overwrite"": { ""type"": ""boolean"", ""default"": false, ""description"": ""Explicitly allow overwriting existing output file"" },
+                        ""bitDepth"": { ""type"": ""integer"", ""enum"": [16, 24, 32], ""default"": 16 }
+                      },
+                      ""additionalProperties"": false
+                    }")
+                },
+                new
+                {
+                    name = "analyze_audio",
+                    description = "Passive acoustic measurement tool for explicit user or external verification requests only (not needed in normal sound generation). Returns pure physical measurements (levels, isSilent, clipped, clippedSamples, DC offset, stereo correlation & balance, 7-band energy ratios, centroid, rolloff85, spectral flatness & crest, spectral peak list, envelope RMS statistics, time-segmented metrics, and optional PNG spectrogram) without evaluations, judgments, or advice.",
+                    inputSchema = ParseSchema(@"
+                    {
+                      ""type"": ""object"",
+                      ""required"": [""inputPath""],
+                      ""properties"": {
+                        ""inputPath"": { ""type"": ""string"" },
+                        ""topSpectralPeaks"": { ""type"": ""integer"", ""minimum"": 1, ""maximum"": 20, ""default"": 8 },
+                        ""segmentSec"": { ""type"": ""number"", ""minimum"": 0.2, ""maximum"": 5.0, ""default"": 1.0, ""description"": ""Segment duration in seconds (auto-widened if total segments would exceed 40)"" },
+                        ""spectrogramPath"": { ""type"": ""string"", ""description"": ""Optional .png output path for waveform and log-frequency spectrogram visualization"" },
+                        ""overwrite"": { ""type"": ""boolean"", ""default"": false, ""description"": ""Explicitly allow overwriting existing spectrogram PNG file"" },
+                        ""imageWidth"": { ""type"": ""integer"", ""minimum"": 480, ""maximum"": 2400, ""default"": 1200 },
+                        ""imageHeight"": { ""type"": ""integer"", ""minimum"": 320, ""maximum"": 1400, ""default"": 640 }
+                      },
+                      ""additionalProperties"": false
+                    }")
+                }
+            };
+        }
+
+        private static JsonElement ParseSchema(string json)
+        {
+            using var doc = JsonDocument.Parse(json);
+            return doc.RootElement.Clone();
+        }
+    }
+}

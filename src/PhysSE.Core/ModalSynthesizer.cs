@@ -1,0 +1,598 @@
+using System;
+
+namespace PhysSE.Core
+{
+    /// <summary>
+    /// ヘルツ接触理論＋異素材結合減衰＋複素回転漸化式によるモーダル合成エンジン。
+    /// </summary>
+    public static class ModalSynthesizer
+    {
+        public static void SynthesizeBodyModes(
+            float[] buffer,
+            int sampleRate,
+            int startSample,
+            BodyParams body,
+            MaterialDefinition def,
+            float normalSpeed,
+            float contactTimeSec,
+            float excitationScale,
+            float sizeScaleFactor,
+            int seed,
+            float extraDampingMult = 1.0f,
+            float extraDampingAdd = 0.0f,
+            float lowModeAtten = 1.0f)
+        {
+            if (startSample >= buffer.Length || def.IsLiquid) return;
+
+            var rng = new FastDeterministicRng(seed);
+            float sizeClamped = MathEx.Clamp(body.GetEquivalentSize() * sizeScaleFactor, 0.001f, 3.0f);
+            float aspect = body.GetAspectStretchRatio();
+            float aspectPitchShift = aspect > 1.01f
+                ? MathEx.Clamp((float)Math.Pow(1.0f / aspect, 0.16), 0.72f, 1.0f)
+                : 1.0f;
+            // 物体が大きいほど基準周波数が下がり、1cm〜1mm 級ではナイキスト超過を抑えつつ高音域へ連続拡張する
+            float freqScale;
+            if (sizeClamped >= 0.01f)
+            {
+                float freqExponent = sizeClamped < 0.05f ? 0.70f : 0.82f;
+                freqScale = (float)Math.Pow(0.25f / sizeClamped, freqExponent);
+            }
+            else
+            {
+                float scaleAt1Cm = (float)Math.Pow(0.25f / 0.01f, 0.70f);
+                freqScale = scaleAt1Cm * (float)Math.Pow(0.01f / sizeClamped, 0.32f);
+            }
+            freqScale *= MathEx.Lerp(0.78f, 1.15f, body.Hardness) * aspectPitchShift;
+
+            // 指数的余韻マッピング（0.0 で即座に減衰、0.5 で基準値 1.0、1.0 で長余韻 0.22倍）
+            float r = MathEx.Clamp01(body.Resonance);
+            float resonanceScale = r <= 0.5f
+                ? (float)Math.Pow(12.0, 1.0 - 2.0 * r)
+                : (float)Math.Pow(0.22, (r - 0.5) * 2.0);
+            // 余韻 0 付近では真鍮でも確実に短音で止まる減衰フロアを加算
+            float deadFloor = r < 0.18f ? MathEx.Lerp(54.0f, 0.0f, r / 0.18f) : 0.0f;
+
+            float maxFreq = sampleRate * 0.44f;
+            float invSampleRate = 1.0f / sampleRate;
+            int remaining = buffer.Length - startSample;
+
+            // ヘルツ接触時間に基づくカットオフ（接触が短い＝硬く速いほど高域まで鳴る）
+            float speedBrightness = MathEx.Clamp((float)Math.Pow(normalSpeed / 2.2f, 0.55), 0.35f, 3.2f);
+            float cutoffHz = MathEx.Clamp((0.55f / Math.Max(0.00004f, contactTimeSec)) * speedBrightness, 640f, 18500f);
+
+            var modes = def.Modes;
+            for (int m = 0; m < modes.Count; m++)
+            {
+                var mode = modes[m];
+                float freq = def.BaseFrequencyHz * mode.FreqRatio * freqScale * rng.Range(0.992f, 1.008f);
+                if (freq < 22f || freq > maxFreq) continue;
+
+                float fRatio = freq / cutoffHz;
+                float hertzGain = 1.0f / (1.0f + fRatio * fRatio);
+                // 水滴や極小軽量衝突体など局所衝撃時に、本体全体の低次共振が過度に鳴らないよう制御
+                float modeSpatialFactor = lowModeAtten >= 0.999f
+                    ? 1.0f
+                    : MathEx.Lerp(lowModeAtten, 1.0f, MathEx.Clamp01((mode.FreqRatio - 0.8f) / 2.2f));
+                float amp = mode.Gain * hertzGain * excitationScale * modeSpatialFactor;
+                if (amp < 1e-4f) continue;
+
+                float baseModeDamp = def.BaseDamping * mode.DecayScale * resonanceScale * MathEx.Lerp(1.25f, 0.78f, body.Hardness);
+                float damping = baseModeDamp * Math.Max(0.2f, extraDampingMult)
+                              + Math.Max(0.0f, extraDampingAdd) * MathEx.Lerp(0.75f, 1.35f, MathEx.Clamp01(mode.DecayScale / 2.0f))
+                              + deadFloor;
+                damping = MathEx.Clamp(damping, 0.45f, 260f);
+
+                // 減衰後の有効長を打ち切ってCPU負荷を最小化（-80dB 相当: exp(-9.2)）
+                int modeSamples = Math.Min(remaining, (int)(9.2f / damping * sampleRate) + 1);
+                if (modeSamples <= 1) continue;
+
+                double omega = 2.0 * Math.PI * freq * invSampleRate;
+                double decayPerSample = Math.Exp(-damping * invSampleRate);
+                double cosW = Math.Cos(omega) * decayPerSample;
+                double sinW = Math.Sin(omega) * decayPerSample;
+
+                double phase = rng.Range(-0.18f, 0.18f);
+                double c = Math.Cos(phase) * amp;
+                double s = Math.Sin(phase) * amp;
+
+                Span<float> dst = buffer.AsSpan(startSample, modeSamples);
+                for (int i = 0; i < dst.Length; i++)
+                {
+                    dst[i] += (float)s;
+                    double cNext = c * cosW - s * sinW;
+                    double sNext = s * cosW + c * sinW;
+                    c = cNext;
+                    s = sNext;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 2物体衝突における相手材質との接触減衰・励振結合を算出する（簡易オーバーロード）。
+        /// </summary>
+        public static void ComputePairCoupling(
+            MaterialDefinition selfDef,
+            MaterialDefinition otherDef,
+            out float dampingMult,
+            out float gainMult)
+        {
+            var selfBody = new BodyParams
+            {
+                Material = selfDef.Id,
+                Shape = ShapeKind.Sphere,
+                Size = 0.25f,
+                Hardness = selfDef.DefaultHardness,
+                Resonance = selfDef.DefaultResonance,
+                Roughness = selfDef.DefaultRoughness
+            };
+            var otherBody = new BodyParams
+            {
+                Material = otherDef.Id,
+                Shape = otherDef.IsLiquid ? ShapeKind.WaterPool : ShapeKind.Sphere,
+                Size = 0.25f,
+                Hardness = otherDef.DefaultHardness,
+                Resonance = otherDef.DefaultResonance,
+                Roughness = otherDef.DefaultRoughness
+            };
+            ComputePairCoupling(selfBody, selfDef, otherBody, otherDef, out dampingMult, out _, out gainMult, out _);
+        }
+
+        /// <summary>
+        /// 音響インピーダンス透過率・形状質量比・相手損失に基づく2物体衝突の結合減衰と励振率を算出する。
+        /// </summary>
+        public static void ComputePairCoupling(
+            BodyParams selfBody,
+            MaterialDefinition selfDef,
+            BodyParams otherBody,
+            MaterialDefinition otherDef,
+            out float dampingMult,
+            out float dampingAdd,
+            out float gainMult,
+            out float lowModeAtten)
+        {
+            float eSelf = Math.Max(0.2f, selfDef.YoungsModulusGpa * MathEx.Lerp(0.35f, 1.5f, selfBody.Hardness));
+            float eOther = Math.Max(0.2f, otherDef.YoungsModulusGpa * MathEx.Lerp(0.35f, 1.5f, otherBody.Hardness));
+            float zSelf = (float)Math.Sqrt(eSelf * selfDef.DensityKgM3) / 1000.0f;
+            float zOther = (float)Math.Sqrt(eOther * otherDef.DensityKgM3) / 1000.0f;
+            float zSum = Math.Max(1e-4f, zSelf + zOther);
+            float transmission = (4.0f * zSelf * zOther) / (zSum * zSum);
+
+            float ShapeVolumeFactor(ShapeKind s) => s switch
+            {
+                ShapeKind.Plate => 0.18f,
+                ShapeKind.WaterPool => 0.08f,
+                ShapeKind.Sphere => 0.52f,
+                ShapeKind.Cylinder => 0.78f,
+                _ => 1.0f
+            };
+
+            float mSelf = Math.Max(1e-7f, selfDef.DensityKgM3 * (float)Math.Pow(Math.Max(0.001f, selfBody.GetEquivalentSize()), 3) * ShapeVolumeFactor(selfBody.Shape));
+            float mOther = Math.Max(1e-7f, otherDef.DensityKgM3 * (float)Math.Pow(Math.Max(0.001f, otherBody.GetEquivalentSize()), 3) * ShapeVolumeFactor(otherBody.Shape));
+            float mu = mOther / (mSelf + mOther);
+
+            if (otherDef.IsLiquid)
+            {
+                // 受容プール（固体が水へ飛び込む）か、固体表面へ液滴・水塊が当たるかを物理配置と質量比で連続計算（0.085m 断崖なし）
+                if (WaterSynthesizer.IsPoolRole(otherBody, selfBody))
+                {
+                    dampingMult = 12.0f;
+                    dampingAdd = 28.0f;
+                    gainMult = 0.03f;
+                    lowModeAtten = 0.35f;
+                }
+                else
+                {
+                    float plateFactor = selfBody.Shape == ShapeKind.Plate ? 1.0f : 0.45f;
+                    float massCoupling = MathEx.Clamp((float)Math.Pow(Math.Max(1e-6f, mu) / 0.002f, 0.20), 0.18f, 1.0f);
+                    gainMult = MathEx.Clamp((0.20f + 0.50f * plateFactor) * massCoupling * (0.45f + 0.55f * (float)Math.Sqrt(transmission)), 0.08f, 0.65f);
+                    dampingMult = selfDef.BaseDamping < 8.0f ? MathEx.Lerp(4.2f, 6.5f, massCoupling) : MathEx.Lerp(1.4f, 2.4f, massCoupling);
+                    dampingAdd = (selfBody.Shape == ShapeKind.Plate ? 14.0f : 22.0f) * MathEx.Lerp(1.30f, 0.85f, massCoupling);
+                    lowModeAtten = MathEx.Lerp(selfBody.Shape == ShapeKind.Plate ? 0.34f : 0.14f, 0.45f, massCoupling * 0.5f);
+                }
+                return;
+            }
+
+            float impedanceMismatch = 1.0f - MathEx.Clamp01(transmission);
+            float partnerLoss = MathEx.Clamp01((otherDef.BaseDamping - 10.0f) / 30.0f);
+            float inelasticity = MathEx.Clamp01((0.62f - otherDef.Restitution) / 0.40f);
+            float softness = MathEx.Clamp01(0.45f * impedanceMismatch + 0.30f * partnerLoss + 0.25f * inelasticity);
+            float tinyStrikerFactor = MathEx.Clamp01((0.004f - mu) / 0.0038f);
+
+            if (selfDef.Category == MaterialCategory.Metal)
+            {
+                dampingMult = MathEx.Lerp(0.90f, 4.2f, softness * softness * 0.4f + softness * 0.6f);
+                float highQWeight = MathEx.Clamp01((16.0f - selfDef.BaseDamping) / 14.0f);
+                dampingAdd = (softness > 0.12f ? (float)Math.Pow((softness - 0.12f) / 0.88f, 1.35) * (9.5f * highQWeight + 2.5f) : 0.0f)
+                           + 4.5f * tinyStrikerFactor;
+                gainMult = MathEx.Lerp(1.0f, 0.38f, softness) * MathEx.Lerp(1.0f, 0.65f, tinyStrikerFactor);
+                lowModeAtten = MathEx.Lerp(1.0f, 0.40f, tinyStrikerFactor);
+                return;
+            }
+
+            if (selfDef.IsGlass)
+            {
+                dampingMult = MathEx.Lerp(0.95f, 3.2f, softness);
+                dampingAdd = softness > 0.25f ? (softness - 0.25f) * 5.0f : 0.0f;
+                gainMult = MathEx.Lerp(1.0f, 0.48f, softness);
+                lowModeAtten = 1.0f;
+                return;
+            }
+
+            float selfSoftLoss = Math.Max(selfDef.ViscoelasticLoss, selfDef.Porosity * 0.85f);
+            float otherSoftLoss = Math.Max(otherDef.ViscoelasticLoss, otherDef.Porosity * 0.85f);
+            float maxSoftLoss = Math.Max(selfSoftLoss, otherSoftLoss);
+
+            dampingMult = MathEx.Lerp(0.95f, 1.55f, softness) * (1.0f + 1.8f * selfSoftLoss + 2.2f * otherSoftLoss);
+            dampingAdd = maxSoftLoss > 0.01f ? (38.0f * selfSoftLoss + 28.0f * otherSoftLoss) : 0.0f;
+            gainMult = MathEx.Lerp(1.0f, 0.72f, softness) * MathEx.Lerp(1.0f, 0.34f, maxSoftLoss);
+            lowModeAtten = MathEx.Lerp(1.0f, 0.32f, maxSoftLoss);
+        }
+
+        /// <summary>
+        /// 2物体衝突の合成ヘルツ接触時間・異素材結合減衰・過渡打撃ノイズを付与する。
+        /// </summary>
+        public static void SynthesizeImpactPair(
+            float[] buffer,
+            int sampleRate,
+            ImpactEvent ev,
+            BodyParams bodyA,
+            BodyParams bodyB,
+            int seed)
+        {
+            SynthesizeImpactPair(buffer, sampleRate, ev, bodyA, bodyB, seed, 0.0f);
+        }
+
+        /// <summary>
+        /// 2物体衝突の合成ヘルツ接触時間・異素材結合減衰・共鳴抑制・過渡打撃ノイズを付与する。
+        /// </summary>
+        public static void SynthesizeImpactPair(
+            float[] buffer,
+            int sampleRate,
+            ImpactEvent ev,
+            BodyParams bodyA,
+            BodyParams bodyB,
+            int seed,
+            float resonanceSuppression)
+        {
+            var defA = MaterialLibrary.Get(bodyA.Material);
+            var defB = MaterialLibrary.Get(bodyB.Material);
+
+            int startSample = MathEx.Clamp((int)(ev.TimeSec * sampleRate), 0, Math.Max(0, buffer.Length - 1));
+
+            float pairVisco = Math.Max(defA.ViscoelasticLoss, defB.ViscoelasticLoss);
+            float pairPorosity = Math.Max(defA.Porosity, defB.Porosity);
+            float pairGran = Math.Max(defA.Granularity, defB.Granularity);
+            bool hasSoftPorous = pairVisco > 0.01f || pairPorosity > 0.01f || pairGran > 0.01f;
+
+            // 合成ヤング率 (GPa) と有効サイズからヘルツ接触時間 τc を算出
+            float eA = defA.YoungsModulusGpa * MathEx.Lerp(0.35f, 1.5f, bodyA.Hardness);
+            float eB = defB.YoungsModulusGpa * MathEx.Lerp(0.35f, 1.5f, bodyB.Hardness);
+            float minFloorE = hasSoftPorous ? 0.008f : 0.2f;
+            float eEff = 1.0f / (1.0f / Math.Max(minFloorE, eA) + 1.0f / Math.Max(minFloorE, eB));
+
+            bool hasLiquidOnSolid = (defA.IsLiquid && !defB.IsLiquid && !WaterSynthesizer.IsPoolRole(bodyA, bodyB))
+                                 || (defB.IsLiquid && !defA.IsLiquid && !WaterSynthesizer.IsPoolRole(bodyB, bodyA));
+
+            float sizeA = Math.Max(0.001f, bodyA.GetEquivalentSize());
+            float sizeB = Math.Max(0.001f, bodyB.GetEquivalentSize());
+            float rEff = (sizeA * sizeB) / Math.Max(0.002f, sizeA + sizeB);
+            float vn = Math.Max(0.15f, ev.NormalSpeed);
+
+            float contactTime = hasLiquidOnSolid
+                ? MathEx.Clamp(0.00009f + (defA.IsLiquid ? bodyA.GetEquivalentSize() : bodyB.GetEquivalentSize()) * 0.0065f, 0.00004f, 0.0018f)
+                : 0.0012f * (float)Math.Pow(rEff / 0.12f, 0.65)
+                          * (float)Math.Pow(25.0 / Math.Max(hasSoftPorous ? 0.04 : 0.5, eEff), 0.4)
+                          * (float)Math.Pow(2.0 / vn, 0.2);
+            if (hasSoftPorous && !hasLiquidOnSolid)
+                contactTime += MathEx.Lerp(0f, 0.0055f, pairVisco);
+            contactTime = MathEx.Clamp(contactTime, 0.000018f, hasSoftPorous ? 0.016f : 0.006f);
+
+            // 速度に応じた自然な音量スケーリング（弱打は小さく、標準3.8m/s付近で基準、弾速まで迫力を維持）
+            float speedGain = vn <= 16f
+                ? (float)Math.Pow(vn / 3.8f, 1.05)
+                : 4.45f + 2.2f * (float)Math.Log10(1.0 + (vn - 16.0) / 14.0);
+            speedGain = MathEx.Clamp(speedGain * ev.ImpulseScale, 0.025f, 8.2f);
+
+            float massA = defA.DensityKgM3 * (float)Math.Pow(sizeA, 3);
+            float massB = defB.DensityKgM3 * (float)Math.Pow(sizeB, 3);
+            float shareA = bodyA.IsStatic ? 0.35f : 0.65f;
+            float shareB = bodyB.IsStatic ? 0.35f : 0.65f;
+            if (hasLiquidOnSolid)
+            {
+                shareA = !defA.IsLiquid ? 0.78f : 0.22f;
+                shareB = !defB.IsLiquid ? 0.78f : 0.22f;
+            }
+            else if (massA + massB > 1e-9f)
+            {
+                float ratio = MathEx.Clamp(massB / (massA + massB), 0.25f, 0.75f);
+                shareA = MathEx.Lerp(0.4f, 0.8f, ratio);
+                shareB = MathEx.Lerp(0.8f, 0.4f, ratio);
+            }
+
+            float sup = MathEx.Clamp01(resonanceSuppression);
+            bool isReceiverA = bodyA.IsStatic || (!bodyB.IsStatic && sizeA > sizeB * 1.35f);
+            bool isReceiverB = bodyB.IsStatic || (!bodyA.IsStatic && sizeB > sizeA * 1.35f);
+            float elastomerA = defA.ElastomerScore;
+            float elastomerB = defB.ElastomerScore;
+
+            if (!defA.IsLiquid)
+            {
+                ComputePairCoupling(bodyA, defA, bodyB, defB, out float dampA, out float dampAddA, out float gainA, out float lowAttenA);
+                if (sup > 0.001f)
+                {
+                    dampA *= MathEx.Lerp(1.0f, isReceiverA ? 3.6f : 2.2f, sup);
+                    dampAddA += sup * (isReceiverA ? 52.0f : 18.0f);
+                    lowAttenA *= MathEx.Lerp(1.0f, isReceiverA ? 0.18f : 0.55f, sup);
+                    gainA *= MathEx.Lerp(1.0f, isReceiverA ? 0.62f : 0.88f, sup);
+                }
+                if (elastomerA > 0.05f)
+                {
+                    dampA *= MathEx.Lerp(1.0f, 1.45f, elastomerA);
+                    gainA *= MathEx.Lerp(1.0f, 0.55f, elastomerA);
+                }
+                SynthesizeBodyModes(buffer, sampleRate, startSample, bodyA, defA, vn, contactTime, speedGain * shareA * 0.72f * gainA, 1.0f, seed + 11, dampA, dampAddA, lowAttenA);
+            }
+            if (!defB.IsLiquid)
+            {
+                ComputePairCoupling(bodyB, defB, bodyA, defA, out float dampB, out float dampAddB, out float gainB, out float lowAttenB);
+                if (sup > 0.001f)
+                {
+                    dampB *= MathEx.Lerp(1.0f, isReceiverB ? 3.6f : 2.2f, sup);
+                    dampAddB += sup * (isReceiverB ? 52.0f : 18.0f);
+                    lowAttenB *= MathEx.Lerp(1.0f, isReceiverB ? 0.18f : 0.55f, sup);
+                    gainB *= MathEx.Lerp(1.0f, isReceiverB ? 0.62f : 0.88f, sup);
+                }
+                if (elastomerB > 0.05f)
+                {
+                    dampB *= MathEx.Lerp(1.0f, 1.45f, elastomerB);
+                    gainB *= MathEx.Lerp(1.0f, 0.55f, elastomerB);
+                }
+                SynthesizeBodyModes(buffer, sampleRate, startSample, bodyB, defB, vn, contactTime, speedGain * shareB * 0.72f * gainB, 1.0f, seed + 29, dampB, dampAddB, lowAttenB);
+            }
+
+            // 剛体同士なら接触瞬間の過渡ノイズ＋柔軟多孔質踏圧／粒状テクスチャ＋高速着弾時の衝撃波クラックを追加
+            if (!defA.IsLiquid && !defB.IsLiquid)
+            {
+                float clickAtten = MathEx.Lerp(1.0f, 0.12f, pairVisco);
+                float clickGain = speedGain * MathEx.Lerp(0.16f, 0.84f, MathEx.Clamp01((vn - 0.3f) / 14.0f)) * clickAtten;
+                AddTransientClick(buffer, sampleRate, startSample, contactTime, clickGain, (bodyA.Hardness + bodyB.Hardness) * 0.5f, vn, seed + 53);
+
+                if (hasSoftPorous)
+                {
+                    AddSoftPorousImpact(buffer, sampleRate, startSample, bodyA, defA, bodyB, defB, vn, speedGain, pairVisco, pairPorosity, pairGran, seed + 137);
+                }
+
+                if (vn > 30f)
+                {
+                    AddSupersonicShockCrack(buffer, sampleRate, startSample, vn, speedGain, seed + 199);
+                }
+            }
+        }
+
+        private static void AddSupersonicShockCrack(float[] buffer, int sampleRate, int startSample, float vn, float speedGain, int seed)
+        {
+            float shockDur = MathEx.Clamp(0.0012f + 0.0022f * MathEx.Clamp01((vn - 30f) / 300f), 0.001f, 0.0038f);
+            int len = Math.Min(buffer.Length - startSample, Math.Max(8, (int)(shockDur * sampleRate)));
+            if (len <= 4) return;
+
+            var rng = new FastDeterministicRng(seed);
+            float shockGain = MathEx.Clamp((float)Math.Log10(vn / 25f) * 0.38f * speedGain, 0.08f, 0.65f);
+            float hpPrev = 0f;
+            float invSr = 1.0f / sampleRate;
+
+            for (int i = 0; i < len; i++)
+            {
+                float t = i * invSr;
+                float env = MathEx.Clamp01(t / 0.00018f) * (float)Math.Exp(-t / (shockDur * 0.35f));
+                float n = rng.NextGaussian();
+                float hp = n - hpPrev * 0.72f;
+                hpPrev = n;
+                float impulse = i < 3 ? (1.6f - i * 0.4f) : 0f;
+                buffer[startSample + i] += (impulse + hp * 0.9f) * env * shockGain;
+            }
+        }
+
+        internal static void AddTransientClick(float[] buffer, int sampleRate, int startSample, float contactTimeSec, float gain, float avgHardness, float normalSpeed, int seed)
+        {
+            int len = Math.Min(buffer.Length - startSample, MathEx.Clamp((int)(contactTimeSec * sampleRate * 2.2f), 8, (int)(0.014f * sampleRate)));
+            if (len <= 2) return;
+
+            var rng = new FastDeterministicRng(seed);
+            float lp = 0f;
+            float velFactor = MathEx.Clamp01((normalSpeed - 0.3f) / 6.0f);
+            float lpAlpha = MathEx.Lerp(0.06f, 0.88f, MathEx.Clamp01(avgHardness * (0.20f + 0.80f * velFactor)));
+            float noiseMix = MathEx.Lerp(0.10f, 0.78f, velFactor);
+            float pulseMix = 1.0f - noiseMix;
+
+            for (int i = 0; i < len; i++)
+            {
+                float tNorm = (float)i / (len - 1);
+                float pulse = (float)Math.Sin(Math.PI * tNorm);
+                float noise = rng.NextGaussian();
+                lp += lpAlpha * (noise - lp);
+                float sample = (pulse * pulseMix + lp * noiseMix * pulse) * gain;
+                buffer[startSample + i] += sample;
+            }
+        }
+
+        private static void AddSoftPorousImpact(
+            float[] buffer,
+            int sampleRate,
+            int startSample,
+            BodyParams bodyA, MaterialDefinition defA,
+            BodyParams bodyB, MaterialDefinition defB,
+            float vn,
+            float speedGain,
+            float pairVisco,
+            float pairPorosity,
+            float pairGran,
+            int seed)
+        {
+            int remaining = buffer.Length - startSample;
+            if (remaining <= 16) return;
+
+            var rng = new FastDeterministicRng(seed);
+            float invSr = 1.0f / sampleRate;
+            float sizeMin = Math.Max(0.004f, Math.Min(bodyA.GetEquivalentSize(), bodyB.GetEquivalentSize()));
+            float sizeWeight = MathEx.Clamp((float)Math.Pow(sizeMin / 0.14f, 0.25), 0.35f, 1.45f);
+            float elastomerA = defA.ElastomerScore;
+            float elastomerB = defB.ElastomerScore;
+            float elastomerFactor = Math.Max(elastomerA, elastomerB);
+
+            // 1. 粘弾性低域サンプ（靴底の踏圧・クッション沈み込み）
+            // 共振抑制 (resonanceSuppression) は箱・板鳴り抑止用であり、既に過減衰な粘弾性踏圧サンプは減衰させない
+            if (pairVisco > 0.10f)
+            {
+                float thumpDur = MathEx.Lerp(0.016f, 0.044f, pairVisco) * MathEx.Clamp(sizeWeight, 0.75f, 1.25f);
+                int len = Math.Min(remaining, Math.Max(16, (int)(thumpDur * sampleRate)));
+                double fThump = MathEx.Clamp(MathEx.Lerp(175f, 68f, (float)Math.Sqrt(sizeWeight * 0.7f)) * MathEx.Lerp(0.85f, 1.18f, Math.Min(bodyA.Hardness, bodyB.Hardness)), 55f, 240f);
+                double w = 2.0 * Math.PI * fThump;
+                double qFactor = 1.15;
+                double damp = w / (2.0 * qFactor);
+                double dt = invSr;
+                double qPos = 0.0, vPos = 0.0, lpAir = 0.0;
+                double alphaAir = 1.0 - Math.Exp(-2.0 * Math.PI * MathEx.Lerp(950f, 340f, pairPorosity) * dt);
+                float thumpGain = speedGain * sizeWeight * (0.48f + 0.58f * pairVisco + 0.45f * elastomerFactor);
+
+                for (int i = 0; i < len; i++)
+                {
+                    float t = i * invSr;
+                    double env = Math.Sin(Math.PI * Math.Min(1.0, t / Math.Max(0.0025, thumpDur * 0.38))) * Math.Exp(-t / Math.Max(0.004, thumpDur * 0.30));
+                    double n = rng.NextGaussian();
+                    lpAir += alphaAir * (n - lpAir);
+                    double exc = (env * 1.10 + lpAir * env * 0.75) * w * w;
+                    double acc = exc - 2.0 * damp * vPos - w * w * qPos;
+                    vPos += acc * dt;
+                    qPos += vPos * dt;
+                    double sample = ((vPos / w) * 0.62 + lpAir * env * 0.24) * thumpGain;
+                    if (!double.IsNaN(sample) && !double.IsInfinity(sample))
+                        buffer[startSample + i] += MathEx.Clamp((float)sample, -0.85f, 0.85f);
+                }
+            }
+
+            // 1b. 低気孔・高粘弾性（ゴム靴底・防振ゴム等）専用の弾性潰れ＋接地面ミクログリップ
+            if (elastomerFactor > 0.05f)
+            {
+                float partnerPorosity = elastomerA >= elastomerB ? defB.Porosity : defA.Porosity;
+                float firmContact = MathEx.Lerp(1.0f, 0.72f, partnerPorosity);
+                float avgRough = MathEx.Clamp01((bodyA.Roughness + bodyB.Roughness) * 0.5f);
+                float squishDur = MathEx.Lerp(0.018f, 0.036f, elastomerFactor) * MathEx.Clamp(sizeWeight, 0.75f, 1.25f);
+                int sLen = Math.Min(remaining, Math.Max(16, (int)(squishDur * sampleRate)));
+                double fBase = MathEx.Clamp(MathEx.Lerp(210f, 118f, (float)Math.Sqrt(sizeWeight * 0.75f)) * MathEx.Lerp(0.88f, 1.14f, Math.Min(bodyA.Hardness, bodyB.Hardness)), 95f, 260f);
+                double dt = invSr;
+                double qSq = 0.0, vSq = 0.0, lpCreep = 0.0;
+                double alphaCreep = 1.0 - Math.Exp(-2.0 * Math.PI * 520.0 * dt);
+                float squishGain = speedGain * sizeWeight * elastomerFactor * firmContact * MathEx.Clamp(0.75f + 0.55f * (vn / 2.5f), 0.65f, 1.75f);
+
+                // ゴム接触パッチのラジアル膨張による非線形硬化（押し潰れ中盤で瞬間剛性上昇→粘弾性緩和）
+                for (int i = 0; i < sLen; i++)
+                {
+                    float t = i * invSr;
+                    float u = t / squishDur;
+                    double fInst = fBase * (1.0 + 0.26 * Math.Sin(Math.PI * Math.Min(1.0, u * 1.45)));
+                    double wSq = 2.0 * Math.PI * fInst;
+                    double dampSq = wSq / (2.0 * 0.92);
+
+                    double loadEnv = Math.Sin(Math.PI * Math.Min(1.0, u * 1.35)) * Math.Exp(-u * 2.8);
+                    lpCreep += alphaCreep * (rng.NextGaussian() - lpCreep);
+                    double exc = (loadEnv * 1.15 + lpCreep * loadEnv * 0.85) * wSq * wSq;
+                    double acc = exc - 2.0 * dampSq * vSq - wSq * wSq * qSq;
+                    vSq += acc * dt;
+                    qSq += vSq * dt;
+
+                    double sample = ((vSq / wSq) * 0.92 + lpCreep * loadEnv * 0.24) * squishGain;
+                    if (!double.IsNaN(sample) && !double.IsInfinity(sample))
+                        buffer[startSample + i] += MathEx.Clamp((float)sample, -0.85f, 0.85f);
+                }
+
+                // 接地面を潰れて広がる際の短いゴム・マイクログリップ擦れ（340〜1050Hz、非鈴音）
+                float gripDur = MathEx.Lerp(0.012f, 0.024f, elastomerFactor);
+                int gLen = Math.Min(remaining, Math.Max(12, (int)(gripDur * sampleRate)));
+                double lpG1 = 0.0, lpG2 = 0.0, hpG = 0.0;
+                double aGLp = 1.0 - Math.Exp(-2.0 * Math.PI * MathEx.Lerp(1050f, 640f, bodyA.Hardness) * dt);
+                double aGHp = Math.Exp(-2.0 * Math.PI * 300.0 * dt);
+                float gripGain = squishGain * 0.52f * (0.55f + 0.45f * avgRough);
+
+                for (int i = 0; i < gLen; i++)
+                {
+                    float t = i * invSr;
+                    float u = t / gripDur;
+                    double env = Math.Sin(Math.PI * Math.Min(1.0, u * 1.8)) * Math.Exp(-u * 3.4);
+                    double mod = 0.68 + 0.32 * Math.Sin(2.0 * Math.PI * 165.0 * t);
+                    double x = rng.NextGaussian();
+                    lpG1 += aGLp * (x - lpG1);
+                    lpG2 += aGLp * (lpG1 - lpG2);
+                    double bp = lpG2 - hpG;
+                    hpG = aGHp * hpG + (1.0 - aGHp) * lpG2;
+                    float sample = (float)(bp * env * mod * gripGain);
+                    if (!float.IsNaN(sample) && !float.IsInfinity(sample))
+                        buffer[startSample + i] += MathEx.Clamp(sample, -0.5f, 0.5f);
+                }
+            }
+
+            // 2. 多孔質エア抜けパフ（布・土・芝の気孔透過ノイズ）
+            if (pairPorosity > 0.22f)
+            {
+                float puffDur = MathEx.Lerp(0.018f, 0.056f, pairPorosity);
+                int len = Math.Min(remaining, Math.Max(16, (int)(puffDur * sampleRate)));
+                float fcPuff = MathEx.Clamp(MathEx.Lerp(1350f, 520f, pairVisco * 0.6f) * (defA.Id == MaterialId.FoliageLeaf || defB.Id == MaterialId.FoliageLeaf ? 1.65f : 1.0f), 320f, 3200f);
+                double lp1 = 0.0, lp2 = 0.0, hp = 0.0;
+                double aLp = 1.0 - Math.Exp(-2.0 * Math.PI * fcPuff * invSr);
+                double aHp = Math.Exp(-2.0 * Math.PI * 85.0 * invSr);
+                float puffGain = speedGain * (0.26f + 0.40f * pairPorosity) * sizeWeight;
+
+                for (int i = 0; i < len; i++)
+                {
+                    float t = i * invSr;
+                    float env = MathEx.Clamp01(t / 0.0028f) * (float)Math.Exp(-t / Math.Max(0.005f, puffDur * 0.35f));
+                    double x = rng.NextGaussian();
+                    lp1 += aLp * (x - lp1);
+                    lp2 += aLp * (lp1 - lp2);
+                    double y = lp2 - hp;
+                    hp = aHp * hp + (1.0 - aHp) * lp2;
+                    buffer[startSample + i] += (float)(y * env * puffGain);
+                }
+            }
+
+            // 3. 粒状圧壊マイクロクラスタ（土砂のザクッ・落ち葉のカサッ）
+            if (pairGran > 0.18f)
+            {
+                bool hasLeaf = defA.Id == MaterialId.FoliageLeaf || defB.Id == MaterialId.FoliageLeaf;
+                float spanSec = MathEx.Lerp(0.016f, 0.052f, pairGran);
+                int grainCount = MathEx.Clamp((int)Math.Round(MathEx.Lerp(10f, 34f, pairGran) * Math.Min(1.3f, 0.7f + 0.3f * sizeWeight)), 8, 36);
+                float grainBaseGain = speedGain * (0.20f + 0.34f * pairGran) * MathEx.Clamp(vn / 2.2f, 0.35f, 1.6f);
+
+                for (int g = 0; g < grainCount; g++)
+                {
+                    float u = (float)g / grainCount;
+                    float delay = (float)Math.Pow(u, 1.35) * spanSec + rng.Range(0f, 0.003f);
+                    int gStart = startSample + (int)(delay * sampleRate);
+                    if (gStart >= buffer.Length - 16) continue;
+
+                    float gCenterHz = hasLeaf ? rng.Range(850f, 4200f) : rng.Range(450f, 2600f);
+                    float gQ = hasLeaf ? rng.Range(0.95f, 1.9f) : rng.Range(1.1f, 2.3f);
+                    float gDur = rng.Range(0.0022f, hasLeaf ? 0.0075f : 0.0052f);
+                    int gLen = Math.Min(buffer.Length - gStart, Math.Max(6, (int)(gDur * sampleRate)));
+
+                    double w0 = 2.0 * Math.PI * Math.Min(sampleRate * 0.42f, gCenterHz) / sampleRate;
+                    double cosW = Math.Cos(w0);
+                    double alpha = Math.Sin(w0) / (2.0 * gQ);
+                    double a0 = 1.0 + alpha;
+                    double b0 = alpha / a0, b2 = -alpha / a0, a1 = (-2.0 * cosW) / a0, a2 = (1.0 - alpha) / a0;
+                    double z1 = 0.0, z2 = 0.0;
+                    float gAmp = grainBaseGain * rng.Range(0.45f, 1.20f) * (float)Math.Exp(-u * 1.9);
+
+                    for (int k = 0; k < gLen; k++)
+                    {
+                        float env = (float)Math.Sin(Math.PI * k / Math.Max(1, gLen - 1));
+                        double exc = rng.NextGaussian() * env;
+                        double y = b0 * exc + z1;
+                        z1 = -a1 * y + z2;
+                        z2 = b2 * exc - a2 * y;
+                        buffer[gStart + k] += (float)(y * gAmp);
+                    }
+                }
+            }
+        }
+    }
+}
