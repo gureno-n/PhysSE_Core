@@ -60,11 +60,24 @@ namespace PhysSE.Core
             float speedBrightness = MathEx.Clamp((float)Math.Pow(normalSpeed / 2.2f, 0.55), 0.35f, 3.2f);
             float cutoffHz = MathEx.Clamp((0.55f / Math.Max(0.00004f, contactTimeSec)) * speedBrightness, 640f, 18500f);
 
+            // 小型薄板真鍮ベル（<14cm: タイプライター鈴・目覚ましベル等）は教会の大鐘と異なり
+            // 0.5x低次ハミングを持たず、薄殻ドーム固有の非整数次倍音と速い支持部減衰を持つ
+            float smallBellFactor = (def.Id == MaterialId.BrassBell && sizeClamped < 0.14f)
+                ? MathEx.Clamp01((0.14f - sizeClamped) / 0.105f)
+                : 0.0f;
+
             var modes = def.Modes;
             for (int m = 0; m < modes.Count; m++)
             {
                 var mode = modes[m];
-                float freq = def.BaseFrequencyHz * mode.FreqRatio * freqScale * rng.Range(0.992f, 1.008f);
+                float effRatio = mode.FreqRatio;
+                if (smallBellFactor > 0.01f && m >= 1)
+                {
+                    // 整数次(1:2:2.4)のサイレン/オルガン和音を崩し、実物小型ベルの薄殻ドーム非整数比へ連続移行
+                    float domeShift = 1.0f + smallBellFactor * (0.045f * (m % 3 == 1 ? 1.0f : (m % 3 == 2 ? -0.65f : 0.92f)) + 0.018f * m);
+                    effRatio *= domeShift;
+                }
+                float freq = def.BaseFrequencyHz * effRatio * freqScale * rng.Range(0.992f, 1.008f);
                 if (freq < 22f || freq > maxFreq) continue;
 
                 float fRatio = freq / cutoffHz;
@@ -73,10 +86,20 @@ namespace PhysSE.Core
                 float modeSpatialFactor = lowModeAtten >= 0.999f
                     ? 1.0f
                     : MathEx.Lerp(lowModeAtten, 1.0f, MathEx.Clamp01((mode.FreqRatio - 0.8f) / 2.2f));
+                if (smallBellFactor > 0.01f && mode.FreqRatio < 0.85f)
+                {
+                    // 小型ベルでは大鐘特有の0.5x低次ハミングを抑制
+                    modeSpatialFactor *= MathEx.Lerp(1.0f, 0.03f, smallBellFactor);
+                }
                 float amp = mode.Gain * hertzGain * excitationScale * modeSpatialFactor;
                 if (amp < 1e-4f) continue;
 
                 float baseModeDamp = def.BaseDamping * mode.DecayScale * resonanceScale * MathEx.Lerp(1.25f, 0.78f, body.Hardness);
+                if (smallBellFactor > 0.01f)
+                {
+                    // 小型真鍮ドームの放射＋取付部損失（1.3秒サイレン化を防ぎ、澄んだ0.12〜0.32秒の鈴鳴りにする）
+                    baseModeDamp = baseModeDamp * MathEx.Lerp(1.0f, 3.6f, smallBellFactor) + smallBellFactor * (9.5f + m * 1.4f);
+                }
                 float damping = baseModeDamp * Math.Max(0.2f, extraDampingMult)
                               + Math.Max(0.0f, extraDampingAdd) * MathEx.Lerp(0.75f, 1.35f, MathEx.Clamp01(mode.DecayScale / 2.0f))
                               + deadFloor;
@@ -354,7 +377,9 @@ namespace PhysSE.Core
             if (!defA.IsLiquid && !defB.IsLiquid)
             {
                 float clickAtten = MathEx.Lerp(1.0f, 0.12f, pairVisco);
-                float clickGain = speedGain * MathEx.Lerp(0.16f, 0.84f, MathEx.Clamp01((vn - 0.3f) / 14.0f)) * clickAtten;
+                bool hasSmallBell = (defA.Id == MaterialId.BrassBell && sizeA < 0.14f) || (defB.Id == MaterialId.BrassBell && sizeB < 0.14f);
+                float bellClapperBoost = hasSmallBell ? 1.85f : 1.0f;
+                float clickGain = speedGain * MathEx.Lerp(0.16f, 0.84f, MathEx.Clamp01((vn - 0.3f) / 14.0f)) * clickAtten * bellClapperBoost;
                 AddTransientClick(buffer, sampleRate, startSample, contactTime, clickGain, (bodyA.Hardness + bodyB.Hardness) * 0.5f, vn, seed + 53);
 
                 if (hasSoftPorous)

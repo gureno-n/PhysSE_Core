@@ -289,8 +289,8 @@ namespace PhysSE.Core
                     MaterialId.HardPlastic, MaterialCategory.Other,
                     "その他：硬質プラスチック", "カチッとした短いアタック。ボタン・玩具・樹脂ケースに。",
                     0.82f, 0.80f, 0.84f,
-                    3.2f, 1180f, 480f, 32.0f, 0.0f, false, float.PositiveInfinity, 0.48f, false, 0.58f, 0.28f, 0.28f, 0.0f,
-                    BuildWoodModes(24, seed: 502))
+                    3.2f, 1180f, 680f, 42.0f, 0.0f, false, float.PositiveInfinity, 0.52f, false, 0.78f, 0.22f, 0.18f, 0.0f,
+                    BuildPlasticModes(24, seed: 502), viscoelasticLoss: 0.22f)
             };
 
             _readOnlyAll = new System.Collections.ObjectModel.ReadOnlyCollection<MaterialDefinition>(_ordered);
@@ -397,6 +397,25 @@ namespace PhysSE.Core
             for (int i = 0; i < ratios.Length; i++)
             {
                 modes[i] = new ModalMode(ratios[i], gains[i], 0.55f + i * 0.12f);
+            }
+            return modes;
+        }
+
+        private static ModalMode[] BuildPlasticModes(int count, int seed)
+        {
+            var rng = new DeterministicRng(seed);
+            var modes = new ModalMode[count];
+            // 等方性硬質ポリマー（ABS/PC/POM）：中〜中高域の板・シェルモードが明瞭に立ち上がり、粘弾性内部損失で高次ほど速く減衰
+            float[] anchors = { 1.0f, 1.56f, 2.24f, 2.98f, 3.82f, 4.75f, 5.80f };
+            for (int i = 0; i < count; i++)
+            {
+                float f = i < anchors.Length
+                    ? anchors[i] * rng.Range(0.97f, 1.03f)
+                    : (anchors[anchors.Length - 1] + (i - anchors.Length + 1) * 0.82f) * rng.Range(0.95f, 1.05f);
+                float midEmphasis = (i >= 1 && i <= 4) ? 1.18f : 0.88f;
+                float g = (midEmphasis / (1.0f + i * 0.26f)) * rng.Range(0.75f, 1.15f);
+                float d = (1.15f + i * 0.42f) * rng.Range(0.88f, 1.15f);
+                modes[i] = new ModalMode(f, g, d);
             }
             return modes;
         }

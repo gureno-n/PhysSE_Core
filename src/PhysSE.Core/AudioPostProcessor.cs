@@ -199,10 +199,10 @@ namespace PhysSE.Core
                 }
             }
 
-            // 始端 1.5ms / 終端 50ms 余弦滑らかフェード（自前アタックを持つ AtomicRecipe では先頭フェードをバイパスして打撃先頭を保護）
+            // 始端 0.18ms（DCステップ除去のみ・t=0トランジェント保護）/ 終端 50ms 余弦滑らかフェード（自前アタックを持つ AtomicRecipe では先頭フェードをバイパス）
             if (!bypassLeadingFade)
             {
-                int fadeInFrames = Math.Min(validFrames / 8, (int)(0.0015f * sampleRate));
+                int fadeInFrames = Math.Min(validFrames / 16, Math.Max(2, (int)(0.00018f * sampleRate)));
                 for (int f = 0; f < fadeInFrames; f++)
                 {
                     float w = (float)f / Math.Max(1, fadeInFrames);

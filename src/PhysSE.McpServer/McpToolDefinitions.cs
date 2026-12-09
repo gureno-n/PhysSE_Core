@@ -491,7 +491,7 @@ namespace PhysSE.McpServer
                 new
                 {
                     name = "synthesize_recipe",
-                    description = "Synthesize any sound in milliseconds from a hybrid 14-primitive LLM Universal Atomic Recipe: Real-Material Physics (MaterialImpact, MaterialFriction for heavy metal/wood/stone scrapes & creaks), Mechanical Physics (MechLatch, RailSlide [12-180ms short metal slide only], RatchetTrain [effective max 125 Hz, max 360 events], CoilSpring for guns, locks, safes, crossbows, machinery), and DSP/FX (HardClick, ModalBody, FrictionSlide [blade scrape with inharmonicity>=0.65 or soft cloth/paper rub only], VortexTone, ShockPulse, BubbleChirp, GrainBurst, TonalOsc for SF/fantasy/air/energy).",
+                    description = "Synthesize a sound from a layered 14-primitive atomic recipe: Real-Material Physics (MaterialImpact, MaterialFriction), Mechanical Physics (MechLatch, RailSlide, RatchetTrain, CoilSpring), and DSP/FX (HardClick, ModalBody, FrictionSlide, VortexTone, ShockPulse, BubbleChirp, GrainBurst, TonalOsc).",
                     inputSchema = ParseSchema(@"
                     {
                       ""type"": ""object"",
@@ -551,12 +551,12 @@ namespace PhysSE.McpServer
                                   ""regularity"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
                                   ""modRateHz"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 600.0 },
                                   ""modDepth"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
-                                  ""materialA"": { ""type"": ""string"", ""description"": ""MaterialLibrary ID for MaterialImpact/MaterialFriction (e.g. Steel, HardwoodOak, Granite, Glass)"" },
-                                  ""materialB"": { ""type"": ""string"", ""description"": ""Second MaterialLibrary ID for MaterialImpact/MaterialFriction"" },
+                                  ""materialA"": { ""type"": ""string"", ""description"": ""Primary physical MaterialLibrary ID (e.g. Steel, Aluminum, BrassBell, HardPlastic, HardwoodOak, HollowWoodBox, Granite, Glass) for MaterialImpact, MaterialFriction, MechLatch, RailSlide, and RatchetTrain"" },
+                                  ""materialB"": { ""type"": ""string"", ""description"": ""Secondary / housing physical MaterialLibrary ID for MaterialImpact, MaterialFriction, MechLatch, RailSlide, and RatchetTrain"" },
                                   ""shapeA"": { ""type"": ""string"", ""enum"": [""Sphere"", ""Box"", ""Cylinder"", ""Plate"", ""WaterPool""] },
                                   ""shapeB"": { ""type"": ""string"", ""enum"": [""Sphere"", ""Box"", ""Cylinder"", ""Plate"", ""WaterPool""] },
-                                  ""sizeAMm"": { ""type"": ""number"", ""minimum"": 1.0, ""maximum"": 3000.0 },
-                                  ""sizeBMm"": { ""type"": ""number"", ""minimum"": 1.0, ""maximum"": 3000.0 },
+                                  ""sizeAMm"": { ""type"": ""number"", ""minimum"": 1.0, ""maximum"": 3000.0, ""description"": ""Primary part / striker representative size [mm]; scales physical resonance and transient weight"" },
+                                  ""sizeBMm"": { ""type"": ""number"", ""minimum"": 1.0, ""maximum"": 3000.0, ""description"": ""Secondary body / housing / enclosure representative size [mm]; scales enclosure resonance and decay"" },
                                   ""speedMs"": { ""type"": ""number"", ""minimum"": 0.05, ""maximum"": 80.0 },
                                   ""hardness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
                                   ""resonance"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 }
