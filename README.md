@@ -1,6 +1,6 @@
 ﻿# PhysSE_Core & PhysSE_MCP (PhysSoundEngine)
 
-**PhysSE（正式名：PhysSoundEngine）** — Pure C# 物理音響シンセシスエンジン（UnityEngine / 外部 NuGet 非依存）＋ .NET 9 MCP サーバー
+**PhysSE（正式名：PhysSoundEngine）** — Pure C# 物理音響シンセシスエンジン（UnityEngine / 外部 NuGet 非依存）＋ .NET 10 MCP サーバー
 
 `PhysSE_Core`（名前空間・アセンブリ：`PhysSE.Core`）は、剛体衝突・表面摩擦・流体気泡・気流渦・燃焼衝撃波・精密機構などの効果音を数式と物理モデルから生成する Pure C# ライブラリであり、Unity アプリ本体 **PhysSE_3D** のコアエンジンです。同居する **PhysSE_MCP**（`PhysSE.McpServer`）を使うことで、AI エージェント（Claude Desktop / Cursor / Codex 等）から直接 WAV 生成・加工・スペクトル解析まで実行できます。
 
@@ -45,7 +45,7 @@ https://github.com/gureno-n/PhysSE_Core.git?path=src/PhysSE.Core
 
 4. Unity Editor を再起動し、コンパイルエラー 0 件・EditMode テスト（`PhysSEMcpAndDspTests` 等）全件パスを確認します。
 
-## MCP サーバーのビルドと実行（.NET 9）
+## MCP サーバーのビルドと実行（.NET 10）
 
 ```bash
 dotnet build PhysSE.sln -c Release
@@ -62,7 +62,7 @@ dotnet run --project src/PhysSE.McpServer/PhysSE.McpServer.csproj -c Release
     "physse": {
       "command": "dotnet",
       "args": [
-        "/path/to/physse-core/src/PhysSE.McpServer/bin/Release/net9.0/PhysSE.McpServer.dll"
+        "/path/to/physse-core/src/PhysSE.McpServer/bin/Release/net10.0/PhysSE.McpServer.dll"
       ]
     }
   }
@@ -74,8 +74,8 @@ dotnet run --project src/PhysSE.McpServer/PhysSE.McpServer.csproj -c Release
 ```text
 PhysSE_Core/
 ├── src/
-│   ├── PhysSE.Core/        # PhysSE_Core Pure C# ライブラリ（netstandard2.1 + net9.0 / UPM対応）
-│   └── PhysSE.McpServer/   # PhysSE_MCP .NET 9 スタンドアロン MCP stdio サーバー
+│   ├── PhysSE.Core/        # PhysSE_Core Pure C# ライブラリ（netstandard2.1 + net10.0 / UPM対応）
+│   └── PhysSE.McpServer/   # PhysSE_MCP .NET 10 スタンドアロン MCP stdio サーバー
 ├── PhysSE.sln
 ├── README.md
 └── LICENSE
