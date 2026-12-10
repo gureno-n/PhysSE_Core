@@ -105,6 +105,8 @@ namespace PhysSE.Core
         public float SizeAMm = -1f;
         /// <summary>物体Bの代表サイズ [mm] (1〜3000、負値で各プリミティブ既定)。</summary>
         public float SizeBMm = -1f;
+        /// <summary>物体B（筐体・シェル・板）の実効壁厚・板厚 [mm] (0.2〜500、負値で形状とサイズから自動推定)。</summary>
+        public float WallThicknessMm = -1f;
         /// <summary>初速または衝突相対速度 [m/s]（負値で各プリミティブ既定）。</summary>
         public float SpeedMs = -1f;
         /// <summary>運動終了時の終端相対速度 [m/s]（負値で SpeedMs 一定）。</summary>
@@ -145,6 +147,7 @@ namespace PhysSE.Core
                 ShapeB = ShapeB,
                 SizeAMm = SizeAMm,
                 SizeBMm = SizeBMm,
+                WallThicknessMm = WallThicknessMm,
                 SpeedMs = SpeedMs,
                 SpeedEndMs = SpeedEndMs,
                 NormalLoad = NormalLoad,

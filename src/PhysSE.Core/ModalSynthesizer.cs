@@ -164,6 +164,15 @@ namespace PhysSE.Core
             ComputePairCoupling(selfBody, selfDef, otherBody, otherDef, out dampingMult, out _, out gainMult, out _);
         }
 
+        internal static float ComputeShapeVolumeFactor(ShapeKind s) => s switch
+        {
+            ShapeKind.Plate => 0.16f,
+            ShapeKind.WaterPool => 0.08f,
+            ShapeKind.Sphere => 0.5236f,
+            ShapeKind.Cylinder => 0.7854f,
+            _ => 1.0f
+        };
+
         /// <summary>
         /// 音響インピーダンス透過率・形状質量比・相手損失に基づく2物体衝突の結合減衰と励振率を算出する。
         /// </summary>
@@ -184,17 +193,8 @@ namespace PhysSE.Core
             float zSum = Math.Max(1e-4f, zSelf + zOther);
             float transmission = (4.0f * zSelf * zOther) / (zSum * zSum);
 
-            float ShapeVolumeFactor(ShapeKind s) => s switch
-            {
-                ShapeKind.Plate => 0.18f,
-                ShapeKind.WaterPool => 0.08f,
-                ShapeKind.Sphere => 0.52f,
-                ShapeKind.Cylinder => 0.78f,
-                _ => 1.0f
-            };
-
-            float mSelf = Math.Max(1e-7f, selfDef.DensityKgM3 * (float)Math.Pow(Math.Max(0.001f, selfBody.GetEquivalentSize()), 3) * ShapeVolumeFactor(selfBody.Shape));
-            float mOther = Math.Max(1e-7f, otherDef.DensityKgM3 * (float)Math.Pow(Math.Max(0.001f, otherBody.GetEquivalentSize()), 3) * ShapeVolumeFactor(otherBody.Shape));
+            float mSelf = Math.Max(1e-7f, selfDef.DensityKgM3 * (float)Math.Pow(Math.Max(0.001f, selfBody.GetEquivalentSize()), 3) * ComputeShapeVolumeFactor(selfBody.Shape));
+            float mOther = Math.Max(1e-7f, otherDef.DensityKgM3 * (float)Math.Pow(Math.Max(0.001f, otherBody.GetEquivalentSize()), 3) * ComputeShapeVolumeFactor(otherBody.Shape));
             float mu = mOther / (mSelf + mOther);
 
             if (otherDef.IsLiquid)
@@ -281,6 +281,22 @@ namespace PhysSE.Core
             int seed,
             float resonanceSuppression)
         {
+            SynthesizeImpactPair(buffer, sampleRate, ev, bodyA, bodyB, seed, resonanceSuppression, 0.0f);
+        }
+
+        /// <summary>
+        /// 2物体衝突の合成ヘルツ接触時間・異素材結合減衰・共鳴抑制・界面摩擦減衰・過渡打撃ノイズを付与する。
+        /// </summary>
+        public static void SynthesizeImpactPair(
+            float[] buffer,
+            int sampleRate,
+            ImpactEvent ev,
+            BodyParams bodyA,
+            BodyParams bodyB,
+            int seed,
+            float resonanceSuppression,
+            float jointDamping)
+        {
             var defA = MaterialLibrary.Get(bodyA.Material);
             var defB = MaterialLibrary.Get(bodyB.Material);
 
@@ -294,7 +310,7 @@ namespace PhysSE.Core
             float pairGran = Math.Max(defA.Granularity, defB.Granularity);
             bool hasSoftPorous = softPairVisco > 0.01f || pairPorosity > 0.01f || pairGran > 0.01f;
 
-            // 合成ヤング率 (GPa) と有効サイズからヘルツ接触時間 τc を算出
+            // 合成ヤング率 (GPa)・形状質量 m*・有効曲率半径 R* からヘルツ接触時間 τc = 2.87 * (m*^2 / (R* E*^2 vn))^(1/5) を厳密算出
             float eA = defA.YoungsModulusGpa * MathEx.Lerp(0.35f, 1.5f, bodyA.Hardness);
             float eB = defB.YoungsModulusGpa * MathEx.Lerp(0.35f, 1.5f, bodyB.Hardness);
             float minFloorE = hasSoftPorous ? 0.008f : 0.2f;
@@ -305,17 +321,31 @@ namespace PhysSE.Core
 
             float sizeA = Math.Max(0.001f, bodyA.GetEquivalentSize());
             float sizeB = Math.Max(0.001f, bodyB.GetEquivalentSize());
-            float rEff = (sizeA * sizeB) / Math.Max(0.002f, sizeA + sizeB);
             float vn = Math.Max(0.15f, ev.NormalSpeed);
 
-            float contactTime = hasLiquidOnSolid
-                ? MathEx.Clamp(0.00009f + (defA.IsLiquid ? bodyA.GetEquivalentSize() : bodyB.GetEquivalentSize()) * 0.0065f, 0.00004f, 0.0018f)
-                : 0.0012f * (float)Math.Pow(rEff / 0.12f, 0.65)
-                          * (float)Math.Pow(25.0 / Math.Max(hasSoftPorous ? 0.04 : 0.5, eEff), 0.4)
-                          * (float)Math.Pow(2.0 / vn, 0.2);
-            if (hasSoftPorous && !hasLiquidOnSolid)
-                contactTime += MathEx.Lerp(0f, 0.0055f, softPairVisco);
-            contactTime = MathEx.Clamp(contactTime, 0.000018f, hasSoftPorous ? 0.016f : 0.006f);
+            float massA = Math.Max(1e-7f, defA.DensityKgM3 * sizeA * sizeA * sizeA * ComputeShapeVolumeFactor(bodyA.Shape));
+            float massB = Math.Max(1e-7f, defB.DensityKgM3 * sizeB * sizeB * sizeB * ComputeShapeVolumeFactor(bodyB.Shape));
+            double mStar = (bodyB.IsStatic && !bodyA.IsStatic)
+                ? massA
+                : ((bodyA.IsStatic && !bodyB.IsStatic)
+                    ? massB
+                    : ((double)massA * massB) / Math.Max(1e-12, (double)massA + massB));
+            double rStar = (0.5 * sizeA * 0.5 * sizeB) / Math.Max(0.0005, 0.5 * sizeA + 0.5 * sizeB);
+            double eStarPa = Math.Max(hasSoftPorous ? 0.008 : 0.2, eEff) * 1e9 / 0.91; // ν ≈ 0.30 -> 1 - ν^2 ≈ 0.91
+
+            float contactTime;
+            if (hasLiquidOnSolid)
+            {
+                contactTime = MathEx.Clamp(0.00009f + (defA.IsLiquid ? bodyA.GetEquivalentSize() : bodyB.GetEquivalentSize()) * 0.0065f, 0.00004f, 0.0018f);
+            }
+            else
+            {
+                double denom = Math.Max(1e-9, rStar * eStarPa * eStarPa * vn);
+                contactTime = (float)(2.87 * Math.Pow((mStar * mStar) / denom, 0.2));
+                if (hasSoftPorous)
+                    contactTime += MathEx.Lerp(0f, 0.0055f, softPairVisco);
+            }
+            contactTime = MathEx.Clamp(contactTime, 0.000018f, hasSoftPorous ? 0.018f : 0.006f);
 
             // 速度に応じた自然な音量スケーリング（弱打は小さく、標準3.8m/s付近で基準、弾速まで迫力を維持）
             float speedGain = vn <= 16f
@@ -323,8 +353,6 @@ namespace PhysSE.Core
                 : 4.45f + 2.2f * (float)Math.Log10(1.0 + (vn - 16.0) / 14.0);
             speedGain = MathEx.Clamp(speedGain * ev.ImpulseScale, 0.025f, 8.2f);
 
-            float massA = defA.DensityKgM3 * (float)Math.Pow(sizeA, 3);
-            float massB = defB.DensityKgM3 * (float)Math.Pow(sizeB, 3);
             float shareA = bodyA.IsStatic ? 0.35f : 0.65f;
             float shareB = bodyB.IsStatic ? 0.35f : 0.65f;
             if (hasLiquidOnSolid)
@@ -340,6 +368,7 @@ namespace PhysSE.Core
             }
 
             float sup = MathEx.Clamp01(resonanceSuppression);
+            float jd = MathEx.Clamp01(jointDamping);
             bool isReceiverA = bodyA.IsStatic || (!bodyB.IsStatic && sizeA > sizeB * 1.35f);
             bool isReceiverB = bodyB.IsStatic || (!bodyA.IsStatic && sizeB > sizeA * 1.35f);
             float elastomerA = defA.ElastomerScore;
@@ -354,6 +383,13 @@ namespace PhysSE.Core
                     dampAddA += sup * (isReceiverA ? 52.0f : 18.0f);
                     lowAttenA *= MathEx.Lerp(1.0f, isReceiverA ? 0.18f : 0.55f, sup);
                     gainA *= MathEx.Lerp(1.0f, isReceiverA ? 0.62f : 0.88f, sup);
+                }
+                if (jd > 0.001f)
+                {
+                    // 法線予圧・締結支持による界面摩擦減衰（低域の初撃ボディは削らず、自由端的な長い高Q純音残響のみを物理的に制振）
+                    dampA *= MathEx.Lerp(1.0f, 3.8f, jd);
+                    dampAddA += jd * 38.0f;
+                    gainA *= MathEx.Lerp(1.0f, 0.78f, jd);
                 }
                 if (elastomerA > 0.05f)
                 {
@@ -371,6 +407,12 @@ namespace PhysSE.Core
                     dampAddB += sup * (isReceiverB ? 52.0f : 18.0f);
                     lowAttenB *= MathEx.Lerp(1.0f, isReceiverB ? 0.18f : 0.55f, sup);
                     gainB *= MathEx.Lerp(1.0f, isReceiverB ? 0.62f : 0.88f, sup);
+                }
+                if (jd > 0.001f)
+                {
+                    dampB *= MathEx.Lerp(1.0f, 3.8f, jd);
+                    dampAddB += jd * 38.0f;
+                    gainB *= MathEx.Lerp(1.0f, 0.78f, jd);
                 }
                 if (elastomerB > 0.05f)
                 {
@@ -436,7 +478,10 @@ namespace PhysSE.Core
             float lp = 0f;
             float lpPrev = 0f;
             float velFactor = MathEx.Clamp01((normalSpeed - 0.25f) / 5.5f);
-            float lpAlpha = MathEx.Lerp(0.10f, 0.96f, MathEx.Clamp01(avgHardness * (0.35f + 0.65f * velFactor)));
+            float lpNorm = MathEx.Clamp01(avgHardness * (0.35f + 0.65f * velFactor));
+            float lpCutoffHz = MathEx.Clamp(800.0f * (float)Math.Pow(22000.0 / 800.0, lpNorm), 400.0f, sampleRate * 0.46f);
+            float lpAlpha = DspPrimitives.ComputeOnePoleAlpha(lpCutoffHz, sampleRate);
+            float hpPole = (float)Math.Exp(-2.0 * Math.PI * 1150.0 / Math.Max(8000, sampleRate));
             float noiseMix = MathEx.Lerp(0.18f, 0.82f, MathEx.Clamp01(velFactor * 0.65f + avgHardness * 0.35f));
             float pulseMix = 1.0f - noiseMix;
             float crackScale = MathEx.Clamp01(avgHardness * (0.45f + 0.55f * velFactor));
@@ -449,7 +494,7 @@ namespace PhysSE.Core
                 float bipolarPulse = (float)Math.Sin(2.0 * Math.PI * tNorm) * env * 1.25f;
                 float noise = rng.NextGaussian();
                 lp += lpAlpha * (noise - lp);
-                float hpNoise = lp - lpPrev * 0.86f;
+                float hpNoise = lp - lpPrev * hpPole;
                 lpPrev = lp;
                 // 接触初期 (0〜35%) の剛体マイクロアスペリティ破断スパイク（硬質・高速衝突ほど鋭い立ち上がり）
                 float onsetCrack = 0f;

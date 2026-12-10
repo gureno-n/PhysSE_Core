@@ -558,6 +558,7 @@ namespace PhysSE.McpServer
                                   ""shapeB"": { ""type"": ""string"", ""enum"": [""Sphere"", ""Box"", ""Cylinder"", ""Plate"", ""WaterPool""] },
                                   ""sizeAMm"": { ""type"": ""number"", ""minimum"": 1.0, ""maximum"": 3000.0, ""description"": ""Primary part / striker representative size [mm]; scales physical resonance and transient weight"" },
                                   ""sizeBMm"": { ""type"": ""number"", ""minimum"": 1.0, ""maximum"": 3000.0, ""description"": ""Secondary body / housing / enclosure representative size [mm]; scales enclosure resonance and decay"" },
+                                  ""wallThicknessMm"": { ""type"": ""number"", ""minimum"": 0.2, ""maximum"": 500.0, ""description"": ""Optional wall or plate thickness [mm] of secondary body/enclosure B for thin-shell flexural modes; omit for automatic estimate from shapeB and sizeBMm"" },
                                   ""speedMs"": { ""type"": ""number"", ""minimum"": 0.05, ""maximum"": 80.0, ""description"": ""Initial or contact relative speed [m/s]"" },
                                   ""speedEndMs"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 80.0, ""description"": ""Terminal relative speed [m/s] at end of motion; omit for constant speedMs"" },
                                   ""normalLoad"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Applied normal contact load / preload (0.0-1.0); omit for neutral default"" },

@@ -1099,6 +1099,7 @@ namespace PhysSE.McpServer
                 }
                 if (TryGetProp(item, "sizeAMm", out v) && v.ValueKind != JsonValueKind.Null) layer.SizeAMm = RequireFiniteFloat(v, $"{prefix}.sizeAMm");
                 if (TryGetProp(item, "sizeBMm", out v) && v.ValueKind != JsonValueKind.Null) layer.SizeBMm = RequireFiniteFloat(v, $"{prefix}.sizeBMm");
+                if (TryGetProp(item, "wallThicknessMm", out v) && v.ValueKind != JsonValueKind.Null) layer.WallThicknessMm = RequireFiniteFloat(v, $"{prefix}.wallThicknessMm");
                 if (TryGetProp(item, "speedMs", out v) && v.ValueKind != JsonValueKind.Null) layer.SpeedMs = RequireFiniteFloat(v, $"{prefix}.speedMs");
                 if (TryGetProp(item, "speedEndMs", out v) && v.ValueKind != JsonValueKind.Null) layer.SpeedEndMs = RequireFiniteFloat(v, $"{prefix}.speedEndMs");
                 if (TryGetProp(item, "normalLoad", out v) && v.ValueKind != JsonValueKind.Null) layer.NormalLoad = RequireFiniteFloat(v, $"{prefix}.normalLoad");
