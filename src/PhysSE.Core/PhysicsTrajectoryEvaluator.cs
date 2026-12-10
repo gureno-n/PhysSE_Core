@@ -30,15 +30,22 @@ namespace PhysSE.Core
         public readonly Vec3 StartPosition;
         public readonly Vec3 EndPosition;
         public readonly float SlideSpeed;
+        public readonly float EndSlideSpeed;
         public readonly float NormalForceScale;
 
         public FrictionEvent(float startTimeSec, float durationSec, Vec3 startPosition, Vec3 endPosition, float slideSpeed, float normalForceScale)
+            : this(startTimeSec, durationSec, startPosition, endPosition, slideSpeed, slideSpeed, normalForceScale)
+        {
+        }
+
+        public FrictionEvent(float startTimeSec, float durationSec, Vec3 startPosition, Vec3 endPosition, float slideSpeed, float endSlideSpeed, float normalForceScale)
         {
             StartTimeSec = startTimeSec;
             DurationSec = durationSec;
             StartPosition = startPosition;
             EndPosition = endPosition;
             SlideSpeed = slideSpeed;
+            EndSlideSpeed = endSlideSpeed;
             NormalForceScale = normalForceScale;
         }
     }

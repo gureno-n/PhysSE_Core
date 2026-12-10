@@ -508,6 +508,7 @@ namespace PhysSE.McpServer
                             ""seed"": { ""type"": ""integer"", ""default"": 1024 },
                             ""sampleRate"": { ""type"": ""integer"", ""default"": 48000 },
                             ""channels"": { ""type"": ""integer"", ""enum"": [1, 2], ""default"": 2 },
+                            ""listenerDistanceM"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 50.0, ""default"": 0.6, ""description"": ""Observation distance from source to listener [m] (0.0-50.0; <=0 bypasses distance air-absorption and near-field filtering)"" },
                             ""reverbMix"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""default"": 0.0 },
                             ""reverbRt60Sec"": { ""type"": ""number"", ""minimum"": 0.15, ""maximum"": 4.0, ""default"": 0.8 },
                             ""autoNormalize"": { ""type"": ""boolean"", ""default"": true },

@@ -180,6 +180,8 @@ namespace PhysSE.Core
 
         /// <summary>任意の 1D 音響管・筐体空洞共鳴（LengthM <= 0.002m でバイパス）。</summary>
         public CavityParams Cavity = new CavityParams();
+        /// <summary>音源から観測点（マイク／耳）までの距離 [m]（既定 0.6m、0 以下で距離フィルタをバイパス）。</summary>
+        public float ListenerDistanceM = 0.6f;
         /// <summary>任意の軽量ステレオ拡散リバーブ配合量 (0.0〜1.0)。</summary>
         public float ReverbMix = 0.0f;
         /// <summary>リバーブ残響時間 RT60 [秒] (0.15〜4.0)。</summary>
@@ -203,6 +205,7 @@ namespace PhysSE.Core
                 SampleRate = SampleRate,
                 Channels = Channels,
                 Cavity = (Cavity ?? new CavityParams()).Clone(),
+                ListenerDistanceM = ListenerDistanceM,
                 ReverbMix = ReverbMix,
                 ReverbRt60Sec = ReverbRt60Sec,
                 AutoNormalize = AutoNormalize,

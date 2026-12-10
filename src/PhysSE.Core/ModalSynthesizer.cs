@@ -387,9 +387,9 @@ namespace PhysSE.Core
                 if (jd > 0.001f)
                 {
                     // 法線予圧・締結支持による界面摩擦減衰（低域の初撃ボディは削らず、自由端的な長い高Q純音残響のみを物理的に制振）
-                    dampA *= MathEx.Lerp(1.0f, 3.8f, jd);
-                    dampAddA += jd * 38.0f;
-                    gainA *= MathEx.Lerp(1.0f, 0.78f, jd);
+                    dampA *= MathEx.Lerp(1.0f, 6.5f, jd);
+                    dampAddA += jd * 95.0f;
+                    gainA *= MathEx.Lerp(1.0f, 0.58f, jd);
                 }
                 if (elastomerA > 0.05f)
                 {
@@ -410,9 +410,9 @@ namespace PhysSE.Core
                 }
                 if (jd > 0.001f)
                 {
-                    dampB *= MathEx.Lerp(1.0f, 3.8f, jd);
-                    dampAddB += jd * 38.0f;
-                    gainB *= MathEx.Lerp(1.0f, 0.78f, jd);
+                    dampB *= MathEx.Lerp(1.0f, 6.5f, jd);
+                    dampAddB += jd * 95.0f;
+                    gainB *= MathEx.Lerp(1.0f, 0.58f, jd);
                 }
                 if (elastomerB > 0.05f)
                 {

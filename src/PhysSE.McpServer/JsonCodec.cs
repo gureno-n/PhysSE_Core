@@ -1012,6 +1012,13 @@ namespace PhysSE.McpServer
             if (TryGetProp(el, "seed", out var sEl) && sEl.ValueKind != JsonValueKind.Null) r.Seed = RequireInt(sEl, "recipe.seed");
             if (TryGetProp(el, "sampleRate", out var srEl) && srEl.ValueKind != JsonValueKind.Null) r.SampleRate = RequireInt(srEl, "recipe.sampleRate");
             if (TryGetProp(el, "channels", out var chEl) && chEl.ValueKind != JsonValueKind.Null) r.Channels = RequireInt(chEl, "recipe.channels");
+            if (TryGetProp(el, "listenerDistanceM", out var ldEl) && ldEl.ValueKind != JsonValueKind.Null)
+            {
+                float ldv = RequireFiniteFloat(ldEl, "recipe.listenerDistanceM");
+                if (ldv < 0f || ldv > 50.0f)
+                    throw new ArgumentException($"'recipe.listenerDistanceM' ({ldv}) は 0.0〜50.0 の範囲で指定してください。");
+                r.ListenerDistanceM = ldv;
+            }
             if (TryGetProp(el, "reverbMix", out var rmEl) && rmEl.ValueKind != JsonValueKind.Null) r.ReverbMix = RequireFiniteFloat(rmEl, "recipe.reverbMix");
             if (TryGetProp(el, "reverbRt60Sec", out var rtEl) && rtEl.ValueKind != JsonValueKind.Null) r.ReverbRt60Sec = RequireFiniteFloat(rtEl, "recipe.reverbRt60Sec");
             if (TryGetProp(el, "autoNormalize", out var anEl) && anEl.ValueKind != JsonValueKind.Null) r.AutoNormalize = RequireBool(anEl, "recipe.autoNormalize");

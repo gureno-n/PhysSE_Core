@@ -147,27 +147,35 @@ namespace PhysSE.Core
                 AppendBodyModes(modes, ref modeCount, defB, bodyB, defA, sampleRate, dt, 7, ref rng, sup);
                 if (modeCount == 0) return;
 
-                // 3. Elasto-Plastic / Stribeck 摩擦パラメータ（材質ペア物理から導出）
-                float baseSpeed = Math.Max(0.20f, ev.SlideSpeed);
+                // 3. Elasto-Plastic / Stribeck 摩擦パラメータ（材質ペア物理から連続導出：二値ステップ断崖なし）
+                float baseSpeed = Math.Max(0.05f, ev.SlideSpeed);
+                float endSpeed = MathEx.IsFinite(ev.EndSlideSpeed) && ev.EndSlideSpeed > 0.01f
+                    ? Math.Max(0.05f, ev.EndSlideSpeed)
+                    : baseSpeed;
+                float refSpeed = Math.Max(0.20f, 0.5f * (baseSpeed + endSpeed));
                 double nominalFn = MathEx.Clamp(3.5f + 7.5f * ev.NormalForceScale, 2.0f, 22.0f);
 
-                bool smoothAdhesivePair = !hasLiquid && avgRoughness < 0.30f && avgHardness > 0.62f;
-                bool hardSmoothMetalGlass = smoothAdhesivePair
-                    && (defA.Category == MaterialCategory.Metal || defA.IsGlass)
-                    && (defB.Category == MaterialCategory.Metal || defB.IsGlass);
+                // 滑らかさ・硬さ・高弾性率（ヤング率）の連続シグモイド（roughness=0.30 の二値断崖を解消）
+                float smoothW = SmoothStep01((0.40f - avgRoughness) / 0.24f);
+                float hardW = SmoothStep01((avgHardness - 0.52f) / 0.24f);
+                float stiffA = MathEx.Clamp01(((float)Math.Log10(Math.Max(0.05f, defA.YoungsModulusGpa)) - 1.0f) / 1.25f);
+                float stiffB = MathEx.Clamp01(((float)Math.Log10(Math.Max(0.05f, defB.YoungsModulusGpa)) - 1.0f) / 1.25f);
+                float smoothAdhesiveW = hasLiquid ? 0f : (smoothW * hardW);
+                float hardSmoothRigidityW = smoothAdhesiveW * Math.Min(stiffA, stiffB);
 
                 double muD = hasLiquid ? 0.03 : MathEx.Lerp(0.18f, 0.42f, avgRoughness * 0.7f + (1f - avgHardness) * 0.3f) + 0.34 * rubberGrip;
+                double deltaMuBase = MathEx.Lerp(0.04f, 0.11f, 1f - avgRoughness);
+                double deltaMuAdh = MathEx.Lerp((float)deltaMuBase, 0.18f, smoothAdhesiveW);
+                double deltaMuHard = MathEx.Lerp(0.24f, 0.44f, (1f - avgRoughness) * avgHardness);
                 double deltaMu = hasLiquid
                     ? 0.005
-                    : (hardSmoothMetalGlass
-                        ? MathEx.Lerp(0.24f, 0.44f, (1f - avgRoughness) * avgHardness)
-                        : (smoothAdhesivePair ? 0.18 : MathEx.Lerp(0.04f, 0.11f, 1f - avgRoughness))) + 0.26 * rubberGrip;
+                    : (MathEx.Lerp((float)deltaMuAdh, (float)deltaMuHard, hardSmoothRigidityW) + 0.26 * rubberGrip);
                 double muS = muD + deltaMu;
 
-                // 有理型 Stribeck 遷移速度 vs（実速域で負性勾配が持続し、滑らか硬質ペア・ゴム粘弾性で自然な自励スティックスリップが生じる）
-                double vs = (hardSmoothMetalGlass
-                    ? MathEx.Lerp(0.45f, 0.95f, avgRoughness) * MathEx.Clamp(baseSpeed / 1.8f, 0.6f, 2.5f)
-                    : MathEx.Lerp(0.80f, 1.60f, avgRoughness)) * MathEx.Lerp(1.0f, 0.55f, rubberGrip);
+                // 有理型 Stribeck 遷移速度 vs（滑らか高剛性〜粗面まで連続遷移）
+                double vsRough = MathEx.Lerp(0.80f, 1.60f, avgRoughness);
+                double vsHard = MathEx.Lerp(0.45f, 0.95f, avgRoughness) * MathEx.Clamp(refSpeed / 1.8f, 0.6f, 2.5f);
+                double vs = MathEx.Lerp((float)vsRough, (float)vsHard, hardSmoothRigidityW) * MathEx.Lerp(1.0f, 0.55f, rubberGrip);
                 double invVs = 1.0 / Math.Max(0.05, vs);
 
                 double sigma0 = MathEx.Lerp(22000f, 85000f, avgHardness) * MathEx.Lerp(1.0f, 0.62f, rubberGrip); // ブラシ剛性 [N/m]
@@ -183,7 +191,8 @@ namespace PhysSE.Core
                 double asperitySlopeGain = hasLiquid ? 0.015 : MathEx.Lerp(0.012f, 0.14f, avgRoughness);
 
                 // 放射音圧から波形振幅への物理的スケーリング
-                float speedEnvGain = MathEx.Clamp((float)Math.Pow(Math.Min(baseSpeed, 30f) / 2.6f, 0.78), 0.12f, 2.8f);
+                float speedEnvGain = MathEx.Clamp((float)Math.Pow(Math.Min(refSpeed, 30f) / 2.6f, 0.78), 0.12f, 2.8f);
+                bool hasSpeedRamp = Math.Abs(endSpeed - baseSpeed) > 0.02f;
                 double outScale = (hasLiquid ? 12.0 : 28.0) * (0.65 + 0.55 * avgHardness) * (0.75 + 0.45 * avgRes);
 
                 double z = 0.0;
@@ -196,16 +205,20 @@ namespace PhysSE.Core
                 for (int i = 0; i < totalSamples; i++)
                 {
                     float progress = (float)i / totalSamples;
-                    // 自然な加速・定常滑走・減速停止プロファイル
-                    float speedContour = progress < 0.08f
-                        ? MathEx.Lerp(0.18f, 1.0f, progress / 0.08f)
-                        : (progress > 0.78f ? MathEx.Lerp(1.0f, 0.08f, (progress - 0.78f) / 0.22f) : 1.0f);
+                    // 自然な加速・定常滑走・減速停止プロファイル（SpeedEndMs 指定時は連続速度掃引）
+                    float vTarget = hasSpeedRamp ? MathEx.Lerp(baseSpeed, endSpeed, progress) : baseSpeed;
+                    float speedContour = hasSpeedRamp
+                        ? (progress < 0.05f ? MathEx.Lerp(0.25f, 1.0f, progress / 0.05f) : (progress > 0.92f ? MathEx.Lerp(1.0f, 0.25f, (progress - 0.92f) / 0.08f) : 1.0f))
+                        : (progress < 0.08f
+                            ? MathEx.Lerp(0.18f, 1.0f, progress / 0.08f)
+                            : (progress > 0.78f ? MathEx.Lerp(1.0f, 0.08f, (progress - 0.78f) / 0.22f) : 1.0f));
 
                     float fade = 1.0f;
                     if (i < fadeSamples) fade = (float)i / Math.Max(1, fadeSamples);
                     else if (i > totalSamples - fadeSamples) fade = (float)(totalSamples - 1 - i) / Math.Max(1, fadeSamples);
 
-                    double vSlide = baseSpeed * speedContour;
+                    double vSlide = Math.Max(0.04, vTarget * speedContour);
+                    float instVelScale = hasSpeedRamp ? MathEx.Clamp((float)Math.Pow(vTarget / Math.Max(0.15f, refSpeed), 0.72), 0.30f, 2.20f) : 1.0f;
                     double invVSlideClamped = 1.0 / Math.Max(0.25, vSlide);
                     double sampleSum = 0.0;
                     double slipRateSum = 0.0;
@@ -304,7 +317,7 @@ namespace PhysSE.Core
                     double highPassed = avgRad - dcState;
                     dcState = dcState * dcAlpha + avgRad * (1.0 - dcAlpha);
 
-                    float outVal = (float)(highPassed * speedEnvGain * fade);
+                    float outVal = (float)(highPassed * speedEnvGain * instVelScale * fade);
                     if (hasSoftPorous)
                     {
                         // 土砂のザリッ／草葉のサワッ／布のシュッとした多孔質粒擦れテクスチャ（純摩擦のみ・既存15材不変）
@@ -638,7 +651,9 @@ namespace PhysSE.Core
             float physMass = def.DensityKgM3 * (float)Math.Pow(Math.Max(0.01f, sizeClamped), 3) * 0.008f;
             float baseModalMass = MathEx.Clamp((float)Math.Sqrt(Math.Max(0.05f, physMass)) * 0.14f, 0.065f, 1.0f);
 
-            bool hardSmooth = (def.Category == MaterialCategory.Metal || def.IsGlass) && body.Roughness < 0.25f;
+            float smoothW = SmoothStep01((0.35f - body.Roughness) / 0.20f);
+            float stiffW = MathEx.Clamp01(((float)Math.Log10(Math.Max(0.05f, def.YoungsModulusGpa)) - 1.0f) / 1.25f);
+            float hardSmoothW = smoothW * stiffW;
             int stepStride = Math.Max(1, def.Modes.Count / maxForBody);
             int added = 0;
 
@@ -649,10 +664,11 @@ namespace PhysSE.Core
                 if (freq < 65f || freq > Math.Min(11500f, sampleRate * 0.36f)) continue;
 
                 float gamma = MathEx.Clamp(def.BaseDamping * src.DecayScale * resScale * pairDamp * softDamp * supDampMult, 2.0f, 260f);
-                // 滑らか硬質接触では高域モードの接触結合 φ が強く、高域の自励スティックスリップが自然に出る
-                float phi = (hardSmooth && freq > 1400f
-                    ? 1.15f * (0.75f + 0.5f * src.Gain)
-                    : 0.72f * (0.6f + 0.6f * src.Gain)) * supPhiMult;
+                // 滑らか高剛性接触では高域モードの接触結合 φ が連続的に強まる
+                float highFreqW = SmoothStep01((freq - 1100f) / 700f);
+                float phiSmooth = 1.15f * (0.75f + 0.5f * src.Gain);
+                float phiRough = 0.72f * (0.6f + 0.6f * src.Gain);
+                float phi = MathEx.Lerp(phiRough, phiSmooth, hardSmoothW * highFreqW) * supPhiMult;
                 float modalMass = baseModalMass / (1.0f + 0.12f * added);
                 float radWeight = src.Gain * (freq > 900f ? 1.18f : 0.85f);
 
@@ -661,6 +677,13 @@ namespace PhysSE.Core
                 modes[modeCount++] = m;
                 added++;
             }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float SmoothStep01(float x)
+        {
+            float t = MathEx.Clamp01(x);
+            return t * t * (3.0f - 2.0f * t);
         }
     }
 }
