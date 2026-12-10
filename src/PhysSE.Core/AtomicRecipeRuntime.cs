@@ -151,41 +151,54 @@ namespace PhysSE.Core
                     switch (layer.Kind)
                     {
                         case AtomicPrimitiveKind.HardClick:
-                            layer.FreqStartHz = MathEx.Clamp(layer.FreqStartHz * brightnessBoost, 80f, 18000f);
+                            if (layer.FreqStartHz > 0f)
+                                layer.FreqStartHz = MathEx.Clamp(layer.FreqStartHz * brightnessBoost, 80f, 18000f);
                             break;
                         case AtomicPrimitiveKind.ModalBody:
-                            layer.DecayMs = MathEx.Clamp(layer.DecayMs * decayScale, 6f, 4000f);
-                            layer.Roughness = MathEx.Clamp01(layer.Roughness + Math.Max(0f, speedRatio - 1.0f) * 0.15f);
+                            if (layer.DecayMs > 0f)
+                                layer.DecayMs = MathEx.Clamp(layer.DecayMs * decayScale, 6f, 4000f);
+                            if (layer.Roughness >= 0f)
+                                layer.Roughness = MathEx.Clamp01(layer.Roughness + Math.Max(0f, speedRatio - 1.0f) * 0.15f);
                             break;
                         case AtomicPrimitiveKind.FrictionSlide:
-                            layer.Roughness = MathEx.Clamp01(layer.Roughness + forceBonus);
+                            if (layer.Roughness >= 0f)
+                                layer.Roughness = MathEx.Clamp01(layer.Roughness + forceBonus);
                             break;
                         case AtomicPrimitiveKind.ShockPulse:
-                            layer.DecayMs = MathEx.Clamp(layer.DecayMs * decayScale, 8f, 2000f);
+                            if (layer.DecayMs > 0f)
+                                layer.DecayMs = MathEx.Clamp(layer.DecayMs * decayScale, 8f, 2000f);
                             break;
                         case AtomicPrimitiveKind.MaterialImpact:
-                            layer.SpeedMs = MathEx.Clamp(layer.SpeedMs * speedRatio, 0.1f, 80f);
+                            if (layer.SpeedMs > 0f)
+                                layer.SpeedMs = MathEx.Clamp(layer.SpeedMs * speedRatio, 0.1f, 80f);
                             break;
                         case AtomicPrimitiveKind.MaterialFriction:
-                            layer.SpeedMs = MathEx.Clamp(layer.SpeedMs * tempoMul, 0.05f, 20f);
-                            layer.Roughness = MathEx.Clamp01(layer.Roughness + forceBonus);
+                            if (layer.SpeedMs > 0f)
+                                layer.SpeedMs = MathEx.Clamp(layer.SpeedMs * tempoMul, 0.05f, 20f);
+                            if (layer.Roughness >= 0f)
+                                layer.Roughness = MathEx.Clamp01(layer.Roughness + forceBonus);
                             break;
                         case AtomicPrimitiveKind.MechLatch:
-                            layer.FreqStartHz = MathEx.Clamp(layer.FreqStartHz * brightnessBoost, 400f, 16000f);
+                            if (layer.FreqStartHz > 0f)
+                                layer.FreqStartHz = MathEx.Clamp(layer.FreqStartHz * brightnessBoost, 400f, 16000f);
                             break;
                         case AtomicPrimitiveKind.RailSlide:
-                            layer.Roughness = MathEx.Clamp01(layer.Roughness + forceBonus * 0.6f);
+                            if (layer.Roughness >= 0f)
+                                layer.Roughness = MathEx.Clamp01(layer.Roughness + forceBonus * 0.6f);
                             break;
                         case AtomicPrimitiveKind.RatchetTrain:
-                            layer.RateStartHz = MathEx.Clamp(layer.RateStartHz * tempoMul, 2f, 240f);
+                            if (layer.RateStartHz > 0f)
+                                layer.RateStartHz = MathEx.Clamp(layer.RateStartHz * tempoMul, 2f, AtomicRecipeSynthesizer.RatchetMaxRateHz);
                             if (layer.RateEndHz > 0.1f)
-                                layer.RateEndHz = MathEx.Clamp(layer.RateEndHz * tempoMul, 2f, 240f);
+                                layer.RateEndHz = MathEx.Clamp(layer.RateEndHz * tempoMul, 2f, AtomicRecipeSynthesizer.RatchetMaxRateHz);
                             break;
                         case AtomicPrimitiveKind.CoilSpring:
-                            layer.DecayMs = MathEx.Clamp(layer.DecayMs * decayScale, 30f, 3000f);
+                            if (layer.DecayMs > 0f)
+                                layer.DecayMs = MathEx.Clamp(layer.DecayMs * decayScale, 30f, 3000f);
                             break;
                         case AtomicPrimitiveKind.RotorHousing:
-                            layer.FreqStartHz = MathEx.Clamp(layer.FreqStartHz * tempoMul, 8f, 4000f);
+                            if (layer.FreqStartHz > 0f)
+                                layer.FreqStartHz = MathEx.Clamp(layer.FreqStartHz * tempoMul, 8f, 4000f);
                             if (layer.FreqEndHz > 0.1f)
                                 layer.FreqEndHz = MathEx.Clamp(layer.FreqEndHz * tempoMul, 8f, 4000f);
                             break;

@@ -1107,7 +1107,7 @@ namespace PhysSE.McpServer
 
                 if (kind == AtomicPrimitiveKind.RatchetTrain)
                 {
-                    float rStart = layer.RateStartHz;
+                    float rStart = layer.RateStartHz > 0f ? layer.RateStartHz : 18.0f;
                     float rEnd = layer.RateEndHz > 0.01f ? layer.RateEndHz : rStart;
                     if (rStart > AtomicRecipeSynthesizer.RatchetMaxRateHz || rEnd > AtomicRecipeSynthesizer.RatchetMaxRateHz)
                     {

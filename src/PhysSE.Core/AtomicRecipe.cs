@@ -59,20 +59,20 @@ namespace PhysSE.Core
         /// <summary>ステレオ定位 (-1.0=左, 0.0=中央, +1.0=右)。</summary>
         public float Pan = 0f;
 
-        /// <summary>開始中心周波数 [Hz]。</summary>
-        public float FreqStartHz = 440f;
-        /// <summary>終了中心周波数 [Hz]（0 以下の場合は FreqStartHz と同一）。</summary>
+        /// <summary>開始中心周波数 [Hz]（負値または 0 以下で各プリミティブ既定・物理自動算出）。</summary>
+        public float FreqStartHz = -1f;
+        /// <summary>終了中心周波数 [Hz]（0 以下の場合は FreqStartHz と同一または自動算出）。</summary>
         public float FreqEndHz = 0f;
 
-        /// <summary>アタック時間 [ms]。</summary>
-        public float AttackMs = 3.0f;
-        /// <summary>減衰時間定数 [ms]（GrainBurst では 1 粒の長さ [ms]）。</summary>
-        public float DecayMs = 80.0f;
-        /// <summary>フィルタ Q / 共鳴鋭さ (0.4〜32.0)。</summary>
-        public float Q = 2.5f;
+        /// <summary>アタック／接触時間 [ms]（負値で各プリミティブ既定・物理自動算出）。</summary>
+        public float AttackMs = -1f;
+        /// <summary>減衰時間定数 [ms]（GrainBurst では 1 粒の長さ [ms]、負値で各プリミティブ既定・物理自動算出）。</summary>
+        public float DecayMs = -1f;
+        /// <summary>フィルタ Q / 共鳴鋭さ (0.4〜32.0、負値で各プリミティブ既定)。</summary>
+        public float Q = -1f;
 
-        /// <summary>非調和度 (0.0=調和倍音, 0.5=板・木, 1.0=金属鐘・結晶 / TonalOsc では FM 比)。</summary>
-        public float Inharmonicity = 0.25f;
+        /// <summary>非調和度 (0.0=調和倍音, 0.5=板・木, 1.0=金属鐘・結晶 / TonalOsc では FM 比、負値で各プリミティブ既定)。</summary>
+        public float Inharmonicity = -1f;
         /// <summary>表面粗さ・ミクロザラつき／ノイズ配合 (0.0〜1.0、負値で素材デフォルト自動使用)。</summary>
         public float Roughness = -1f;
         /// <summary>表面の凹凸・マクロ起伏 (0.0〜1.0、負値で素材デフォルト自動使用)。</summary>
@@ -80,19 +80,19 @@ namespace PhysSE.Core
         /// <summary>非線形ドライブ・倍音飽和 (0.0〜1.0)。</summary>
         public float Drive = 0.0f;
 
-        /// <summary>GrainBurst 開始時の発生密度 [回/秒]。</summary>
-        public float RateStartHz = 40f;
-        /// <summary>GrainBurst 終了時の発生密度 [回/秒]（0 以下の場合は RateStartHz と同一）。</summary>
+        /// <summary>GrainBurst / RatchetTrain 開始時の発生密度 [回/秒]（負値で各プリミティブ既定）。</summary>
+        public float RateStartHz = -1f;
+        /// <summary>GrainBurst / RatchetTrain 終了時の発生密度 [回/秒]（0 以下の場合は RateStartHz と同一）。</summary>
         public float RateEndHz = 0f;
-        /// <summary>GrainBurst の規則性 (0.0=完全ランダム/ポアソン, 1.0=規則的クロック/ジッパー)。</summary>
-        public float Regularity = 0.2f;
+        /// <summary>GrainBurst / RatchetTrain の規則性 (0.0=完全ランダム/ポアソン, 1.0=規則的、負値で各プリミティブ既定)。</summary>
+        public float Regularity = -1f;
 
         /// <summary>AM/FM 変調周波数 [Hz]（0 で無効）。</summary>
         public float ModRateHz = 0f;
         /// <summary>AM/FM 変調深さ (0.0〜1.0)。</summary>
         public float ModDepth = 0f;
 
-        // --- ハイブリッド実物理素材レイヤー用 (MaterialImpact / MaterialFriction) ---
+        // --- ハイブリッド実物理素材レイヤー用 (MaterialImpact / MaterialFriction / 機構系) ---
         /// <summary>物体Aの実物理素材（MaterialLibrary 20素材）。</summary>
         public MaterialId MaterialA = MaterialId.Steel;
         /// <summary>物体Bの実物理素材（MaterialLibrary 20素材）。</summary>
@@ -101,12 +101,12 @@ namespace PhysSE.Core
         public ShapeKind ShapeA = ShapeKind.Plate;
         /// <summary>物体Bの形状。</summary>
         public ShapeKind ShapeB = ShapeKind.Box;
-        /// <summary>物体Aの代表サイズ [mm] (1〜3000)。</summary>
-        public float SizeAMm = 220f;
-        /// <summary>物体Bの代表サイズ [mm] (1〜3000)。</summary>
-        public float SizeBMm = 1000f;
-        /// <summary>初速または衝突相対速度 [m/s]。</summary>
-        public float SpeedMs = 3.0f;
+        /// <summary>物体Aの代表サイズ [mm] (1〜3000、負値で各プリミティブ既定)。</summary>
+        public float SizeAMm = -1f;
+        /// <summary>物体Bの代表サイズ [mm] (1〜3000、負値で各プリミティブ既定)。</summary>
+        public float SizeBMm = -1f;
+        /// <summary>初速または衝突相対速度 [m/s]（負値で各プリミティブ既定）。</summary>
+        public float SpeedMs = -1f;
         /// <summary>運動終了時の終端相対速度 [m/s]（負値で SpeedMs 一定）。</summary>
         public float SpeedEndMs = -1f;
         /// <summary>法線接触荷重・予圧 (0〜1、負値で中立デフォルト 0.5)。</summary>

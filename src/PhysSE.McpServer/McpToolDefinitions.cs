@@ -540,7 +540,7 @@ namespace PhysSE.McpServer
                                   ""pan"": { ""type"": ""number"", ""minimum"": -1.0, ""maximum"": 1.0 },
                                   ""freqStartHz"": { ""type"": ""number"", ""minimum"": 20.0, ""maximum"": 20000.0 },
                                   ""freqEndHz"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 20000.0 },
-                                  ""attackMs"": { ""type"": ""number"", ""minimum"": 0.2, ""maximum"": 2000.0 },
+                                  ""attackMs"": { ""type"": ""number"", ""minimum"": 0.05, ""maximum"": 2000.0 },
                                   ""decayMs"": { ""type"": ""number"", ""minimum"": 0.35, ""maximum"": 4000.0 },
                                   ""q"": { ""type"": ""number"", ""minimum"": 0.4, ""maximum"": 32.0 },
                                   ""inharmonicity"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },

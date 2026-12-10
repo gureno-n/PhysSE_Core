@@ -62,21 +62,21 @@ namespace PhysSE.Core
                     if (layer.Kind == AtomicPrimitiveKind.RailSlide)
                         dur = MathEx.Clamp(dur, RailSlideMinDurationSec, RailSlideMaxDurationSec);
                     float tail = layer.Kind == AtomicPrimitiveKind.ModalBody
-                        ? MathEx.Clamp(MathEx.Sanitize(layer.DecayMs, 80f) * 0.0045f, 0.03f, 2.5f)
+                        ? MathEx.Clamp(ResolvePositive(layer.DecayMs, 180f) * 0.0045f, 0.03f, 2.5f)
                         : (layer.Kind == AtomicPrimitiveKind.MaterialImpact
                             ? 0.65f
                             : (layer.Kind == AtomicPrimitiveKind.MaterialFriction
                                 ? 0.35f
                                 : (layer.Kind == AtomicPrimitiveKind.CoilSpring
-                                    ? MathEx.Clamp(MathEx.Sanitize(layer.DecayMs, 350f) * 0.0045f, 0.08f, 2.5f)
+                                    ? MathEx.Clamp(ResolvePositive(layer.DecayMs, 75f) * 0.006f, 0.08f, 2.5f)
                                     : (layer.Kind == AtomicPrimitiveKind.RatchetTrain
                                         ? 0.22f
                                         : (layer.Kind == AtomicPrimitiveKind.MechLatch
-                                            ? MathEx.Clamp(MathEx.Sanitize(layer.DecayMs, 28f) * 0.006f, 0.05f, 0.45f)
+                                            ? MathEx.Clamp(ResolvePositive(layer.DecayMs, 1000f / Math.Max(4.0f, MaterialLibrary.Get(layer.MaterialB).BaseDamping)) * 0.006f, 0.05f, 0.45f)
                                             : (layer.Kind == AtomicPrimitiveKind.RotorHousing
                                                 ? 0.25f
                                                 : (layer.Kind == AtomicPrimitiveKind.ShockPulse
-                                                    ? MathEx.Clamp(MathEx.Sanitize(layer.DecayMs, 80f) * 0.003f, 0.02f, 1.0f)
+                                                    ? MathEx.Clamp(ResolvePositive(layer.DecayMs, 110f) * 0.003f, 0.02f, 1.0f)
                                                     : 0.06f)))))));
                     float end = t0 + dur + tail;
                     if (end > maxEnd) maxEnd = end;
@@ -249,34 +249,26 @@ namespace PhysSE.Core
             float[] buf, int ch, int totalFrames, int sr, int startFrame, int durFrames,
             AtomicLayer p, float gain, float panL, float panR, float pitchScale, ref FastDeterministicRng rng)
         {
-            float f0 = ClampFreq(MathEx.Sanitize(p.FreqStartHz, 4500f) * pitchScale, sr);
-            float decayMs = MathEx.Clamp(MathEx.Sanitize(p.DecayMs, 2.2f), 0.35f, 35.0f);
-            float q = MathEx.Clamp(MathEx.Sanitize(p.Q, 1.8f), 0.4f, 18.0f);
-            float rough = p.Roughness >= 0f ? MathEx.Clamp01(p.Roughness) : 0.25f;
-            float drive = MathEx.Clamp01(MathEx.Sanitize(p.Drive, 0.15f));
+            float f0 = ClampFreq(ResolvePositive(p.FreqStartHz, 4500f) * pitchScale, sr);
+            float decayMs = MathEx.Clamp(ResolvePositive(p.DecayMs, 2.2f), 0.35f, 35.0f);
+            float q = MathEx.Clamp(ResolvePositive(p.Q, 1.8f), 0.4f, 18.0f);
+            float rough = MathEx.Clamp01(ResolveNonNegative(p.Roughness, 0.25f));
+            float drive = MathEx.Clamp01(ResolveNonNegative(p.Drive, 0.0f));
 
-            int maxLen = Math.Min(totalFrames - startFrame, Math.Max(durFrames, (int)(decayMs * 0.006f * sr) + 16));
-            float decayRate = 1.0f / Math.Max(1.0f, decayMs * 0.001f * sr);
-
-            var bp = new SvfFilter();
-            bp.SetCoefficients(f0, q, sr);
-            var hp = new SvfFilter();
-            hp.SetCoefficients(Math.Min(f0 * 0.45f, sr * 0.4f), 0.707f, sr);
-
-            float speed = MathEx.Clamp(MathEx.Sanitize(p.SpeedMs, 3.0f), 0.05f, 80.0f);
-            float load = p.NormalLoad >= 0f ? MathEx.Clamp01(p.NormalLoad) : 0.5f;
+            float speed = MathEx.Clamp(ResolvePositive(p.SpeedMs, 3.0f), 0.05f, 80.0f);
+            float load = MathEx.Clamp01(ResolveNonNegative(p.NormalLoad, 0.5f));
             float speedMul = MathEx.Clamp((float)Math.Pow(speed / 3.0f, 0.78), 0.18f, 3.20f);
             float loadMul = (float)Math.Pow(2.0f, (load - 0.5f) * 1.3f);
             float speedSharp = MathEx.Clamp((float)Math.Pow(3.0f / speed, 0.35), 0.38f, 1.65f);
             float loadSharp = MathEx.Lerp(1.18f, 0.76f, load);
-            float contactMs = MathEx.Clamp(decayMs * 0.45f * speedSharp * loadSharp, 0.12f, 3.8f);
-            float effDrive = MathEx.Clamp01(drive + Math.Max(0f, load - 0.5f) * 0.25f);
+            float defaultContactMs = decayMs * 0.45f;
+            float contactMs = MathEx.Clamp(ResolvePositive(p.AttackMs, defaultContactMs) * speedSharp * loadSharp, 0.05f, 3.8f);
 
-            float stiffnessNorm = MathEx.Clamp01((1.0f - rough) * 0.72f + effDrive * 0.28f);
+            float stiffnessNorm = MathEx.Clamp01((1.0f - rough) * 0.78f + drive * 0.22f);
             float internalLoss = MathEx.Clamp01(rough * 0.65f + (1.0f - MathEx.Clamp01(q / 10.0f)) * 0.35f);
             AddContactTransient(buf, ch, totalFrames, sr, startFrame,
                 f0, contactMs,
-                stiffnessNorm, internalLoss, effDrive, gain * speedMul * loadMul, panL, panR, ref rng);
+                stiffnessNorm, internalLoss, drive, gain * speedMul * loadMul, panL, panR, ref rng);
         }
 
         // =====================================================================
@@ -286,13 +278,13 @@ namespace PhysSE.Core
             float[] buf, int ch, int totalFrames, int sr, int startFrame, int durFrames,
             AtomicLayer p, float gain, float panL, float panR, float pitchScale, ref FastDeterministicRng rng)
         {
-            float fStart = ClampFreq(MathEx.Sanitize(p.FreqStartHz, 440f) * pitchScale, sr);
+            float fStart = ClampFreq(ResolvePositive(p.FreqStartHz, 440f) * pitchScale, sr);
             float fEnd = p.FreqEndHz > 1f ? ClampFreq(MathEx.Sanitize(p.FreqEndHz, fStart) * pitchScale, sr) : fStart;
-            float decayMs = MathEx.Clamp(MathEx.Sanitize(p.DecayMs, 180f), 6.0f, 4000f);
-            float attackMs = MathEx.Clamp(MathEx.Sanitize(p.AttackMs, 2.0f), 0.3f, 200f);
-            float inharm = MathEx.Clamp01(MathEx.Sanitize(p.Inharmonicity, 0.35f));
-            float rough = MathEx.Clamp01(MathEx.Sanitize(p.Roughness, 0.25f));
-            float drive = MathEx.Clamp01(MathEx.Sanitize(p.Drive, 0.0f));
+            float decayMs = MathEx.Clamp(ResolvePositive(p.DecayMs, 180f), 6.0f, 4000f);
+            float attackMs = MathEx.Clamp(ResolvePositive(p.AttackMs, 2.0f), 0.3f, 200f);
+            float inharm = MathEx.Clamp01(ResolveNonNegative(p.Inharmonicity, 0.35f));
+            float rough = MathEx.Clamp01(ResolveNonNegative(p.Roughness, 0.25f));
+            float drive = MathEx.Clamp01(ResolveNonNegative(p.Drive, 0.0f));
             float modRate = MathEx.Clamp(MathEx.Sanitize(p.ModRateHz, 0f), 0f, 80f);
             float modDepth = MathEx.Clamp01(MathEx.Sanitize(p.ModDepth, 0f));
 
@@ -387,14 +379,14 @@ namespace PhysSE.Core
             float[] buf, int ch, int totalFrames, int sr, int startFrame, int durFrames,
             AtomicLayer p, float gain, float panL, float panR, float pitchScale, ref FastDeterministicRng rng)
         {
-            float fStart = ClampFreq(MathEx.Sanitize(p.FreqStartHz, 900f) * pitchScale, sr);
+            float fStart = ClampFreq(ResolvePositive(p.FreqStartHz, 900f) * pitchScale, sr);
             float fEnd = p.FreqEndHz > 1f ? ClampFreq(MathEx.Sanitize(p.FreqEndHz, fStart) * pitchScale, sr) : fStart;
-            float q = MathEx.Clamp(MathEx.Sanitize(p.Q, 4.5f), 0.5f, 32.0f);
-            float inharm = MathEx.Clamp01(MathEx.Sanitize(p.Inharmonicity, 0.25f));
-            float rough = MathEx.Clamp01(MathEx.Sanitize(p.Roughness, 0.45f));
-            float drive = MathEx.Clamp01(MathEx.Sanitize(p.Drive, 0.1f));
-            float attackMs = MathEx.Clamp(MathEx.Sanitize(p.AttackMs, 18f), 1f, 500f);
-            float decayMs = MathEx.Clamp(MathEx.Sanitize(p.DecayMs, 40f), 4f, 1500f);
+            float q = MathEx.Clamp(ResolvePositive(p.Q, 4.5f), 0.5f, 32.0f);
+            float inharm = MathEx.Clamp01(ResolveNonNegative(p.Inharmonicity, 0.25f));
+            float rough = MathEx.Clamp01(ResolveNonNegative(p.Roughness, 0.45f));
+            float drive = MathEx.Clamp01(ResolveNonNegative(p.Drive, 0.0f));
+            float attackMs = MathEx.Clamp(ResolvePositive(p.AttackMs, 18f), 1f, 500f);
+            float decayMs = MathEx.Clamp(ResolvePositive(p.DecayMs, 40f), 4f, 1500f);
             float modRate = MathEx.Clamp(MathEx.Sanitize(p.ModRateHz, 3.5f), 0f, 180f);
             float modDepth = MathEx.Clamp01(MathEx.Sanitize(p.ModDepth, rough * 0.55f));
 
@@ -531,13 +523,13 @@ namespace PhysSE.Core
             float[] buf, int ch, int totalFrames, int sr, int startFrame, int durFrames,
             AtomicLayer p, float gain, float panL, float panR, float pitchScale, ref FastDeterministicRng rng)
         {
-            float fStart = ClampFreq(MathEx.Sanitize(p.FreqStartHz, 500f) * pitchScale, sr);
+            float fStart = ClampFreq(ResolvePositive(p.FreqStartHz, 500f) * pitchScale, sr);
             float fEnd = p.FreqEndHz > 1f ? ClampFreq(MathEx.Sanitize(p.FreqEndHz, fStart) * pitchScale, sr) : fStart;
-            float q = MathEx.Clamp(MathEx.Sanitize(p.Q, 2.2f), 0.45f, 24.0f);
-            float rough = MathEx.Clamp01(MathEx.Sanitize(p.Roughness, 0.45f));
-            float drive = MathEx.Clamp01(MathEx.Sanitize(p.Drive, 0f));
-            float attackMs = MathEx.Clamp(MathEx.Sanitize(p.AttackMs, 45f), 2f, 1500f);
-            float decayMs = MathEx.Clamp(MathEx.Sanitize(p.DecayMs, 90f), 8f, 2500f);
+            float q = MathEx.Clamp(ResolvePositive(p.Q, 2.2f), 0.45f, 24.0f);
+            float rough = MathEx.Clamp01(ResolveNonNegative(p.Roughness, 0.45f));
+            float drive = MathEx.Clamp01(ResolveNonNegative(p.Drive, 0f));
+            float attackMs = MathEx.Clamp(ResolvePositive(p.AttackMs, 45f), 2f, 1500f);
+            float decayMs = MathEx.Clamp(ResolvePositive(p.DecayMs, 90f), 8f, 2500f);
             float modRate = MathEx.Clamp(MathEx.Sanitize(p.ModRateHz, 3.5f), 0f, 60f);
             float modDepth = MathEx.Clamp01(MathEx.Sanitize(p.ModDepth, 0.25f));
 
@@ -592,12 +584,12 @@ namespace PhysSE.Core
             float[] buf, int ch, int totalFrames, int sr, int startFrame, int durFrames,
             AtomicLayer p, float gain, float panL, float panR, float pitchScale, ref FastDeterministicRng rng)
         {
-            float fStart = ClampFreq(MathEx.Sanitize(p.FreqStartHz, 160f) * pitchScale, sr);
+            float fStart = ClampFreq(ResolvePositive(p.FreqStartHz, 160f) * pitchScale, sr);
             float fEnd = p.FreqEndHz > 1f ? ClampFreq(MathEx.Sanitize(p.FreqEndHz, 38f) * pitchScale, sr) : ClampFreq(fStart * 0.32f, sr);
-            float decayMs = MathEx.Clamp(MathEx.Sanitize(p.DecayMs, 110f), 8f, 2000f);
-            float attackMs = MathEx.Clamp(MathEx.Sanitize(p.AttackMs, 1.2f), 0.2f, 50f);
-            float rough = MathEx.Clamp01(MathEx.Sanitize(p.Roughness, 0.35f));
-            float drive = MathEx.Clamp01(MathEx.Sanitize(p.Drive, 0.35f));
+            float decayMs = MathEx.Clamp(ResolvePositive(p.DecayMs, 110f), 8f, 2000f);
+            float attackMs = MathEx.Clamp(ResolvePositive(p.AttackMs, 1.2f), 0.2f, 50f);
+            float rough = MathEx.Clamp01(ResolveNonNegative(p.Roughness, 0.35f));
+            float drive = MathEx.Clamp01(ResolveNonNegative(p.Drive, 0.0f));
 
             int tailFrames = (int)(decayMs * 0.0045f * sr);
             int len = Math.Min(totalFrames - startFrame, Math.Max(durFrames, tailFrames));
@@ -644,12 +636,12 @@ namespace PhysSE.Core
             float[] buf, int ch, int totalFrames, int sr, int startFrame, int durFrames,
             AtomicLayer p, float gain, float panL, float panR, float pitchScale, ref FastDeterministicRng rng)
         {
-            float fStart = ClampFreq(MathEx.Sanitize(p.FreqStartHz, 550f) * pitchScale, sr);
+            float fStart = ClampFreq(ResolvePositive(p.FreqStartHz, 550f) * pitchScale, sr);
             float fEnd = p.FreqEndHz > 1f ? ClampFreq(MathEx.Sanitize(p.FreqEndHz, fStart * 2.2f) * pitchScale, sr) : ClampFreq(fStart * 2.2f, sr);
-            float decayMs = MathEx.Clamp(MathEx.Sanitize(p.DecayMs, 45f), 4f, 1500f);
-            float attackMs = MathEx.Clamp(MathEx.Sanitize(p.AttackMs, 1.5f), 0.3f, 80f);
-            float rough = MathEx.Clamp01(MathEx.Sanitize(p.Roughness, 0.1f));
-            float drive = MathEx.Clamp01(MathEx.Sanitize(p.Drive, 0f));
+            float decayMs = MathEx.Clamp(ResolvePositive(p.DecayMs, 45f), 4f, 1500f);
+            float attackMs = MathEx.Clamp(ResolvePositive(p.AttackMs, 1.5f), 0.3f, 80f);
+            float rough = MathEx.Clamp01(ResolveNonNegative(p.Roughness, 0.1f));
+            float drive = MathEx.Clamp01(ResolveNonNegative(p.Drive, 0f));
             float modRate = MathEx.Clamp(MathEx.Sanitize(p.ModRateHz, 0f), 0f, 600f);
             float modDepth = MathEx.Clamp01(MathEx.Sanitize(p.ModDepth, 0f));
 
@@ -697,16 +689,16 @@ namespace PhysSE.Core
             float[] buf, int ch, int totalFrames, int sr, int startFrame, int durFrames,
             AtomicLayer p, float gain, float panL, float panR, float pitchScale, float tempo, ref FastDeterministicRng rng)
         {
-            float fStart = ClampFreq(MathEx.Sanitize(p.FreqStartHz, 3200f) * pitchScale, sr);
+            float fStart = ClampFreq(ResolvePositive(p.FreqStartHz, 3200f) * pitchScale, sr);
             float fEnd = p.FreqEndHz > 1f ? ClampFreq(MathEx.Sanitize(p.FreqEndHz, fStart) * pitchScale, sr) : fStart;
-            float rateStart = MathEx.Clamp(MathEx.Sanitize(p.RateStartHz, 65f) * tempo, 2f, 800f);
+            float rateStart = MathEx.Clamp(ResolvePositive(p.RateStartHz, 65f) * tempo, 2f, 800f);
             float rateEnd = p.RateEndHz > 0.5f ? MathEx.Clamp(MathEx.Sanitize(p.RateEndHz, rateStart) * tempo, 2f, 800f) : rateStart;
-            float regularity = MathEx.Clamp01(MathEx.Sanitize(p.Regularity, 0.25f));
-            float grainMs = MathEx.Clamp(MathEx.Sanitize(p.DecayMs, 8.0f), 1.0f, 60.0f);
-            float q = MathEx.Clamp(MathEx.Sanitize(p.Q, 3.0f), 0.5f, 20.0f);
-            float rough = MathEx.Clamp01(MathEx.Sanitize(p.Roughness, 0.45f));
-            float drive = MathEx.Clamp01(MathEx.Sanitize(p.Drive, 0f));
-            float attackMs = MathEx.Clamp(MathEx.Sanitize(p.AttackMs, 10f), 1f, 400f);
+            float regularity = MathEx.Clamp01(ResolveNonNegative(p.Regularity, 0.25f));
+            float grainMs = MathEx.Clamp(ResolvePositive(p.DecayMs, 8.0f), 1.0f, 60.0f);
+            float q = MathEx.Clamp(ResolvePositive(p.Q, 3.0f), 0.5f, 20.0f);
+            float rough = MathEx.Clamp01(ResolveNonNegative(p.Roughness, 0.45f));
+            float drive = MathEx.Clamp01(ResolveNonNegative(p.Drive, 0f));
+            float attackMs = MathEx.Clamp(ResolvePositive(p.AttackMs, 10f), 1f, 400f);
 
             int len = Math.Min(totalFrames - startFrame, durFrames);
             int attFrames = Math.Max(4, Math.Min(len / 2, (int)(attackMs * 0.001f * sr)));
@@ -822,14 +814,14 @@ namespace PhysSE.Core
             float[] buf, int ch, int totalFrames, int sr, int startFrame, int durFrames,
             AtomicLayer p, float gain, float panL, float panR, float pitchScale, ref FastDeterministicRng rng)
         {
-            float fStart = ClampFreq(MathEx.Sanitize(p.FreqStartHz, 220f) * pitchScale, sr);
+            float fStart = ClampFreq(ResolvePositive(p.FreqStartHz, 220f) * pitchScale, sr);
             float fEnd = p.FreqEndHz > 1f ? ClampFreq(MathEx.Sanitize(p.FreqEndHz, fStart) * pitchScale, sr) : fStart;
-            float q = MathEx.Clamp(MathEx.Sanitize(p.Q, 1.8f), 0.5f, 20.0f);
-            float inharm = MathEx.Clamp01(MathEx.Sanitize(p.Inharmonicity, 0.25f));
-            float rough = MathEx.Clamp01(MathEx.Sanitize(p.Roughness, 0.1f));
-            float drive = MathEx.Clamp01(MathEx.Sanitize(p.Drive, 0.35f));
-            float attackMs = MathEx.Clamp(MathEx.Sanitize(p.AttackMs, 25f), 1f, 2000f);
-            float decayMs = MathEx.Clamp(MathEx.Sanitize(p.DecayMs, 80f), 5f, 3000f);
+            float q = MathEx.Clamp(ResolvePositive(p.Q, 1.8f), 0.5f, 20.0f);
+            float inharm = MathEx.Clamp01(ResolveNonNegative(p.Inharmonicity, 0.25f));
+            float rough = MathEx.Clamp01(ResolveNonNegative(p.Roughness, 0.1f));
+            float drive = MathEx.Clamp01(ResolveNonNegative(p.Drive, 0.0f));
+            float attackMs = MathEx.Clamp(ResolvePositive(p.AttackMs, 25f), 1f, 2000f);
+            float decayMs = MathEx.Clamp(ResolvePositive(p.DecayMs, 80f), 5f, 3000f);
             float modRate = MathEx.Clamp(MathEx.Sanitize(p.ModRateHz, 0f), 0f, 120f);
             float modDepth = MathEx.Clamp01(MathEx.Sanitize(p.ModDepth, 0.25f));
 
@@ -892,9 +884,9 @@ namespace PhysSE.Core
 
             // PitchScale を物理サイズ逆比へ反映（高ピッチ指定ほど小サイズ）
             float sizeMul = 1.0f / MathEx.Clamp(pitchScale, 0.25f, 4.0f);
-            float sizeAM = MathEx.Clamp(MathEx.Sanitize(p.SizeAMm, 220f) * 0.001f * sizeMul, 0.002f, 3.0f);
-            float sizeBM = MathEx.Clamp(MathEx.Sanitize(p.SizeBMm, 1000f) * 0.001f * sizeMul, 0.002f, 3.0f);
-            float speed = MathEx.Clamp(MathEx.Sanitize(p.SpeedMs, 3.2f), 0.1f, 80.0f);
+            float sizeAM = MathEx.Clamp(ResolvePositive(p.SizeAMm, 220f) * 0.001f * sizeMul, 0.002f, 3.0f);
+            float sizeBM = MathEx.Clamp(ResolvePositive(p.SizeBMm, 1000f) * 0.001f * sizeMul, 0.002f, 3.0f);
+            float speed = MathEx.Clamp(ResolvePositive(p.SpeedMs, 3.2f), 0.1f, 80.0f);
             float hard = p.Hardness >= 0f ? MathEx.Clamp01(p.Hardness) : defA.DefaultHardness;
             float res = p.Resonance >= 0f ? MathEx.Clamp01(p.Resonance) : defA.DefaultResonance;
             float roughA = p.Roughness >= 0f ? MathEx.Clamp01(p.Roughness) : defA.DefaultRoughness;
@@ -979,9 +971,9 @@ namespace PhysSE.Core
             var defB = MaterialLibrary.Get(p.MaterialB);
 
             float sizeMul = 1.0f / MathEx.Clamp(pitchScale, 0.25f, 4.0f);
-            float sizeAM = MathEx.Clamp(MathEx.Sanitize(p.SizeAMm, 200f) * 0.001f * sizeMul, 0.002f, 3.0f);
-            float sizeBM = MathEx.Clamp(MathEx.Sanitize(p.SizeBMm, 1200f) * 0.001f * sizeMul, 0.002f, 3.0f);
-            float slideSpeed = MathEx.Clamp(MathEx.Sanitize(p.SpeedMs, 0.45f), 0.05f, 20.0f);
+            float sizeAM = MathEx.Clamp(ResolvePositive(p.SizeAMm, 200f) * 0.001f * sizeMul, 0.002f, 3.0f);
+            float sizeBM = MathEx.Clamp(ResolvePositive(p.SizeBMm, 1200f) * 0.001f * sizeMul, 0.002f, 3.0f);
+            float slideSpeed = MathEx.Clamp(ResolvePositive(p.SpeedMs, 0.45f), 0.05f, 20.0f);
             float hard = p.Hardness >= 0f ? MathEx.Clamp01(p.Hardness) : defA.DefaultHardness;
             float res = p.Resonance >= 0f ? MathEx.Clamp01(p.Resonance) : defA.DefaultResonance;
             float roughA = p.Roughness >= 0f ? MathEx.Clamp01(p.Roughness) : defA.DefaultRoughness;
@@ -1033,8 +1025,8 @@ namespace PhysSE.Core
             float physTarget = MathEx.Clamp((float)Math.Pow(slideSpeed / 2.2f, 0.65) * 0.42f * MathEx.Clamp(forceScale, 0.4f, 1.6f), 0.06f, 0.78f);
             float norm = peak > 1e-5f ? Math.Min(physTarget / peak, 3.2f) : 1.0f;
 
-            int attFrames = Math.Max(4, Math.Min(maxLen / 3, (int)(MathEx.Clamp(MathEx.Sanitize(p.AttackMs, 20f), 1f, 400f) * 0.001f * sr)));
-            int relFrames = Math.Max(16, Math.Min(maxLen / 3, (int)(MathEx.Clamp(MathEx.Sanitize(p.DecayMs, 80f), 8f, 600f) * 0.001f * sr)));
+            int attFrames = Math.Max(4, Math.Min(maxLen / 3, (int)(MathEx.Clamp(ResolvePositive(p.AttackMs, 20f), 1f, 400f) * 0.001f * sr)));
+            int relFrames = Math.Max(16, Math.Min(maxLen / 3, (int)(MathEx.Clamp(ResolvePositive(p.DecayMs, 80f), 8f, 600f) * 0.001f * sr)));
 
             for (int i = 0; i < maxLen; i++)
             {
@@ -1076,8 +1068,8 @@ namespace PhysSE.Core
         {
             var defA = MaterialLibrary.Get(p.MaterialA);
             var defB = MaterialLibrary.Get(p.MaterialB);
-            float sizeAM = MathEx.Clamp(MathEx.Sanitize(p.SizeAMm, 25f) * 0.001f, 0.002f, 3.0f);
-            float sizeBM = MathEx.Clamp(MathEx.Sanitize(p.SizeBMm, 120f) * 0.001f, 0.005f, 3.0f);
+            float sizeAM = MathEx.Clamp(ResolvePositive(p.SizeAMm, 25f) * 0.001f, 0.002f, 3.0f);
+            float sizeBM = MathEx.Clamp(ResolvePositive(p.SizeBMm, 120f) * 0.001f, 0.005f, 3.0f);
 
             float stiffA = ComputeMaterialStiffnessNorm(defA);
             float lossA = ComputeMaterialInternalLoss(defA);
@@ -1086,8 +1078,8 @@ namespace PhysSE.Core
 
             float effHard = p.Hardness >= 0f ? MathEx.Clamp01(p.Hardness) : defA.DefaultHardness;
             float effRes = p.Resonance >= 0f ? MathEx.Clamp01(p.Resonance) : defB.DefaultResonance;
-            float drive = MathEx.Clamp01(MathEx.Sanitize(p.Drive, 0.0f));
-            float speed = MathEx.Clamp(MathEx.Sanitize(p.SpeedMs, 3.0f), 0.05f, 80.0f);
+            float drive = MathEx.Clamp01(ResolveNonNegative(p.Drive, 0.0f));
+            float speed = MathEx.Clamp(ResolvePositive(p.SpeedMs, 3.0f), 0.05f, 80.0f);
             float load = p.NormalLoad >= 0f ? MathEx.Clamp01(p.NormalLoad) : 0.5f;
 
             // 速度・法線荷重に応じた物理スケーリング（高速・高荷重ほど接触時間短縮・高域励起増・衝撃エネルギー増）
@@ -1097,12 +1089,13 @@ namespace PhysSE.Core
             float loadEnergy = (float)Math.Pow(2.0f, (load - 0.5f) * 1.10f);
             float loadSharp = MathEx.Lerp(1.20f, 0.74f, load);
             float loadShellCouple = MathEx.Lerp(0.80f, 1.32f, load);
-            float effDrive = MathEx.Clamp01(drive + Math.Max(0f, load - 0.5f) * 0.28f);
+            // パラメータ1対1厳守: NormalLoad は接触時間短縮・エネルギー増のみを担い、Drive へ自動混入させない
+            float effDrive = drive;
 
             // 縦波音速 c = sqrt(E / rho) と代表寸法 L から局所衝撃帯域を物理算出
             float cA = ComputeMaterialSoundSpeed(defA);
             float physClickHz = ClampFreq(MathEx.Clamp((cA / (float)Math.Pow(sizeAM, 0.72f)) * 0.072f * (0.72f + 0.48f * effHard) * speedBright * pitchScale, 900f, 16500f), sr);
-            bool hasExplicitFreqStart = Math.Abs(p.FreqStartHz - 440f) > 1.0f && p.FreqStartHz > 80f;
+            bool hasExplicitFreqStart = MathEx.IsFinite(p.FreqStartHz) && p.FreqStartHz > 20f;
             float clickHz = hasExplicitFreqStart
                 ? ClampFreq(p.FreqStartHz * pitchScale, sr)
                 : physClickHz;
@@ -1117,8 +1110,9 @@ namespace PhysSE.Core
                 ? ClampFreq(p.FreqEndHz * pitchScale, sr)
                 : physShellHz;
 
-            // AttackMs は純粋に接触時間 [ms]
-            float contactMs = MathEx.Clamp(MathEx.Sanitize(p.AttackMs, MathEx.Lerp(1.4f, 0.35f, effHard)) * speedSharp * loadSharp, 0.10f, 3.6f);
+            // AttackMs は純粋に接触時間 [ms]（未指定時は材質硬さと実寸サイズから物理自動算出）
+            float defaultContactMs = MathEx.Lerp(1.10f, 0.22f, effHard) * MathEx.Clamp((float)Math.Pow(sizeAM / 0.025f, 0.45), 0.45f, 2.20f);
+            float contactMs = MathEx.Clamp(ResolvePositive(p.AttackMs, defaultContactMs) * speedSharp * loadSharp, 0.05f, 3.6f);
             float bounceDepth = MathEx.Clamp01(MathEx.Sanitize(p.ModDepth, 0.0f));
             float bounceGapSec = p.ModRateHz > 5f
                 ? MathEx.Clamp(1.0f / p.ModRateHz, 0.0018f, 0.040f)
@@ -1164,7 +1158,7 @@ namespace PhysSE.Core
             if (shellCoupling > 0.05f)
             {
                 float matDampTau = 1.0f / Math.Max(4.0f, defB.BaseDamping);
-                float userDecaySec = MathEx.Clamp(MathEx.Sanitize(p.DecayMs, matDampTau * 1000f) * 0.001f, 0.004f, 0.42f);
+                float userDecaySec = MathEx.Clamp(ResolvePositive(p.DecayMs, matDampTau * 1000f) * 0.001f, 0.004f, 0.42f);
                 float sizeTailBoost = MathEx.Lerp(0.85f, 1.55f, enclosureScale);
                 float shellTau = MathEx.Clamp(userDecaySec * sizeTailBoost * MathEx.Lerp(0.36f, 1.15f, effRes) * MathEx.Lerp(1.25f, 0.36f, lossB), 0.0038f, 0.36f);
                 // 打撃質量と筐体サイズが大きいほど接触スパイクに対するボディ放射エネルギー比が高まる
@@ -1260,12 +1254,13 @@ namespace PhysSE.Core
                 }
 
                 // 2段階減衰（低損失金属筐体はボディ残響を保ち、高損失樹脂は乾いて急速収束）
+                // Unity 0 dB 正規化バンドパスで Q 依存ゲイン暴走を抑え、正規化済み接触トランジェントと整合させる
                 float env = fastMix * (float)Math.Exp(-t / fastTau) + slowMix * (float)Math.Exp(-t / slowTau);
-                float s = (bpLow.ProcessBandPass(exc) * wLow
-                         + bp0.ProcessBandPass(exc) * w0
-                         + bp1.ProcessBandPass(exc) * w1
-                         + bp2.ProcessBandPass(exc) * w2
-                         + bp3.ProcessBandPass(exc) * w3) * env * amp * 0.96f;
+                float s = (bpLow.ProcessBandPassUnity(exc) * wLow
+                         + bp0.ProcessBandPassUnity(exc) * w0
+                         + bp1.ProcessBandPassUnity(exc) * w1
+                         + bp2.ProcessBandPassUnity(exc) * w2
+                         + bp3.ProcessBandPassUnity(exc) * w3) * env * amp * 1.10f;
 
                 if (MathEx.IsFinite(s))
                     AddSample(buf, ch, startFrame + i, s, panL, panR);
@@ -1324,11 +1319,11 @@ namespace PhysSE.Core
             float nyq = sr * 0.45f;
             float stiff = MathEx.Clamp01(stiffnessNorm);
             float loss = MathEx.Clamp01(internalLoss);
-            float cSec = MathEx.Clamp(contactMs * 0.001f, 0.00012f, 0.0038f);
+            float cSec = MathEx.Clamp(contactMs * 0.001f, 0.00005f, 0.0038f);
 
             // 2段階減衰時定数：接触直後 (0-2ms) の高速散逸と、極めて短い構造残響 (2-12ms)
-            float fastTau = MathEx.Clamp(cSec * 1.15f + MathEx.Lerp(0.00045f, 0.00110f, 1.0f - loss), 0.00045f, 0.0024f);
-            float slowTau = MathEx.Clamp(fastTau * MathEx.Lerp(3.2f, 1.6f, loss), 0.0014f, 0.0075f);
+            float fastTau = MathEx.Clamp(cSec * 1.15f + MathEx.Lerp(0.00022f, 0.00085f, 1.0f - loss), 0.00025f, 0.0022f);
+            float slowTau = MathEx.Clamp(fastTau * MathEx.Lerp(3.2f, 1.6f, loss), 0.0012f, 0.0075f);
             int len = Math.Min(totalFrames - startFrame, Math.Max(48, (int)(slowTau * 6.5f * sr)));
 
             // 連続物理帯域（ヤング率剛性が高いほど 10〜19kHz の超高域硬質エッジまで伸びる）
@@ -1368,7 +1363,7 @@ namespace PhysSE.Core
             float m2A = rng.Range(0.26f, 0.52f) * (0.35f + 0.65f * stiff);
             float m3A = rng.Range(0.16f, 0.34f) * (0.30f + 0.70f * stiff);
 
-            float primaryWidth = MathEx.Clamp(cSec * 0.75f, 0.00010f, 0.00065f);
+            float primaryWidth = MathEx.Clamp(cSec * 0.75f, 0.00006f, 0.00055f);
             float edgeWeight = MathEx.Lerp(0.18f, 0.68f, stiff);
             float scatterWeight = MathEx.Lerp(0.20f, 0.55f, (1.0f - loss) * (0.4f + 0.6f * stiff));
             float directWeight = MathEx.Lerp(0.95f, 1.12f, stiff);
@@ -1430,12 +1425,13 @@ namespace PhysSE.Core
                 // 2段階減衰エンベロープ（0-2ms の爆発的ピーク → 2-12ms で一気に -14〜-18dB 散逸）
                 float twoStageEnv = 0.84f * burstEnv + 0.16f * (float)Math.Exp(-t / slowTau);
 
-                float core = coreBp.ProcessBandPass(exc) * 1.55f + exc * 0.36f;
-                float edge = edgeBp.ProcessBandPass(exc * 1.00f + y3 * 0.35f) * edgeWeight;
-                float s = outLp.ProcessLowPass((core * directWeight + y3 * scatterWeight + edge * 0.65f) * twoStageEnv);
+                float core = coreBp.ProcessBandPassUnity(exc) * 1.15f + exc * 0.30f;
+                float edge = edgeBp.ProcessBandPassUnity(exc * 0.90f + y3 * 0.32f) * edgeWeight;
+                // 基準ピーク ~1.0 に事前正規化してから任意の連続非線形ドライブを適用（初撃クレストファクタ保護・1.2ms 境界段差解消）
+                float s = outLp.ProcessLowPass((core * directWeight + y3 * scatterWeight + edge * 0.65f) * twoStageEnv) * 0.32f;
 
-                if (t < 0.0012f && drive > 0.02f)
-                    s = SoftSaturate(s, 1.0f + drive * 1.55f);
+                if (drive > 0.01f)
+                    s = SoftSaturate(s, 1.0f + drive * 1.35f);
 
                 s *= amp;
                 if (MathEx.IsFinite(s))
@@ -1465,15 +1461,15 @@ namespace PhysSE.Core
 
             var defA = MaterialLibrary.Get(p.MaterialA);
             var defB = MaterialLibrary.Get(p.MaterialB);
-            float sizeAM = MathEx.Clamp(MathEx.Sanitize(p.SizeAMm, 60f) * 0.001f, 0.004f, 3.0f);
-            float sizeBM = MathEx.Clamp(MathEx.Sanitize(p.SizeBMm, 150f) * 0.001f, 0.008f, 3.0f);
+            float sizeAM = MathEx.Clamp(ResolvePositive(p.SizeAMm, 60f) * 0.001f, 0.004f, 3.0f);
+            float sizeBM = MathEx.Clamp(ResolvePositive(p.SizeBMm, 150f) * 0.001f, 0.008f, 3.0f);
 
             float stiffA = ComputeMaterialStiffnessNorm(defA);
             float lossA = ComputeMaterialInternalLoss(defA);
-            float inharm = MathEx.Clamp01(MathEx.Sanitize(p.Inharmonicity, stiffA));
+            float inharm = MathEx.Clamp01(ResolveNonNegative(p.Inharmonicity, stiffA));
             float effStiff = MathEx.Clamp01(stiffA * 0.75f + inharm * 0.25f);
 
-            float v0 = MathEx.Clamp(MathEx.Sanitize(p.SpeedMs, 1.5f), 0.05f, 80.0f);
+            float v0 = MathEx.Clamp(ResolvePositive(p.SpeedMs, 1.5f), 0.05f, 80.0f);
             bool hasSpeedRamp = p.SpeedEndMs >= 0f && Math.Abs(p.SpeedEndMs - v0) > 0.02f;
             float v1 = hasSpeedRamp ? MathEx.Clamp(MathEx.Sanitize(p.SpeedEndMs, v0), 0.05f, 80.0f) : v0;
             bool isAccelerating = hasSpeedRamp && v1 > v0;
@@ -1485,11 +1481,10 @@ namespace PhysSE.Core
             float loadFrameCouple = MathEx.Lerp(0.78f, 1.38f, load);
 
             float refSpeedBright = MathEx.Clamp((float)Math.Pow(vRef / 1.5f, 0.28), 0.68f, 1.75f);
-            float refSpeedRateMul = MathEx.Clamp((float)Math.Pow(vRef / 1.5f, 0.65), 0.45f, 3.20f);
 
             float cA = ComputeMaterialSoundSpeed(defA);
             float physLowHz = ClampFreq(MathEx.Clamp((cA / (float)Math.Pow(sizeAM, 0.72f)) * 0.055f * refSpeedBright * pitchScale, 500f, 11000f), sr);
-            bool hasExplicitFreqStart = Math.Abs(p.FreqStartHz - 440f) > 1.0f && p.FreqStartHz > 80f;
+            bool hasExplicitFreqStart = MathEx.IsFinite(p.FreqStartHz) && p.FreqStartHz > 20f;
             float lowHz = hasExplicitFreqStart
                 ? ClampFreq(p.FreqStartHz * pitchScale, sr)
                 : physLowHz;
@@ -1499,33 +1494,33 @@ namespace PhysSE.Core
 
             float rough = p.Roughness >= 0f ? MathEx.Clamp01(p.Roughness) : defA.DefaultRoughness;
             float uneven = p.Unevenness >= 0f ? MathEx.Clamp01(p.Unevenness) : defA.DefaultUnevenness;
-            float drive = MathEx.Clamp01(MathEx.Sanitize(p.Drive, 0.0f));
+            float drive = MathEx.Clamp01(ResolveNonNegative(p.Drive, 0.0f));
             float detentMix = MathEx.Clamp01(MathEx.Sanitize(p.ModDepth, 0.0f));
 
-            // 連続乾式クーロン摩擦（瞬時速度プロファイル連動・広帯域非周期アスペリティ摺動＋受け側構造帯域＋硬質高域エッジ）
+            // 連続乾式クーロン摩擦（瞬時速度プロファイル連動・等エネルギー正規化SVFによる高域偏り解消）
             float cB = ComputeMaterialSoundSpeed(defB);
             float nyq = sr * 0.45f;
             float frameBodyHz = ClampFreq(MathEx.Clamp((cB / Math.Max(0.015f, sizeBM)) * 0.048f * pitchScale, 450f, 4200f), sr);
             float baseSurfHz = MathEx.Clamp((lowHz + highHz) * 0.46f, 1100f, 9200f);
-            float baseEdgeHz = MathEx.Lerp(3200f, 11800f, effStiff);
+            float baseEdgeHz = MathEx.Lerp(3200f, 10800f, effStiff);
 
             var frameBp = new SvfFilter();
             var surfaceBp = new SvfFilter();
             var edgeBp = new SvfFilter();
-            frameBp.SetCoefficients(frameBodyHz, 1.30f, sr);
+            frameBp.SetCoefficients(frameBodyHz, 1.35f, sr);
 
-            // 平滑・高剛性表面では連続広帯域摩擦ノイズを極小化し、粗面でのみ連続擦れ床が立ち上がる
-            float smoothStiffAtten = MathEx.Clamp01(rough * rough) * MathEx.Lerp(0.85f, 0.08f, effStiff);
-            float baseTexScale = (0.75f + 0.25f * drive) * loadFrictionMul * smoothStiffAtten * gain;
-            float baseFrameGain = 0.18f * MathEx.Lerp(1.0f, 0.20f, effStiff) * loadFrameCouple * baseTexScale;
-            float baseSurfGain = 0.24f * baseTexScale;
-            float baseEdgeGain = MathEx.Lerp(0.12f, 0.32f, effStiff) * baseTexScale;
+            // 平滑・高剛性表面では連続広帯域摩擦ノイズを抑制し、受け側構造帯域を保ちつつ高域ヒス暴走を防ぐ
+            float smoothStiffAtten = MathEx.Clamp01(rough * rough) * MathEx.Lerp(0.85f, 0.14f, effStiff);
+            float baseTexScale = (0.75f + 0.25f * drive) * loadFrictionMul * smoothStiffAtten * gain * 0.36f;
+            float baseFrameGain = 0.26f * loadFrameCouple * baseTexScale;
+            float baseSurfGain = 0.20f * baseTexScale;
+            float baseEdgeGain = MathEx.Lerp(0.06f, 0.14f, effStiff) * baseTexScale;
 
             // 静摩擦から動摩擦へのブレイクアウェイ微小トランジェント（法線荷重が高いほど始動時の離脱衝撃が増大）
             if (load > 0.32f && (rough + uneven) > 0.20f)
             {
                 float v0Scale = MathEx.Clamp((float)Math.Pow(v0 / 1.5f, 0.45), 0.40f, 1.85f);
-                float breakawayAmp = (load - 0.28f) * (0.35f + 0.65f * uneven) * (0.55f + 0.45f * rough) * v0Scale * 0.48f * gain;
+                float breakawayAmp = (load - 0.28f) * (0.35f + 0.65f * uneven) * (0.55f + 0.45f * rough) * v0Scale * 0.85f * gain;
                 float breakawayHz = ClampFreq(MathEx.Clamp(baseSurfHz * 1.15f, 1200f, nyq * 0.72f), sr);
                 AddContactTransient(buf, ch, totalFrames, sr, startFrame,
                     breakawayHz, MathEx.Lerp(0.42f, 0.18f, effStiff),
@@ -1535,7 +1530,6 @@ namespace PhysSE.Core
             // 摺動中の接触圧力ゆらぎ（低周波ランダムウォーク：周期性ゼロ）
             float modLp = 0f;
             float modAlpha = DspPrimitives.ComputeOnePoleAlpha(MathEx.Lerp(18f, 55f, uneven), sr);
-            float prevN = 0f;
             float curSpeedGain = 1.0f;
             for (int i = 0; i < len; i++)
             {
@@ -1562,15 +1556,13 @@ namespace PhysSE.Core
                         : (MathEx.Clamp01(u * 18.0f) * MathEx.Clamp01((1.0f - u) * 16.0f)));
 
                 float n = rng.NextGaussian();
-                float diffN = n - prevN * 0.38f;
-                prevN = n;
 
                 modLp += modAlpha * (rng.NextGaussian() - modLp);
                 float pressureMod = MathEx.Clamp(1.0f + modLp * MathEx.Lerp(0.18f, 0.55f, uneven), 0.35f, 1.65f);
 
-                float s = (frameBp.ProcessBandPass(n) * baseFrameGain
-                         + surfaceBp.ProcessBandPass(n) * baseSurfGain
-                         + edgeBp.ProcessBandPass(diffN) * baseEdgeGain) * curSpeedGain * env * pressureMod;
+                float s = (frameBp.ProcessBandPassNoiseNorm(n) * baseFrameGain
+                         + surfaceBp.ProcessBandPassNoiseNorm(n) * baseSurfGain
+                         + edgeBp.ProcessBandPassNoiseNorm(n) * baseEdgeGain) * curSpeedGain * env * pressureMod;
                 if (MathEx.IsFinite(s)) AddSample(buf, ch, startFrame + i, s, panL, panR);
             }
 
@@ -1580,10 +1572,9 @@ namespace PhysSE.Core
             float asperityActivity = MathEx.Clamp01(uneven * 0.70f + effStiff * (0.28f + 0.52f * load));
             if (asperityActivity > 0.10f && durSec > 0.014f)
             {
-                float catchRate = MathEx.Clamp(MathEx.Lerp(14f, 72f, asperityActivity) * MathEx.Clamp(refSpeedRateMul, 0.55f, 2.20f), 10f, 115f);
                 float tCur = rng.Range(0.002f, 0.008f);
                 int hitCount = 0;
-                int maxHits = 42;
+                int maxHits = 96;
 
                 while (tCur < durSec - 0.004f && hitCount < maxHits)
                 {
@@ -1593,20 +1584,22 @@ namespace PhysSE.Core
                         : (isDecelerating ? (v0 + (v1 - v0) * (float)Math.Pow(u, 0.72)) : v0);
                     float spGainAt = MathEx.Clamp((float)Math.Pow(vAt / 1.5f, 0.56), 0.24f, 2.20f);
                     float spBrightAt = MathEx.Clamp((float)Math.Pow(vAt / 1.5f, 0.24), 0.72f, 1.60f);
-                    float hitAmp = rng.Range(0.10f, 0.30f) * (0.30f + 0.70f * effStiff) * (0.28f + 0.72f * uneven) * (0.70f + 0.30f * drive) * loadFrictionMul * spGainAt * gain;
+                    float hitAmp = rng.Range(0.10f, 0.30f) * 2.20f * (0.30f + 0.70f * effStiff) * (0.28f + 0.72f * uneven) * (0.70f + 0.30f * drive) * loadFrictionMul * spGainAt * gain;
                     float hitHz = ClampFreq(centerBase * spBrightAt * rng.Range(0.74f, 1.38f), sr);
                     int hFrame = startFrame + (int)(tCur * sr);
                     if (hFrame < totalFrames)
                     {
                         AddContactTransient(buf, ch, totalFrames, sr, hFrame,
-                            hitHz, rng.Range(0.14f, 0.34f),
+                            hitHz, rng.Range(0.10f, 0.28f),
                             effStiff, lossA, drive * 0.45f,
                             hitAmp, panL, panR, ref rng);
                     }
 
-                    // 強い非周期ジッター（ポアソン近似）で金属引っ掛かりの自然な不規則さを保持
-                    float dt = (1.0f / catchRate) * rng.Range(0.30f, 2.15f);
-                    tCur += Math.Max(0.0035f, dt);
+                    // 瞬時速度 vAt 連動の非定常ポアソン間隔で金属引っ掛かりの自然な加速・減速密度を保持
+                    float instRateMul = MathEx.Clamp((float)Math.Pow(vAt / 1.5f, 0.65), 0.35f, 2.80f);
+                    float instCatchRate = MathEx.Clamp(MathEx.Lerp(14f, 72f, asperityActivity) * instRateMul, 8f, 140f);
+                    float dt = (1.0f / instCatchRate) * rng.Range(0.30f, 2.15f);
+                    tCur += Math.Max(0.0028f, dt);
                     hitCount++;
                 }
             }
@@ -1615,9 +1608,9 @@ namespace PhysSE.Core
             {
                 int detentFrame = startFrame + (int)(len * 0.48f);
                 AddContactTransient(buf, ch, totalFrames, sr, detentFrame,
-                    ClampFreq(Math.Max(lowHz * 1.4f, centerBase), sr), 0.45f,
+                    ClampFreq(Math.Max(lowHz * 1.4f, centerBase), sr), 0.38f,
                     effStiff, lossA, drive,
-                    0.72f * detentMix * gain, panL, panR, ref rng);
+                    1.15f * detentMix * gain, panL, panR, ref rng);
             }
         }
 
@@ -1637,12 +1630,12 @@ namespace PhysSE.Core
             var defB = MaterialLibrary.Get(p.MaterialB);
 
             float sizeMul = 1.0f / MathEx.Clamp(pitchScale, 0.25f, 4.0f);
-            float pawlSize = MathEx.Clamp(MathEx.Sanitize(p.SizeAMm, 24f) * 0.001f * sizeMul, 0.006f, 0.12f);
-            float housingSize = MathEx.Clamp(MathEx.Sanitize(p.SizeBMm, 95f) * 0.001f * sizeMul, 0.025f, 0.50f);
+            float pawlSize = MathEx.Clamp(ResolvePositive(p.SizeAMm, 24f) * 0.001f * sizeMul, 0.006f, 0.12f);
+            float housingSize = MathEx.Clamp(ResolvePositive(p.SizeBMm, 95f) * 0.001f * sizeMul, 0.025f, 0.50f);
 
             float hard = p.Hardness >= 0f ? MathEx.Clamp01(p.Hardness) : Math.Max(0.80f, defA.DefaultHardness);
             float res = p.Resonance >= 0f ? MathEx.Clamp01(p.Resonance) : 0.14f;
-            float rough = MathEx.Clamp01(MathEx.Sanitize(p.Roughness, 0.35f));
+            float rough = MathEx.Clamp01(ResolveNonNegative(p.Roughness, defA.DefaultRoughness));
 
             var pawlBody = new BodyParams
             {
@@ -1666,14 +1659,14 @@ namespace PhysSE.Core
                 IsStatic = true
             };
 
-            float rateStart = MathEx.Clamp(MathEx.Sanitize(p.RateStartHz, 18f) * tempo, 2.0f, RatchetMaxRateHz);
+            float rateStart = MathEx.Clamp(ResolvePositive(p.RateStartHz, 18f) * tempo, 2.0f, RatchetMaxRateHz);
             float rateEnd = p.RateEndHz > 0.1f
                 ? MathEx.Clamp(p.RateEndHz * tempo, 2.0f, RatchetMaxRateHz)
                 : rateStart;
-            float regularity = MathEx.Clamp01(MathEx.Sanitize(p.Regularity, 0.85f));
+            float regularity = MathEx.Clamp01(ResolveNonNegative(p.Regularity, 0.85f));
             float strokeHz = MathEx.Clamp(MathEx.Sanitize(p.ModRateHz, 0f), 0f, 20f);
             float strokeDepth = MathEx.Clamp01(MathEx.Sanitize(p.ModDepth, 0f));
-            float clickSpeed = MathEx.Clamp(MathEx.Sanitize(p.SpeedMs, 2.4f), 0.3f, 20.0f);
+            float clickSpeed = MathEx.Clamp(ResolvePositive(p.SpeedMs, 2.4f), 0.3f, 20.0f);
 
             // 強い共鳴抑制でキンキン鳴らさず乾いた歯車噛み合いクリックにする
             float effSup = MathEx.Clamp(1.0f - res * 1.1f, 0.55f, 0.90f);
@@ -1730,10 +1723,10 @@ namespace PhysSE.Core
             AtomicLayer p, float gain, float panL, float panR, float pitchScale, int layerSeed, ref FastDeterministicRng rng)
         {
             // 機構内部の拘束金属スプリングは「ビヨーン/サイレン」ではなく、短く硬質な金属線材弾き（25〜140ms）
-            float baseHz = ClampFreq(MathEx.Sanitize(p.FreqStartHz, 420f) * pitchScale, sr);
+            float baseHz = ClampFreq(ResolvePositive(p.FreqStartHz, 420f) * pitchScale, sr);
             if (baseHz < 260f) baseHz = 260f;
-            float baseDecay = MathEx.Clamp(MathEx.Sanitize(p.DecayMs, 75f) * 0.001f, 0.020f, 0.16f);
-            float drive = MathEx.Clamp01(MathEx.Sanitize(p.Drive, 0.35f));
+            float baseDecay = MathEx.Clamp(ResolvePositive(p.DecayMs, 75f) * 0.001f, 0.020f, 0.16f);
+            float drive = MathEx.Clamp01(ResolveNonNegative(p.Drive, 0.0f));
 
             // 冒頭のバネ係合・解放の接触マイクロクリック
             AddContactTransient(buf, ch, totalFrames, sr, startFrame,
@@ -1819,23 +1812,23 @@ namespace PhysSE.Core
 
             var defA = MaterialLibrary.Get(p.MaterialA);
             var defB = MaterialLibrary.Get(p.MaterialB);
-            float sizeAM = MathEx.Clamp(MathEx.Sanitize(p.SizeAMm, 40f) * 0.001f, 0.003f, 3.0f);
-            float sizeBM = MathEx.Clamp(MathEx.Sanitize(p.SizeBMm, 140f) * 0.001f, 0.008f, 3.0f);
+            float sizeAM = MathEx.Clamp(ResolvePositive(p.SizeAMm, 40f) * 0.001f, 0.003f, 3.0f);
+            float sizeBM = MathEx.Clamp(ResolvePositive(p.SizeBMm, 140f) * 0.001f, 0.008f, 3.0f);
 
             float stiffA = ComputeMaterialStiffnessNorm(defA);
             float lossB = ComputeMaterialInternalLoss(defB);
             float cB = ComputeMaterialSoundSpeed(defB);
 
-            float fStart = MathEx.Clamp(MathEx.Sanitize(p.FreqStartHz, 60f) * pitchScale, 8f, sr * 0.25f);
+            float fStart = MathEx.Clamp(ResolvePositive(p.FreqStartHz, 60f) * pitchScale, 8f, sr * 0.25f);
             float fEnd = p.FreqEndHz > 1f
                 ? MathEx.Clamp(MathEx.Sanitize(p.FreqEndHz, fStart) * pitchScale, 8f, sr * 0.25f)
                 : fStart;
 
-            float drive = MathEx.Clamp01(MathEx.Sanitize(p.Drive, 0.35f));
+            float drive = MathEx.Clamp01(ResolveNonNegative(p.Drive, 0.0f));
             float rough = p.Roughness >= 0f ? MathEx.Clamp01(p.Roughness) : defA.DefaultRoughness;
             float uneven = p.Unevenness >= 0f ? MathEx.Clamp01(p.Unevenness) : defA.DefaultUnevenness;
             float effRes = p.Resonance >= 0f ? MathEx.Clamp01(p.Resonance) : defB.DefaultResonance;
-            float inharm = MathEx.Clamp01(MathEx.Sanitize(p.Inharmonicity, 0.30f));
+            float inharm = MathEx.Clamp01(ResolveNonNegative(p.Inharmonicity, 0.30f));
             float modRate = MathEx.Clamp(MathEx.Sanitize(p.ModRateHz, 0f), 0f, 120f);
             float modDepth = MathEx.Clamp01(MathEx.Sanitize(p.ModDepth, 0f));
 
@@ -1852,7 +1845,7 @@ namespace PhysSE.Core
             float f2 = MathEx.Clamp(baseShellHz * ShellFormantRatios[2] * rng.Range(0.96f, 1.04f), 290f, nyq);
             float f3 = MathEx.Clamp(baseShellHz * ShellFormantRatios[3] * rng.Range(0.96f, 1.04f), 420f, nyq);
 
-            float userQ = MathEx.Clamp(MathEx.Sanitize(p.Q, 2.5f), 0.6f, 14.0f);
+            float userQ = MathEx.Clamp(ResolvePositive(p.Q, 2.5f), 0.6f, 14.0f);
             float shellQ = MathEx.Clamp(MathEx.Lerp(4.8f, 2.4f, lossB) * MathEx.Lerp(0.65f, 1.45f, effRes) * (userQ / 2.5f), 1.0f, 12.0f);
 
             var bpLow = new SvfFilter();
@@ -1891,8 +1884,8 @@ namespace PhysSE.Core
             float slotOrder = MathEx.Lerp(4.0f, 12.0f, inharm);
             float slotMix = (0.12f + 0.34f * inharm) * (0.55f + 0.45f * stiffA);
 
-            int attFrames = Math.Max(8, Math.Min(activeLen / 2, (int)(MathEx.Clamp(MathEx.Sanitize(p.AttackMs, 45f), 2f, 2500f) * 0.001f * sr)));
-            int relFrames = Math.Max(16, Math.Min(activeLen / 2, (int)(MathEx.Clamp(MathEx.Sanitize(p.DecayMs, 110f), 8f, 3000f) * 0.001f * sr)));
+            int attFrames = Math.Max(8, Math.Min(activeLen / 2, (int)(MathEx.Clamp(ResolvePositive(p.AttackMs, 45f), 2f, 2500f) * 0.001f * sr)));
+            int relFrames = Math.Max(16, Math.Min(activeLen / 2, (int)(MathEx.Clamp(ResolvePositive(p.DecayMs, 110f), 8f, 3000f) * 0.001f * sr)));
 
             float invSr = 1.0f / sr;
             float invActive = 1.0f / Math.Max(1, activeLen - 1);
@@ -2003,6 +1996,18 @@ namespace PhysSE.Core
         // =====================================================================
         // Helpers
         // =====================================================================
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float ResolvePositive(float raw, float fallback)
+        {
+            return (MathEx.IsFinite(raw) && raw > 0f) ? raw : fallback;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float ResolveNonNegative(float raw, float fallback)
+        {
+            return (MathEx.IsFinite(raw) && raw >= 0f) ? raw : fallback;
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static float ClampFreq(float hz, int sr)
         {

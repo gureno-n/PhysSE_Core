@@ -28,6 +28,7 @@ namespace PhysSE.Core
         private float _a2;
         private float _a3;
         private float _k;
+        private float _bpNoiseNorm;
         private float _ic1eq;
         private float _ic2eq;
 
@@ -40,6 +41,8 @@ namespace PhysSE.Core
             _a1 = 1.0f / (1.0f + g * (g + _k));
             _a2 = g * _a1;
             _a3 = g * _a2;
+            // 離散 TPT SVF の v1 出力の単位白色雑音分散は厳密に a2 / k = a2 * Q
+            _bpNoiseNorm = 1.0f / (float)Math.Sqrt(Math.Max(1e-6f, _a2 * safeQ));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -80,6 +83,25 @@ namespace PhysSE.Core
             if (Math.Abs(_ic1eq) < DspPrimitives.DenormalGuard) _ic1eq = 0f;
             if (Math.Abs(_ic2eq) < DspPrimitives.DenormalGuard) _ic2eq = 0f;
             return v1;
+        }
+
+        /// <summary>
+        /// 共振中心周波数でピークゲイン 1.0 (0 dB) となる正規化バンドパス出力 (k * v1)。
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public float ProcessBandPassUnity(float x)
+        {
+            return ProcessBandPass(x) * _k;
+        }
+
+        /// <summary>
+        /// 単位分散ホワイトノイズ入力に対し、中心周波数・Q・サンプルレートに依存せず
+        /// 出力 RMS が一定 (1.0) となる等エネルギー正規化バンドパス出力。
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public float ProcessBandPassNoiseNorm(float x)
+        {
+            return ProcessBandPass(x) * _bpNoiseNorm;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
