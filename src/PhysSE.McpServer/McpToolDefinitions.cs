@@ -491,7 +491,7 @@ namespace PhysSE.McpServer
                 new
                 {
                     name = "synthesize_recipe",
-                    description = "Synthesize a sound from a layered 14-primitive atomic recipe: Real-Material Physics (MaterialImpact, MaterialFriction), Mechanical Physics (MechLatch, RailSlide, RatchetTrain, CoilSpring), and DSP/FX (HardClick, ModalBody, FrictionSlide, VortexTone, ShockPulse, BubbleChirp, GrainBurst, TonalOsc).",
+                    description = "Synthesize a sound from a layered 15-primitive atomic recipe: Real-Material Physics (MaterialImpact, MaterialFriction), Mechanical Physics (MechLatch, RailSlide, RatchetTrain, CoilSpring, RotorHousing), and DSP/FX (HardClick, ModalBody, FrictionSlide, VortexTone, ShockPulse, BubbleChirp, GrainBurst, TonalOsc).",
                     inputSchema = ParseSchema(@"
                     {
                       ""type"": ""object"",
@@ -532,7 +532,7 @@ namespace PhysSE.McpServer
                                 ""properties"": {
                                   ""kind"": {
                                     ""type"": ""string"",
-                                    ""enum"": [""HardClick"", ""ModalBody"", ""FrictionSlide"", ""VortexTone"", ""ShockPulse"", ""BubbleChirp"", ""GrainBurst"", ""TonalOsc"", ""MaterialImpact"", ""MaterialFriction"", ""MechLatch"", ""RailSlide"", ""RatchetTrain"", ""CoilSpring""]
+                                    ""enum"": [""HardClick"", ""ModalBody"", ""FrictionSlide"", ""VortexTone"", ""ShockPulse"", ""BubbleChirp"", ""GrainBurst"", ""TonalOsc"", ""MaterialImpact"", ""MaterialFriction"", ""MechLatch"", ""RailSlide"", ""RatchetTrain"", ""CoilSpring"", ""RotorHousing""]
                                   },
                                   ""timeSec"": { ""type"": ""number"", ""minimum"": 0.0 },
                                   ""durationSec"": { ""type"": ""number"", ""minimum"": 0.005 },
@@ -544,20 +544,23 @@ namespace PhysSE.McpServer
                                   ""decayMs"": { ""type"": ""number"", ""minimum"": 0.35, ""maximum"": 4000.0 },
                                   ""q"": { ""type"": ""number"", ""minimum"": 0.4, ""maximum"": 32.0 },
                                   ""inharmonicity"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
-                                  ""roughness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+                                  ""roughness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Micro surface roughness / friction texture (0.0-1.0); omit to use material default"" },
+                                  ""unevenness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Macroscopic surface unevenness / bumps (0.0-1.0) for MaterialImpact, MaterialFriction, and RailSlide; omit to use material default"" },
                                   ""drive"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
                                   ""rateStartHz"": { ""type"": ""number"", ""minimum"": 2.0, ""maximum"": 800.0, ""description"": ""Event rate [Hz] (RatchetTrain effective max: 125 Hz, max 360 events)"" },
                                   ""rateEndHz"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 800.0, ""description"": ""Ending event rate [Hz] (RatchetTrain effective max: 125 Hz)"" },
                                   ""regularity"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
                                   ""modRateHz"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 600.0 },
                                   ""modDepth"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
-                                  ""materialA"": { ""type"": ""string"", ""description"": ""Primary physical MaterialLibrary ID (e.g. Steel, Aluminum, BrassBell, HardPlastic, HardwoodOak, HollowWoodBox, Granite, Glass) for MaterialImpact, MaterialFriction, MechLatch, RailSlide, and RatchetTrain"" },
-                                  ""materialB"": { ""type"": ""string"", ""description"": ""Secondary / housing physical MaterialLibrary ID for MaterialImpact, MaterialFriction, MechLatch, RailSlide, and RatchetTrain"" },
+                                  ""materialA"": { ""type"": ""string"", ""description"": ""Primary physical MaterialLibrary ID (e.g. Steel, Aluminum, BrassBell, HardPlastic, HardwoodOak, HollowWoodBox, Granite, Glass) for MaterialImpact, MaterialFriction, MechLatch, RailSlide, RatchetTrain, and RotorHousing"" },
+                                  ""materialB"": { ""type"": ""string"", ""description"": ""Secondary / housing physical MaterialLibrary ID for MaterialImpact, MaterialFriction, MechLatch, RailSlide, RatchetTrain, and RotorHousing"" },
                                   ""shapeA"": { ""type"": ""string"", ""enum"": [""Sphere"", ""Box"", ""Cylinder"", ""Plate"", ""WaterPool""] },
                                   ""shapeB"": { ""type"": ""string"", ""enum"": [""Sphere"", ""Box"", ""Cylinder"", ""Plate"", ""WaterPool""] },
                                   ""sizeAMm"": { ""type"": ""number"", ""minimum"": 1.0, ""maximum"": 3000.0, ""description"": ""Primary part / striker representative size [mm]; scales physical resonance and transient weight"" },
                                   ""sizeBMm"": { ""type"": ""number"", ""minimum"": 1.0, ""maximum"": 3000.0, ""description"": ""Secondary body / housing / enclosure representative size [mm]; scales enclosure resonance and decay"" },
-                                  ""speedMs"": { ""type"": ""number"", ""minimum"": 0.05, ""maximum"": 80.0 },
+                                  ""speedMs"": { ""type"": ""number"", ""minimum"": 0.05, ""maximum"": 80.0, ""description"": ""Initial or contact relative speed [m/s]"" },
+                                  ""speedEndMs"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 80.0, ""description"": ""Terminal relative speed [m/s] at end of motion; omit for constant speedMs"" },
+                                  ""normalLoad"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Applied normal contact load / preload (0.0-1.0); omit for neutral default"" },
                                   ""hardness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
                                   ""resonance"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 }
                                 }

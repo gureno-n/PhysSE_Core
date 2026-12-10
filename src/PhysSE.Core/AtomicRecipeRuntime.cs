@@ -184,6 +184,11 @@ namespace PhysSE.Core
                         case AtomicPrimitiveKind.CoilSpring:
                             layer.DecayMs = MathEx.Clamp(layer.DecayMs * decayScale, 30f, 3000f);
                             break;
+                        case AtomicPrimitiveKind.RotorHousing:
+                            layer.FreqStartHz = MathEx.Clamp(layer.FreqStartHz * tempoMul, 8f, 4000f);
+                            if (layer.FreqEndHz > 0.1f)
+                                layer.FreqEndHz = MathEx.Clamp(layer.FreqEndHz * tempoMul, 8f, 4000f);
+                            break;
                     }
                 }
             }

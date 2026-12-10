@@ -37,7 +37,9 @@ namespace PhysSE.Core
         /// <summary>実物理 Modal 歯車クリック連打（金庫ダイヤル・ゼンマイ巻き・クロスボウ弦引き・チェーン）。</summary>
         RatchetTrain = 12,
         /// <summary>分散チャープ金属コイルバネ共鳴（リコイルスプリング・バネ罠・ドアストッパー・張力解放）。</summary>
-        CoilSpring = 13
+        CoilSpring = 13,
+        /// <summary>回転体・往復体の同期多次数励振＋固定筐体シェル共鳴（材質B・実寸B固定フォルマント放射）。</summary>
+        RotorHousing = 14
     }
 
     /// <summary>
@@ -71,8 +73,10 @@ namespace PhysSE.Core
 
         /// <summary>非調和度 (0.0=調和倍音, 0.5=板・木, 1.0=金属鐘・結晶 / TonalOsc では FM 比)。</summary>
         public float Inharmonicity = 0.25f;
-        /// <summary>表面粗さ・ノイズ配合・粒ジッター (0.0〜1.0)。</summary>
-        public float Roughness = 0.25f;
+        /// <summary>表面粗さ・ミクロザラつき／ノイズ配合 (0.0〜1.0、負値で素材デフォルト自動使用)。</summary>
+        public float Roughness = -1f;
+        /// <summary>表面の凹凸・マクロ起伏 (0.0〜1.0、負値で素材デフォルト自動使用)。</summary>
+        public float Unevenness = -1f;
         /// <summary>非線形ドライブ・倍音飽和 (0.0〜1.0)。</summary>
         public float Drive = 0.0f;
 
@@ -101,8 +105,12 @@ namespace PhysSE.Core
         public float SizeAMm = 220f;
         /// <summary>物体Bの代表サイズ [mm] (1〜3000)。</summary>
         public float SizeBMm = 1000f;
-        /// <summary>衝突速度またはスライド速度 [m/s]。</summary>
+        /// <summary>初速または衝突相対速度 [m/s]。</summary>
         public float SpeedMs = 3.0f;
+        /// <summary>運動終了時の終端相対速度 [m/s]（負値で SpeedMs 一定）。</summary>
+        public float SpeedEndMs = -1f;
+        /// <summary>法線接触荷重・予圧 (0〜1、負値で中立デフォルト 0.5)。</summary>
+        public float NormalLoad = -1f;
         /// <summary>硬さ (0〜1、負値で素材デフォルト自動使用)。</summary>
         public float Hardness = -1f;
         /// <summary>共鳴長 (0〜1、負値で素材デフォルト自動使用)。</summary>
@@ -124,6 +132,7 @@ namespace PhysSE.Core
                 Q = Q,
                 Inharmonicity = Inharmonicity,
                 Roughness = Roughness,
+                Unevenness = Unevenness,
                 Drive = Drive,
                 RateStartHz = RateStartHz,
                 RateEndHz = RateEndHz,
@@ -137,6 +146,8 @@ namespace PhysSE.Core
                 SizeAMm = SizeAMm,
                 SizeBMm = SizeBMm,
                 SpeedMs = SpeedMs,
+                SpeedEndMs = SpeedEndMs,
+                NormalLoad = NormalLoad,
                 Hardness = Hardness,
                 Resonance = Resonance
             };

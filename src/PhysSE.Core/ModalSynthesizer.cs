@@ -56,9 +56,10 @@ namespace PhysSE.Core
             float invSampleRate = 1.0f / sampleRate;
             int remaining = buffer.Length - startSample;
 
-            // ヘルツ接触時間に基づくカットオフ（接触が短い＝硬く速いほど高域まで鳴る）
-            float speedBrightness = MathEx.Clamp((float)Math.Pow(normalSpeed / 2.2f, 0.55), 0.35f, 3.2f);
-            float cutoffHz = MathEx.Clamp((0.55f / Math.Max(0.00004f, contactTimeSec)) * speedBrightness, 640f, 18500f);
+            // ヘルツ接触時間に基づくカットオフ（硬質衝突の第一零点 ~1.43/τc に沿い、硬さ・速度で連続拡張）
+            float speedBrightness = MathEx.Clamp((float)Math.Pow(normalSpeed / 2.0f, 0.62), 0.35f, 3.6f);
+            float hertzCoeff = MathEx.Lerp(0.62f, 1.45f, body.Hardness);
+            float cutoffHz = MathEx.Clamp((hertzCoeff / Math.Max(0.00003f, contactTimeSec)) * speedBrightness, 640f, 20000f);
 
             // 小型薄板真鍮ベル（<14cm: タイプライター鈴・目覚ましベル等）は教会の大鐘と異なり
             // 0.5x低次ハミングを持たず、薄殻ドーム固有の非整数次倍音と速い支持部減衰を持つ
@@ -91,7 +92,10 @@ namespace PhysSE.Core
                     // 小型ベルでは大鐘特有の0.5x低次ハミングを抑制
                     modeSpatialFactor *= MathEx.Lerp(1.0f, 0.03f, smallBellFactor);
                 }
-                float amp = mode.Gain * hertzGain * excitationScale * modeSpatialFactor;
+                // ヘルムホルツ数 ka = π * f * L / c_air に基づく小型剛体の空気放射効率
+                float ka = (float)Math.PI * freq * sizeClamped / 343.0f;
+                float radEff = MathEx.Clamp(ka / (float)Math.Sqrt(0.18f + ka * ka), 0.05f, 1.0f);
+                float amp = mode.Gain * hertzGain * excitationScale * modeSpatialFactor * radEff;
                 if (amp < 1e-4f) continue;
 
                 float baseModeDamp = def.BaseDamping * mode.DecayScale * resonanceScale * MathEx.Lerp(1.25f, 0.78f, body.Hardness);
@@ -283,9 +287,12 @@ namespace PhysSE.Core
             int startSample = MathEx.Clamp((int)(ev.TimeSec * sampleRate), 0, Math.Max(0, buffer.Length - 1));
 
             float pairVisco = Math.Max(defA.ViscoelasticLoss, defB.ViscoelasticLoss);
+            float softViscoA = defA.YoungsModulusGpa < 0.8f ? defA.ViscoelasticLoss : 0.0f;
+            float softViscoB = defB.YoungsModulusGpa < 0.8f ? defB.ViscoelasticLoss : 0.0f;
+            float softPairVisco = Math.Max(softViscoA, softViscoB);
             float pairPorosity = Math.Max(defA.Porosity, defB.Porosity);
             float pairGran = Math.Max(defA.Granularity, defB.Granularity);
-            bool hasSoftPorous = pairVisco > 0.01f || pairPorosity > 0.01f || pairGran > 0.01f;
+            bool hasSoftPorous = softPairVisco > 0.01f || pairPorosity > 0.01f || pairGran > 0.01f;
 
             // 合成ヤング率 (GPa) と有効サイズからヘルツ接触時間 τc を算出
             float eA = defA.YoungsModulusGpa * MathEx.Lerp(0.35f, 1.5f, bodyA.Hardness);
@@ -307,7 +314,7 @@ namespace PhysSE.Core
                           * (float)Math.Pow(25.0 / Math.Max(hasSoftPorous ? 0.04 : 0.5, eEff), 0.4)
                           * (float)Math.Pow(2.0 / vn, 0.2);
             if (hasSoftPorous && !hasLiquidOnSolid)
-                contactTime += MathEx.Lerp(0f, 0.0055f, pairVisco);
+                contactTime += MathEx.Lerp(0f, 0.0055f, softPairVisco);
             contactTime = MathEx.Clamp(contactTime, 0.000018f, hasSoftPorous ? 0.016f : 0.006f);
 
             // 速度に応じた自然な音量スケーリング（弱打は小さく、標準3.8m/s付近で基準、弾速まで迫力を維持）
@@ -379,12 +386,14 @@ namespace PhysSE.Core
                 float clickAtten = MathEx.Lerp(1.0f, 0.12f, pairVisco);
                 bool hasSmallBell = (defA.Id == MaterialId.BrassBell && sizeA < 0.14f) || (defB.Id == MaterialId.BrassBell && sizeB < 0.14f);
                 float bellClapperBoost = hasSmallBell ? 1.85f : 1.0f;
-                float clickGain = speedGain * MathEx.Lerp(0.16f, 0.84f, MathEx.Clamp01((vn - 0.3f) / 14.0f)) * clickAtten * bellClapperBoost;
+                float avgHard = (bodyA.Hardness + bodyB.Hardness) * 0.5f;
+                float clickVel = MathEx.Clamp01((vn - 0.25f) / 8.5f);
+                float clickGain = speedGain * MathEx.Lerp(0.28f, 1.55f, MathEx.Clamp01(clickVel * 0.58f + avgHard * 0.52f)) * clickAtten * bellClapperBoost;
                 AddTransientClick(buffer, sampleRate, startSample, contactTime, clickGain, (bodyA.Hardness + bodyB.Hardness) * 0.5f, vn, seed + 53);
 
                 if (hasSoftPorous)
                 {
-                    AddSoftPorousImpact(buffer, sampleRate, startSample, bodyA, defA, bodyB, defB, vn, speedGain, pairVisco, pairPorosity, pairGran, seed + 137);
+                    AddSoftPorousImpact(buffer, sampleRate, startSample, bodyA, defA, bodyB, defB, vn, speedGain, softPairVisco, pairPorosity, pairGran, seed + 137);
                 }
 
                 if (vn > 30f)
@@ -419,23 +428,37 @@ namespace PhysSE.Core
 
         internal static void AddTransientClick(float[] buffer, int sampleRate, int startSample, float contactTimeSec, float gain, float avgHardness, float normalSpeed, int seed)
         {
-            int len = Math.Min(buffer.Length - startSample, MathEx.Clamp((int)(contactTimeSec * sampleRate * 2.2f), 8, (int)(0.014f * sampleRate)));
+            float durMul = MathEx.Lerp(2.2f, 1.05f, MathEx.Clamp01(avgHardness));
+            int len = Math.Min(buffer.Length - startSample, MathEx.Clamp((int)(contactTimeSec * sampleRate * durMul), 6, (int)(0.012f * sampleRate)));
             if (len <= 2) return;
 
             var rng = new FastDeterministicRng(seed);
             float lp = 0f;
-            float velFactor = MathEx.Clamp01((normalSpeed - 0.3f) / 6.0f);
-            float lpAlpha = MathEx.Lerp(0.06f, 0.88f, MathEx.Clamp01(avgHardness * (0.20f + 0.80f * velFactor)));
-            float noiseMix = MathEx.Lerp(0.10f, 0.78f, velFactor);
+            float lpPrev = 0f;
+            float velFactor = MathEx.Clamp01((normalSpeed - 0.25f) / 5.5f);
+            float lpAlpha = MathEx.Lerp(0.10f, 0.96f, MathEx.Clamp01(avgHardness * (0.35f + 0.65f * velFactor)));
+            float noiseMix = MathEx.Lerp(0.18f, 0.82f, MathEx.Clamp01(velFactor * 0.65f + avgHardness * 0.35f));
             float pulseMix = 1.0f - noiseMix;
+            float crackScale = MathEx.Clamp01(avgHardness * (0.45f + 0.55f * velFactor));
 
             for (int i = 0; i < len; i++)
             {
                 float tNorm = (float)i / (len - 1);
-                float pulse = (float)Math.Sin(Math.PI * tNorm);
+                float env = (float)Math.Sin(Math.PI * tNorm);
+                // 遠方放射音圧は接触力の時間微分 (dF/dt) に比例するゼロ平均バイポーラ波形（直流・超低域漏れを防止）
+                float bipolarPulse = (float)Math.Sin(2.0 * Math.PI * tNorm) * env * 1.25f;
                 float noise = rng.NextGaussian();
                 lp += lpAlpha * (noise - lp);
-                float sample = (pulse * pulseMix + lp * noiseMix * pulse) * gain;
+                float hpNoise = lp - lpPrev * 0.86f;
+                lpPrev = lp;
+                // 接触初期 (0〜35%) の剛体マイクロアスペリティ破断スパイク（硬質・高速衝突ほど鋭い立ち上がり）
+                float onsetCrack = 0f;
+                if (tNorm < 0.35f && crackScale > 0.15f)
+                {
+                    float u = tNorm / 0.35f;
+                    onsetCrack = ((float)Math.Sin(2.0 * Math.PI * u) * 0.65f + hpNoise * 0.85f) * (1.0f - u) * crackScale * 0.95f;
+                }
+                float sample = (bipolarPulse * pulseMix + hpNoise * noiseMix * env + onsetCrack) * gain;
                 buffer[startSample + i] += sample;
             }
         }

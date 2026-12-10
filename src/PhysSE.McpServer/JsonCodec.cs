@@ -1066,6 +1066,7 @@ namespace PhysSE.McpServer
                 if (TryGetProp(item, "q", out v) && v.ValueKind != JsonValueKind.Null) layer.Q = RequireFiniteFloat(v, $"{prefix}.q");
                 if (TryGetProp(item, "inharmonicity", out v) && v.ValueKind != JsonValueKind.Null) layer.Inharmonicity = RequireFiniteFloat(v, $"{prefix}.inharmonicity");
                 if (TryGetProp(item, "roughness", out v) && v.ValueKind != JsonValueKind.Null) layer.Roughness = RequireFiniteFloat(v, $"{prefix}.roughness");
+                if (TryGetProp(item, "unevenness", out v) && v.ValueKind != JsonValueKind.Null) layer.Unevenness = RequireFiniteFloat(v, $"{prefix}.unevenness");
                 if (TryGetProp(item, "drive", out v) && v.ValueKind != JsonValueKind.Null) layer.Drive = RequireFiniteFloat(v, $"{prefix}.drive");
                 if (TryGetProp(item, "rateStartHz", out v) && v.ValueKind != JsonValueKind.Null) layer.RateStartHz = RequireFiniteFloat(v, $"{prefix}.rateStartHz");
                 if (TryGetProp(item, "rateEndHz", out v) && v.ValueKind != JsonValueKind.Null) layer.RateEndHz = RequireFiniteFloat(v, $"{prefix}.rateEndHz");
@@ -1099,6 +1100,8 @@ namespace PhysSE.McpServer
                 if (TryGetProp(item, "sizeAMm", out v) && v.ValueKind != JsonValueKind.Null) layer.SizeAMm = RequireFiniteFloat(v, $"{prefix}.sizeAMm");
                 if (TryGetProp(item, "sizeBMm", out v) && v.ValueKind != JsonValueKind.Null) layer.SizeBMm = RequireFiniteFloat(v, $"{prefix}.sizeBMm");
                 if (TryGetProp(item, "speedMs", out v) && v.ValueKind != JsonValueKind.Null) layer.SpeedMs = RequireFiniteFloat(v, $"{prefix}.speedMs");
+                if (TryGetProp(item, "speedEndMs", out v) && v.ValueKind != JsonValueKind.Null) layer.SpeedEndMs = RequireFiniteFloat(v, $"{prefix}.speedEndMs");
+                if (TryGetProp(item, "normalLoad", out v) && v.ValueKind != JsonValueKind.Null) layer.NormalLoad = RequireFiniteFloat(v, $"{prefix}.normalLoad");
                 if (TryGetProp(item, "hardness", out v) && v.ValueKind != JsonValueKind.Null) layer.Hardness = RequireFiniteFloat(v, $"{prefix}.hardness");
                 if (TryGetProp(item, "resonance", out v) && v.ValueKind != JsonValueKind.Null) layer.Resonance = RequireFiniteFloat(v, $"{prefix}.resonance");
 
