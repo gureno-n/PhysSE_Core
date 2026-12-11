@@ -262,11 +262,11 @@ namespace PhysSE.Core
             float proxLog = MathEx.Clamp((float)Math.Log(0.60f / Math.Max(0.05f, distM)), -0.95f, 1.35f);
             float lowShelfGain = MathEx.Clamp(proxLog * 0.22f, -0.20f, 0.34f);
 
-            // 帯域制限初期反射（ReverbMix > 0.005 の空間指定時のみ適用、ドライ指定時は完全バイパス）
+            // 帯域制限初期反射（ReverbMix > 0.005 の空間指定時のみ補助的に薄く適用、主初期反射は SpatialReverb 側で統合生成）
             float rev = MathEx.Clamp01(MathEx.Sanitize(reverbMix, 0f));
             bool applyEr = rev > 0.005f;
             float erMix = applyEr
-                ? (rev * MathEx.Clamp(0.22f + 0.14f * (float)Math.Sqrt(distM), 0.15f, 0.50f) * 0.36f)
+                ? (rev * MathEx.Clamp(0.22f + 0.14f * (float)Math.Sqrt(distM), 0.15f, 0.50f) * 0.16f)
                 : 0f;
             float erLpAlpha = applyEr ? DspPrimitives.ComputeOnePoleAlpha(3600.0f, sr) : 1.0f;
 
@@ -1189,7 +1189,7 @@ namespace PhysSE.Core
                     if (shellGainRatio > 0.02f)
                     {
                         AddHollowShellResonance(buf, ch, totalFrames, sr, startFrame,
-                            shellHz, userDecaySec, sizeBM, p.ShapeB, contactSec, lossB, effResB, load,
+                            shellHz, userDecaySec, sizeBM, wallM, p.ShapeB, contactSec, lossB, effResB, load,
                             shellGainRatio * physScale, panL, panR, ref rng);
                     }
                 }
@@ -1377,14 +1377,25 @@ namespace PhysSE.Core
             return MathEx.Clamp(raw, 65f, 6500f);
         }
 
-        private static float ComputeShellBaseDampingRate(float baseHz, float lossB, float effRes, float load)
+        private static float ComputeLargeThinShellFactor(float sizeBM, float wallM, ShapeKind shapeB)
         {
-            float etaBase = 0.008f + 0.140f * (lossB * lossB);
+            // SEA 統計エネルギー解析の薄板モード密度 n(f) ∝ A/(h c_L) に従う大型薄肉筐体係数（0=小型/厚肉、1=大型薄板筐体）
+            if (shapeB != ShapeKind.Box && shapeB != ShapeKind.Cylinder && shapeB != ShapeKind.Plate) return 0f;
+            float sizeNorm = SmoothStep01((sizeBM - 0.18f) / 0.18f);
+            float thinRatio = wallM / Math.Max(0.004f, sizeBM);
+            float thinNorm = SmoothStep01((0.016f - thinRatio) / 0.011f);
+            return sizeNorm * thinNorm;
+        }
+
+        private static float ComputeShellBaseDampingRate(float baseHz, float lossB, float effRes, float load, float largeShellFactor = 0f)
+        {
+            float etaBase = (0.008f + 0.140f * (lossB * lossB)) * MathEx.Lerp(1.0f, 0.38f, largeShellFactor * (1.0f - lossB));
             float loadOver = MathEx.Clamp01((load - 0.50f) / 0.50f);
-            // 締結・摺動組付け構造のヒステリシス界面損失（σ = π f η により大型低周波筐体の余韻は維持し、中高周波金属リングのみ自然に制振）
-            float etaMount = loadOver * 0.055f;
+            // 局所接点予圧による境界損失（大型薄肉筐体では自由振動パネル面積が大きく局所接点拘束が希釈される）
+            float etaMount = loadOver * 0.055f * MathEx.Lerp(1.0f, 0.07f, largeShellFactor);
             float resDampScale = MathEx.Lerp(2.40f, 0.55f, effRes);
-            return Math.Max(3.0f, ((float)Math.PI * baseHz * (etaBase + etaMount) + 4.5f) * resDampScale);
+            float floorDamp = MathEx.Lerp(4.5f, 2.0f, largeShellFactor);
+            return Math.Max(2.2f, ((float)Math.PI * baseHz * (etaBase + etaMount) + floorDamp) * resDampScale);
         }
 
         private static float EstimateMechLatchTailSec(AtomicLayer layer)
@@ -1396,17 +1407,18 @@ namespace PhysSE.Core
             float lossB = ComputeMaterialInternalLoss(defB);
             float effRes = layer.Resonance >= 0f ? MathEx.Clamp01(layer.Resonance) : defB.DefaultResonance;
             float load = layer.NormalLoad >= 0f ? MathEx.Clamp01(layer.NormalLoad) : 0.5f;
+            float largeShell = ComputeLargeThinShellFactor(sizeBM, wallM, layer.ShapeB);
             float baseHz = layer.FreqEndHz > 25f
                 ? MathEx.Clamp(layer.FreqEndHz, 65f, 6500f)
                 : ComputeShellBaseFreqHz(layer.ShapeB, cB, sizeBM, wallM, 1.0f);
-            float sigma0 = ComputeShellBaseDampingRate(baseHz, lossB, effRes, load);
+            float sigma0 = ComputeShellBaseDampingRate(baseHz, lossB, effRes, load, largeShell);
             if (MathEx.IsFinite(layer.DecayMs) && layer.DecayMs > 0f)
             {
                 // 受動減衰則: DecayMs 指定で減衰を速める（追加ダンピング）のは自由だが、高周波モードの物理減衰を反物理的に大幅伸長させない
                 float decayScale = MathEx.Clamp((1.0f / sigma0) / Math.Max(0.003f, layer.DecayMs * 0.001f), 0.72f, 6.0f);
                 sigma0 *= decayScale;
             }
-            return MathEx.Clamp(7.0f / sigma0, 0.05f, 1.25f);
+            return MathEx.Clamp(7.0f / sigma0, 0.05f, 1.35f);
         }
 
         // =====================================================================
@@ -1580,7 +1592,7 @@ namespace PhysSE.Core
                     ? MathEx.Clamp(p.DecayMs * 0.001f, 0.003f, 2.0f)
                     : -1f;
                 AddHollowShellResonance(buf, ch, totalFrames, sr, startFrame,
-                    shellHz, userDecaySec, sizeBM, p.ShapeB, contactSec, lossB, effRes, load,
+                    shellHz, userDecaySec, sizeBM, wallM, p.ShapeB, contactSec, lossB, effRes, load,
                     shellGainRatio * clickGain, panL, panR, ref rng);
             }
 
@@ -1757,7 +1769,7 @@ namespace PhysSE.Core
 
         private static void AddHollowShellResonance(
             float[] buf, int ch, int totalFrames, int sr, int startFrame,
-            float baseHz, float userDecaySec, float sizeBM, ShapeKind shapeB,
+            float baseHz, float userDecaySec, float sizeBM, float wallM, ShapeKind shapeB,
             float contactSec, float internalLoss, float effRes, float load,
             float amp, float panL, float panR, ref FastDeterministicRng rng)
         {
@@ -1772,12 +1784,13 @@ namespace PhysSE.Core
                 : (shapeB == ShapeKind.Cylinder ? ShellCylModes
                 : (shapeB == ShapeKind.Sphere ? ShellSphereModes : ShellBoxModes));
 
-            float etaBase = 0.008f + 0.140f * (internalLoss * internalLoss);
+            float largeShell = ComputeLargeThinShellFactor(sizeBM, wallM, shapeB);
+            float etaBase = (0.008f + 0.140f * (internalLoss * internalLoss)) * MathEx.Lerp(1.0f, 0.38f, largeShell * (1.0f - internalLoss));
             float loadOver = MathEx.Clamp01((load - 0.50f) / 0.50f);
-            float etaMount = loadOver * 0.055f;
+            float etaMount = loadOver * 0.055f * MathEx.Lerp(1.0f, 0.07f, largeShell);
             float resDampScale = MathEx.Lerp(2.40f, 0.55f, effRes);
 
-            float physSigma0 = ComputeShellBaseDampingRate(baseHz, internalLoss, effRes, load);
+            float physSigma0 = ComputeShellBaseDampingRate(baseHz, internalLoss, effRes, load, largeShell);
             float decayOverrideScale = userDecaySec > 0f
                 ? MathEx.Clamp((1.0f / physSigma0) / Math.Max(0.003f, userDecaySec), 0.72f, 6.0f)
                 : 1.0f;
@@ -1788,91 +1801,101 @@ namespace PhysSE.Core
             double shellRiseDecay = Math.Exp(-invSr / shellRiseTau);
             int shellRiseLen = Math.Max(2, (int)(shellRiseTau * 5.0f * sr));
 
-            // (A) 10 本の薄肉シェル曲げモード
-            for (int k = 0; k < shellRatios.Length; k++)
+            // (A) 薄肉シェル曲げモード（大型薄肉筐体時はスプリット・ダブレットを含めてモード密度を拡張）
+            int passCount = largeShell > 0.05f ? 2 : 1;
+            float floorDamp = MathEx.Lerp(4.5f, 2.0f, largeShell);
+            for (int pass = 0; pass < passCount; pass++)
             {
-                float freq = baseHz * shellRatios[k] * rng.Range(0.965f, 1.035f);
-                if (freq < 48f || freq > nyq) continue;
-
-                // 二乗型音響放射効率 R_rad(ka) = ka^2 / (0.32 + ka^2): 小型筐体の低域箱鳴りを物理的に急峻カット
-                double ka = Math.PI * freq * sizeBM / 343.0;
-                double ka2 = ka * ka;
-                float radEff = MathEx.Clamp((float)(ka2 / (0.32 + ka2)), 0.015f, 1.0f);
-
-                float fRatio = freq / hertzCutHz;
-                float hertzGain = 1.0f / (float)Math.Pow(1.0f + fRatio * fRatio, 1.25);
-                float etaMode = (etaBase * (1.0f + 0.08f * k) + etaMount + 0.006f * radEff);
-                float hfExcess = Math.Max(0f, (freq - 7800f) / 6800f);
-                float hfDampAdd = hfExcess * hfExcess * MathEx.Lerp(55f, 180f, internalLoss);
-                float sigma = MathEx.Clamp(((float)Math.PI * freq * etaMode + 4.5f) * resDampScale * decayOverrideScale + hfDampAdd, 3.0f, 1250.0f);
-
-                // モード等エネルギー正規化 (A_k ∝ sqrt(σ_k)) + 接触点モード形状符号 (±1)
-                float energyNorm = (float)Math.Sqrt(sigma / 120.0f);
-                float modeWeight = (1.0f / (1.0f + 0.14f * k)) * rng.Range(0.75f, 1.25f);
-                float modeSign = rng.NextFloat() < 0.5f ? 1.0f : -1.0f;
-                float modeAmp = amp * 0.062f * energyNorm * modeWeight * radEff * hertzGain * modeSign;
-                if (Math.Abs(modeAmp) < 1e-4f) continue;
-
-                float dispDelaySec = MathEx.Clamp(shellTransitSec * (0.12f + 0.88f * rng.NextFloat()), 0f, 0.00068f);
-                int mStart = startFrame + (int)(dispDelaySec * sr);
-                if (mStart >= totalFrames) continue;
-                int mRem = totalFrames - mStart;
-                int modeLen = Math.Min(mRem, (int)(7.6f / sigma * sr) + 1);
-                if (modeLen <= 2) continue;
-
-                double omega = TwoPi * freq * invSr;
-                double decay = Math.Exp(-sigma * invSr);
-                double cosW = Math.Cos(omega) * decay;
-                double sinW = Math.Sin(omega) * decay;
-                double c = modeAmp;
-                double s = 0.0;
-                int rLim = Math.Min(modeLen, shellRiseLen);
-                double riseRem = 1.0;
-
-                if (ch == 1)
+                float doubletGain = pass == 0 ? 1.0f : (0.64f * largeShell);
+                for (int k = 0; k < shellRatios.Length; k++)
                 {
-                    for (int i = 0; i < rLim; i++)
+                    float splitShift = pass == 0 ? 1.0f : (1.0f + rng.Range(0.032f, 0.088f) * (rng.NextFloat() < 0.5f ? 1f : -1f));
+                    float freq = baseHz * shellRatios[k] * splitShift * rng.Range(0.965f, 1.035f);
+                    if (freq < 48f || freq > nyq) continue;
+
+                    // 二乗型音響放射効率 R_rad(ka) = ka^2 / (0.32 + ka^2): 小型筐体の低域箱鳴りを物理的に急峻カット
+                    double ka = Math.PI * freq * sizeBM / 343.0;
+                    double ka2 = ka * ka;
+                    float radEff = MathEx.Clamp((float)(ka2 / (0.32 + ka2)), 0.015f, 1.0f);
+
+                    float fRatio = freq / hertzCutHz;
+                    float hertzGain = 1.0f / (float)Math.Pow(1.0f + fRatio * fRatio, 1.25);
+                    float etaMode = (etaBase * (1.0f + 0.08f * k) + etaMount + 0.006f * radEff);
+                    float fDamp = largeShell > 0.01f
+                        ? MathEx.Lerp(freq, (float)Math.Pow(Math.Max(60f, freq), 0.70) * 5.6f, largeShell)
+                        : freq;
+                    float hfExcess = Math.Max(0f, (freq - 7800f) / 6800f);
+                    float hfDampAdd = hfExcess * hfExcess * MathEx.Lerp(55f, 180f, internalLoss);
+                    float sigma = MathEx.Clamp(((float)Math.PI * fDamp * etaMode + floorDamp) * resDampScale * decayOverrideScale + hfDampAdd, 2.2f, 1250.0f);
+
+                    // モード等エネルギー正規化 (A_k ∝ sqrt(σ_k)) + 接触点モード形状符号 (±1)
+                    float energyNorm = (float)Math.Sqrt(sigma / 120.0f);
+                    float modeWeight = (1.0f / (1.0f + 0.14f * k)) * rng.Range(0.75f, 1.25f);
+                    float modeSign = rng.NextFloat() < 0.5f ? 1.0f : -1.0f;
+                    float modeAmp = amp * 0.062f * doubletGain * energyNorm * modeWeight * radEff * hertzGain * modeSign;
+                    if (Math.Abs(modeAmp) < 1e-4f) continue;
+
+                    float dispDelaySec = MathEx.Clamp(shellTransitSec * (0.12f + 0.88f * rng.NextFloat()) + (pass == 1 ? 0.00055f * largeShell : 0f), 0f, 0.0014f);
+                    int mStart = startFrame + (int)(dispDelaySec * sr);
+                    if (mStart >= totalFrames) continue;
+                    int mRem = totalFrames - mStart;
+                    int modeLen = Math.Min(mRem, (int)(7.6f / sigma * sr) + 1);
+                    if (modeLen <= 2) continue;
+
+                    double omega = TwoPi * freq * invSr;
+                    double decay = Math.Exp(-sigma * invSr);
+                    double cosW = Math.Cos(omega) * decay;
+                    double sinW = Math.Sin(omega) * decay;
+                    double c = modeAmp;
+                    double s = 0.0;
+                    int rLim = Math.Min(modeLen, shellRiseLen);
+                    double riseRem = 1.0;
+
+                    if (ch == 1)
                     {
-                        riseRem *= shellRiseDecay;
-                        buf[mStart + i] += (float)(s * (1.0 - riseRem));
-                        double cNext = c * cosW - s * sinW;
-                        double sNext = s * cosW + c * sinW;
-                        c = cNext;
-                        s = sNext;
+                        for (int i = 0; i < rLim; i++)
+                        {
+                            riseRem *= shellRiseDecay;
+                            buf[mStart + i] += (float)(s * (1.0 - riseRem));
+                            double cNext = c * cosW - s * sinW;
+                            double sNext = s * cosW + c * sinW;
+                            c = cNext;
+                            s = sNext;
+                        }
+                        for (int i = rLim; i < modeLen; i++)
+                        {
+                            buf[mStart + i] += (float)s;
+                            double cNext = c * cosW - s * sinW;
+                            double sNext = s * cosW + c * sinW;
+                            c = cNext;
+                            s = sNext;
+                        }
                     }
-                    for (int i = rLim; i < modeLen; i++)
+                    else
                     {
-                        buf[mStart + i] += (float)s;
-                        double cNext = c * cosW - s * sinW;
-                        double sNext = s * cosW + c * sinW;
-                        c = cNext;
-                        s = sNext;
-                    }
-                }
-                else
-                {
-                    for (int i = 0; i < rLim; i++)
-                    {
-                        riseRem *= shellRiseDecay;
-                        float val = (float)(s * (1.0 - riseRem));
-                        int idx = (mStart + i) * 2;
-                        buf[idx] += val * panL;
-                        buf[idx + 1] += val * panR;
-                        double cNext = c * cosW - s * sinW;
-                        double sNext = s * cosW + c * sinW;
-                        c = cNext;
-                        s = sNext;
-                    }
-                    for (int i = rLim; i < modeLen; i++)
-                    {
-                        float val = (float)s;
-                        int idx = (mStart + i) * 2;
-                        buf[idx] += val * panL;
-                        buf[idx + 1] += val * panR;
-                        double cNext = c * cosW - s * sinW;
-                        double sNext = s * cosW + c * sinW;
-                        c = cNext;
-                        s = sNext;
+                        for (int i = 0; i < rLim; i++)
+                        {
+                            riseRem *= shellRiseDecay;
+                            float val = (float)(s * (1.0 - riseRem));
+                            int idx = (mStart + i) * 2;
+                            buf[idx] += val * panL;
+                            buf[idx + 1] += val * panR;
+                            double cNext = c * cosW - s * sinW;
+                            double sNext = s * cosW + c * sinW;
+                            c = cNext;
+                            s = sNext;
+                        }
+                        for (int i = rLim; i < modeLen; i++)
+                        {
+                            float val = (float)s;
+                            int idx = (mStart + i) * 2;
+                            buf[idx] += val * panL;
+                            buf[idx + 1] += val * panR;
+                            double cNext = c * cosW - s * sinW;
+                            double sNext = s * cosW + c * sinW;
+                            c = cNext;
+                            s = sNext;
+                        }
                     }
                 }
             }
@@ -1935,6 +1958,113 @@ namespace PhysSE.Core
                             c = cNext;
                             s = sNext;
                         }
+                    }
+                }
+            }
+
+            // (C) 大型薄肉筐体の高密度拡散パネル残響場（4ライン Hadamard 構造導波路・ゼロ GC）
+            // SEA 高モード重なり領域（200〜2500Hz）を疎な純音筋にせず連続な金属筐体残響雲として物理合成
+            if (largeShell > 0.02f)
+            {
+                float shellT60 = MathEx.Clamp(
+                    MathEx.Lerp(0.84f, 0.16f, internalLoss)
+                    * MathEx.Lerp(0.45f, 1.38f, effRes)
+                    * MathEx.Clamp(sizeBM / 0.35f, 0.65f, 1.65f),
+                    0.08f, 1.35f);
+                if (userDecaySec > 0f)
+                {
+                    shellT60 = Math.Min(shellT60, Math.Max(0.06f, userDecaySec * 3.4f));
+                }
+
+                int fieldLen = Math.Min(remaining, Math.Max(128, (int)(shellT60 * 0.92f * sr)));
+                float panelTransit = MathEx.Clamp(sizeBM / 140.0f, 0.0014f, 0.0052f);
+                int d0 = MathEx.Clamp((int)(panelTransit * 0.63f * sr * rng.Range(0.95f, 1.05f)), 16, 480);
+                int d1 = MathEx.Clamp((int)(panelTransit * 1.00f * sr * rng.Range(0.95f, 1.05f)), 24, 640);
+                int d2 = MathEx.Clamp((int)(panelTransit * 1.49f * sr * rng.Range(0.95f, 1.05f)), 32, 860);
+                int d3 = MathEx.Clamp((int)(panelTransit * 2.13f * sr * rng.Range(0.95f, 1.05f)), 48, 1120);
+
+                Span<float> w0 = stackalloc float[d0];
+                Span<float> w1 = stackalloc float[d1];
+                Span<float> w2 = stackalloc float[d2];
+                Span<float> w3 = stackalloc float[d3];
+                w0.Clear(); w1.Clear(); w2.Clear(); w3.Clear();
+                int p0 = 0, p1 = 0, p2 = 0, p3 = 0;
+
+                float g0 = (float)Math.Pow(10.0, -3.0 * ((double)d0 / sr) / shellT60);
+                float g1 = (float)Math.Pow(10.0, -3.0 * ((double)d1 / sr) / shellT60);
+                float g2 = (float)Math.Pow(10.0, -3.0 * ((double)d2 / sr) / shellT60);
+                float g3 = (float)Math.Pow(10.0, -3.0 * ((double)d3 / sr) / shellT60);
+
+                // パネル曲げ波の高域内部吸収 LPF（250〜2000Hz 帯を厚く保ちながら高域を自然減衰）
+                float loopLpHz = MathEx.Clamp(MathEx.Lerp(3600f, 1150f, internalLoss) * MathEx.Clamp(0.38f / sizeBM, 0.72f, 1.35f), 780f, nyq * 0.45f);
+                float lpA0 = DspPrimitives.ComputeOnePoleAlpha(loopLpHz * 1.14f, sr);
+                float lpA1 = DspPrimitives.ComputeOnePoleAlpha(loopLpHz * 0.98f, sr);
+                float lpA2 = DspPrimitives.ComputeOnePoleAlpha(loopLpHz * 0.85f, sr);
+                float lpA3 = DspPrimitives.ComputeOnePoleAlpha(loopLpHz * 0.74f, sr);
+                float s0 = 0f, s1 = 0f, s2 = 0f, s3 = 0f;
+
+                // 励振帯域整形（250〜750Hz の薄肉パネル主放射帯域へ重心配置 + 90Hz HPF で超低域ドリフト防止）
+                var excBp = new SvfFilter();
+                float panelCenterHz = MathEx.Clamp(baseHz * 3.2f, 260f, 700f);
+                excBp.SetCoefficients(panelCenterHz, 0.72f, sr);
+                float hpAlpha = DspPrimitives.ComputeOnePoleAlpha(88f, sr);
+                float hpState = 0f;
+
+                float excDur = MathEx.Clamp(panelTransit * 2.2f, 0.0032f, 0.011f);
+                float swellTau = MathEx.Clamp(panelTransit * 1.45f, 0.0022f, 0.0075f);
+                float fieldAmp = amp * 0.56f * largeShell * MathEx.Lerp(1.05f, 0.35f, internalLoss);
+                int fadeTail = Math.Min(fieldLen / 4, (int)(0.018f * sr));
+
+                for (int i = 0; i < fieldLen; i++)
+                {
+                    float t = i * invSr;
+                    float exc = 0f;
+                    if (t < excDur)
+                    {
+                        float u = t / excDur;
+                        float win = (float)Math.Sin(Math.PI * u);
+                        exc = excBp.ProcessBandPassUnity(rng.NextGaussian() * win) * 1.45f;
+                    }
+
+                    s0 += lpA0 * (w0[p0] - s0);
+                    s1 += lpA1 * (w1[p1] - s1);
+                    s2 += lpA2 * (w2[p2] - s2);
+                    s3 += lpA3 * (w3[p3] - s3);
+
+                    float y0 = s0 * g0;
+                    float y1 = s1 * g1;
+                    float y2 = s2 * g2;
+                    float y3 = s3 * g3;
+
+                    // 4x4 直交 Hadamard 散乱行列（受動・エネルギー保存）
+                    float u0 = y0 + y1, u1 = y0 - y1;
+                    float u2 = y2 + y3, u3 = y2 - y3;
+                    float f0 = 0.5f * (u0 + u2);
+                    float f1 = 0.5f * (u1 + u3);
+                    float f2 = 0.5f * (u0 - u2);
+                    float f3 = 0.5f * (u1 - u3);
+
+                    w0[p0] = f0 + exc * 0.55f;
+                    w1[p1] = f1 - exc * 0.50f;
+                    w2[p2] = f2 + exc * 0.45f;
+                    w3[p3] = f3 - exc * 0.40f;
+
+                    if (++p0 >= d0) p0 = 0;
+                    if (++p1 >= d1) p1 = 0;
+                    if (++p2 >= d2) p2 = 0;
+                    if (++p3 >= d3) p3 = 0;
+
+                    float raw = (y0 - y1 + y2 - y3) * 0.5f;
+                    hpState += hpAlpha * (raw - hpState);
+                    float hpOut = raw - hpState;
+                    float swell = 1.0f - (float)Math.Exp(-t / swellTau);
+                    float endFade = (fadeTail > 0 && i > fieldLen - fadeTail)
+                        ? (float)(fieldLen - i) / fadeTail
+                        : 1.0f;
+                    float sample = hpOut * swell * endFade * fieldAmp;
+                    if (MathEx.IsFinite(sample))
+                    {
+                        AddSample(buf, ch, startFrame + i, sample, panL, panR);
                     }
                 }
             }

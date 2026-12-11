@@ -191,14 +191,17 @@ namespace PhysSE.Core
             if (revMix > 0.005f)
             {
                 float rt60 = MathEx.Clamp(MathEx.Sanitize(recipe.ReverbRt60Sec, 0.8f), 0.15f, 4.0f);
+                float distM = MathEx.Clamp(MathEx.Sanitize(recipe.ListenerDistanceM, 0.6f), 0f, 50f);
+                // 室容積 (RT60) と観測距離に応じた物理プリディレイ（2〜18ms）で初期反射〜残響の断絶を防止
+                float physPreDelayMs = MathEx.Clamp(1.8f + rt60 * 5.0f + Math.Min(distM, 6.0f) * 0.55f, 2.0f, 18.0f);
                 buffer = AudioProcessor.ApplySpatialReverb(
                     buffer,
                     ref channels,
                     sampleRate,
                     rt60Sec: rt60,
-                    preDelayMs: 12f,
+                    preDelayMs: physPreDelayMs,
                     damping: 0.42f,
-                    diffusion: 0.78f,
+                    diffusion: 0.80f,
                     stereoWidth: requestedChannels == 2 ? 0.85f : 0f,
                     wetMix: revMix,
                     dryMix: 1.0f,

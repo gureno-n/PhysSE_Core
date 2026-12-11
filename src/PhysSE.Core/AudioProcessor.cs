@@ -826,32 +826,69 @@ namespace PhysSE.Core
             float[] preBufR = preDelaySamples > 0 ? new float[preDelaySamples] : null;
             int preIdx = 0;
 
-            // 入力 4 段オールパス拡散器（左右で異なる素数遅延長にして初期の金属的フラッターを消す）
-            int[] apBaseL = { 142, 211, 317, 463 };
-            int[] apBaseR = { 151, 227, 331, 479 };
+            // (1) 2〜42ms 初期反射・拡散ブリッジ（直接音から後期 FDN までの 15〜55ms 空白段差を物理的に埋める）
+            float[] erTimesMsL = { 2.4f, 5.1f, 8.7f, 12.9f, 17.8f, 23.1f, 29.4f, 36.2f };
+            float[] erTimesMsR = { 3.1f, 6.3f, 10.2f, 14.8f, 19.7f, 25.5f, 31.8f, 39.1f };
+            float[] erSignsL = { 1f, -1f, 1f, -1f, -1f, 1f, -1f, 1f };
+            float[] erSignsR = { -1f, 1f, -1f, 1f, 1f, -1f, 1f, -1f };
+            int[] erTapL = new int[8];
+            int[] erTapR = new int[8];
+            float[] erGainL = new float[8];
+            float[] erGainR = new float[8];
+            float erOffsetMs = MathEx.Clamp(preMs * 0.25f, 0f, 8.0f);
+            float erScaleByRt = MathEx.Clamp((float)Math.Pow(rt60 / 0.8f, 0.22), 0.72f, 1.35f);
+            int maxErDelay = 16;
+            for (int t = 0; t < 8; t++)
+            {
+                float msL = erTimesMsL[t] * erScaleByRt + erOffsetMs;
+                float msR = erTimesMsR[t] * erScaleByRt + erOffsetMs;
+                erTapL[t] = Math.Max(8, (int)Math.Round(msL * 0.001 * sr));
+                erTapR[t] = Math.Max(8, (int)Math.Round(msR * 0.001 * sr));
+                if (erTapL[t] > maxErDelay) maxErDelay = erTapL[t];
+                if (erTapR[t] > maxErDelay) maxErDelay = erTapR[t];
+                // サビーヌ減衰則 10^(-3t/T60) と幾何拡散減衰による連続的な初期反射重み
+                float wDist = 1.0f / (1.0f + 0.16f * t);
+                erGainL[t] = erSignsL[t] * 0.22f * wDist * (float)Math.Pow(10.0, -3.0 * (msL * 0.001) / Math.Max(0.1, rt60));
+                erGainR[t] = erSignsR[t] * 0.22f * wDist * (float)Math.Pow(10.0, -3.0 * (msR * 0.001) / Math.Max(0.1, rt60));
+            }
+            int erRingLen = maxErDelay + 8;
+            float[] erRingL = new float[erRingLen];
+            float[] erRingR = new float[erRingLen];
+            int erPos = 0;
+            float erLpAlpha = MathEx.Clamp(MathEx.Lerp(0.84f, 0.24f, damp), 0.16f, 0.92f);
+            float erLpL = 0f, erLpR = 0f;
+
+            // (2) 入力 4 段オールパス拡散器（総遅延 ~10ms に短縮し、初期反射から滑らかに FDN へ接続）
+            int[] apBaseL = { 53, 89, 137, 211 };
+            int[] apBaseR = { 59, 97, 149, 223 };
             float[][] apL = new float[4][];
             float[][] apR = new float[4][];
             int[] apIdxL = new int[4];
             int[] apIdxR = new int[4];
             for (int s = 0; s < 4; s++)
             {
-                apL[s] = new float[Math.Max(16, (int)Math.Round(apBaseL[s] * srScale))];
-                apR[s] = new float[Math.Max(16, (int)Math.Round(apBaseR[s] * srScale))];
+                apL[s] = new float[Math.Max(12, (int)Math.Round(apBaseL[s] * srScale))];
+                apR[s] = new float[Math.Max(12, (int)Math.Round(apBaseR[s] * srScale))];
             }
             float apGain = 0.56f * diff;
 
-            // 8x8 Walsh-Hadamard FDN（互いに素な遅延長 22ms..65ms）
-            int[] fdnBase = { 1087, 1283, 1543, 1823, 2111, 2417, 2749, 3109 };
+            // (3) 8x8 Walsh-Hadamard FDN（互いに素な遅延長 13.4ms..49.5ms + ループ内短遅延拡散オールパスで周期コム筋を解消）
+            int[] fdnBase = { 641, 797, 971, 1181, 1423, 1699, 2011, 2377 };
+            int[] loopApBase = { 23, 31, 41, 53, 61, 73, 83, 97 };
             float[][] lines = new float[8][];
             int[] idx = new int[8];
+            float[][] loopAp = new float[8][];
+            int[] loopApIdx = new int[8];
             float[] gains = new float[8];
             float[] dampState = new float[8];
             float[] lpAlpha = new float[8];
             float baseLp = MathEx.Lerp(0.88f, 0.22f, damp);
+            float loopApGain = 0.28f * diff;
             for (int c = 0; c < 8; c++)
             {
-                int len = Math.Max(64, (int)Math.Round(fdnBase[c] * srScale));
+                int len = Math.Max(48, (int)Math.Round(fdnBase[c] * srScale));
                 lines[c] = new float[len];
+                loopAp[c] = new float[Math.Max(7, (int)Math.Round(loopApBase[c] * srScale))];
                 double delaySec = (double)len / sr;
                 gains[c] = (float)Math.Pow(10.0, -3.0 * delaySec / Math.Max(0.1, rt60));
                 lpAlpha[c] = MathEx.Clamp(baseLp - c * 0.015f, 0.15f, 0.94f);
@@ -862,11 +899,38 @@ namespace PhysSE.Core
 
             for (int f = 0; f < outFrames; f++)
             {
-                float inL = f < inFrames ? stereoIn[f * 2] : 0f;
-                float inR = f < inFrames ? stereoIn[f * 2 + 1] : 0f;
-                if (!MathEx.IsFinite(inL)) inL = 0f;
-                if (!MathEx.IsFinite(inR)) inR = 0f;
+                float dryInL = f < inFrames ? stereoIn[f * 2] : 0f;
+                float dryInR = f < inFrames ? stereoIn[f * 2 + 1] : 0f;
+                if (!MathEx.IsFinite(dryInL)) dryInL = 0f;
+                if (!MathEx.IsFinite(dryInR)) dryInR = 0f;
 
+                // 初期反射リング更新・読み出し（壁面吸収 LPF 付き）
+                erLpL += erLpAlpha * (dryInL - erLpL);
+                erLpR += erLpAlpha * (dryInR - erLpR);
+                erRingL[erPos] = erLpL;
+                erRingR[erPos] = erLpR;
+
+                float earlyL = 0f, earlyR = 0f;
+                for (int t = 0; t < 8; t++)
+                {
+                    int pL = erPos - erTapL[t]; if (pL < 0) pL += erRingLen;
+                    int pR = erPos - erTapR[t]; if (pR < 0) pR += erRingLen;
+                    // 奇数タップを反対側壁反射として微弱クロス結合し自然な空間広がりを形成
+                    if ((t & 1) == 0)
+                    {
+                        earlyL += erRingL[pL] * erGainL[t];
+                        earlyR += erRingR[pR] * erGainR[t];
+                    }
+                    else
+                    {
+                        earlyL += erRingR[pL] * erGainL[t];
+                        earlyR += erRingL[pR] * erGainR[t];
+                    }
+                }
+                if (++erPos >= erRingLen) erPos = 0;
+
+                float inL = dryInL;
+                float inR = dryInR;
                 if (preDelaySamples > 0)
                 {
                     float pL = preBufL[preIdx];
@@ -907,6 +971,17 @@ namespace PhysSE.Core
                 for (int c = 0; c < 8; c++)
                 {
                     float d = lines[c][idx[c]];
+                    if (loopApGain > 0.01f)
+                    {
+                        float[] lb = loopAp[c];
+                        int li = loopApIdx[c];
+                        float ld = lb[li];
+                        float lv = d + ld * loopApGain;
+                        lb[li] = lv;
+                        d = ld - lv * loopApGain;
+                        if (++li >= lb.Length) li = 0;
+                        loopApIdx[c] = li;
+                    }
                     dampState[c] += lpAlpha[c] * (d - dampState[c]);
                     y[c] = dampState[c] * gains[c];
                 }
@@ -945,9 +1020,9 @@ namespace PhysSE.Core
                     if (++idx[c] >= lines[c].Length) idx[c] = 0;
                 }
 
-                // 左右直交タップ出力 + M/S ステレオ幅調整
-                float rawL = (y[0] - y[2] + y[4] - y[6]) * 0.45f;
-                float rawR = (y[1] - y[3] + y[5] - y[7]) * 0.45f;
+                // 初期反射ブリッジ + 後期 FDN 左右直交タップ出力 + M/S ステレオ幅調整
+                float rawL = earlyL + (y[0] - y[2] + y[4] - y[6]) * 0.45f;
+                float rawR = earlyR + (y[1] - y[3] + y[5] - y[7]) * 0.45f;
                 float mid = 0.5f * (rawL + rawR);
                 float side = 0.5f * (rawL - rawR) * width;
                 wetOut[f * 2] = mid + side;
