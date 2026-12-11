@@ -580,7 +580,7 @@ namespace PhysSE.McpServer
                 new
                 {
                     name = "analyze_audio",
-                    description = "Passive acoustic measurement tool for explicit user or external verification requests only (not needed in normal sound generation). Returns pure physical measurements (levels, isSilent, clipped, clippedSamples, DC offset, stereo correlation & balance, 7-band energy ratios, centroid, rolloff85, spectral flatness & crest, spectral peak list, envelope RMS statistics, time-segmented metrics, and optional PNG spectrogram) without evaluations, judgments, or advice.",
+                    description = "Passive acoustic measurement tool for explicit user or external verification requests only (not needed in normal sound generation). Returns pure physical measurements (levels, isSilent, clipped, clippedSamples, DC offset, stereo correlation & balance, 7-band energy ratios, centroid, rolloff85, spectral flatness & crest, complex-STFT phase coherence, discrete onset list with rise time and asymmetry, active crest factor and kurtosis, band-wise T20 decay times, spectral peak list, envelope RMS statistics, time-segmented metrics, and optional 5-panel multi-resolution diagnostic PNG) without evaluations, judgments, or advice.",
                     inputSchema = ParseSchema(@"
                     {
                       ""type"": ""object"",
@@ -589,10 +589,10 @@ namespace PhysSE.McpServer
                         ""inputPath"": { ""type"": ""string"" },
                         ""topSpectralPeaks"": { ""type"": ""integer"", ""minimum"": 1, ""maximum"": 20, ""default"": 8 },
                         ""segmentSec"": { ""type"": ""number"", ""minimum"": 0.2, ""maximum"": 5.0, ""default"": 1.0, ""description"": ""Segment duration in seconds (auto-widened if total segments would exceed 40)"" },
-                        ""spectrogramPath"": { ""type"": ""string"", ""description"": ""Optional .png output path for waveform and log-frequency spectrogram visualization"" },
+                        ""spectrogramPath"": { ""type"": ""string"", ""description"": ""Optional .png output path for 5-panel diagnostic plot (full waveform + onsets, +-20ms attack zoom, dB decay envelope, short-window 256pt and long-window 2048pt log-frequency spectrograms)"" },
                         ""overwrite"": { ""type"": ""boolean"", ""default"": false, ""description"": ""Explicitly allow overwriting existing spectrogram PNG file"" },
                         ""imageWidth"": { ""type"": ""integer"", ""minimum"": 480, ""maximum"": 2400, ""default"": 1200 },
-                        ""imageHeight"": { ""type"": ""integer"", ""minimum"": 320, ""maximum"": 1400, ""default"": 640 }
+                        ""imageHeight"": { ""type"": ""integer"", ""minimum"": 480, ""maximum"": 2000, ""default"": 960 }
                       },
                       ""additionalProperties"": false
                     }")

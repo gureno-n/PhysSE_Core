@@ -9,7 +9,7 @@ namespace PhysSE.Core
         public float SegmentSec = 1.0f;
         public string SpectrogramPath;
         public int ImageWidth = 1200;
-        public int ImageHeight = 640;
+        public int ImageHeight = 960;
         public bool ComputeSpectrogramGrid = true;
     }
 
@@ -36,6 +36,42 @@ namespace PhysSE.Core
         public int TransientBurstCount;
         public float TransientDensityPerSec;
         public float EnvelopeAutocorrMaxLag120To2000ms;
+    }
+
+    [Serializable]
+    public sealed class AudioPhaseTransientProfile
+    {
+        public float TemporalPhaseCoherence;
+        public float TemporalPhaseCoherence2kTo10k;
+        public float SpectralPhaseCoherence;
+        public float SpectralPhaseCoherence2kTo10k;
+        public float ActiveCrestFactorDb;
+        public float TimeDomainKurtosis;
+        public float PeakToTail35MsDb;
+        public float PeakToTail150MsDb;
+        public float PrimaryAttackPeakTimeSec;
+        public float PrimaryAttackRiseTimeMs;
+        public float PrimaryAttackAsymmetry;
+    }
+
+    [Serializable]
+    public sealed class AudioBandDecayStats
+    {
+        public float SubLowLt300HzT20Ms;
+        public float Mid300To2kHzT20Ms;
+        public float HighMid2kTo6kHzT20Ms;
+        public float HighGt6kHzT20Ms;
+    }
+
+    [Serializable]
+    public sealed class DiscreteOnsetReport
+    {
+        public float TimeSec;
+        public float PeakDb;
+        public float RiseTimeMs;
+        public float Asymmetry;
+        public float LocalPhaseCoherence;
+        public float DeltaFromPrevMs;
     }
 
     [Serializable]
@@ -88,6 +124,9 @@ namespace PhysSE.Core
         public float MaxSpectralCrest;
         public AudioBandEnergyRatios BandEnergyRatios = new AudioBandEnergyRatios();
         public AudioTextureProfile TextureProfile = new AudioTextureProfile();
+        public AudioPhaseTransientProfile PhaseTransientProfile = new AudioPhaseTransientProfile();
+        public AudioBandDecayStats BandDecay = new AudioBandDecayStats();
+        public List<DiscreteOnsetReport> DiscreteOnsets = new List<DiscreteOnsetReport>();
         public List<SpectralPeakReport> SpectralPeaks = new List<SpectralPeakReport>();
         public List<AudioSegmentStats> Segments = new List<AudioSegmentStats>();
         public List<AudioFinding> Findings = new List<AudioFinding>();
@@ -95,13 +134,20 @@ namespace PhysSE.Core
     }
 
     /// <summary>
-    /// 100% 客観的な物理音響計測およびメル風スペクトログラム生成エンジン (Pure C# DSP)。
-    /// 用途別の解釈や良し悪し判定を行わず、レベル・帯域・時間包絡・全帯域ピーク・技術異常のみを返す。
+    /// 100% 客観的な物理音響計測およびマルチ解像度診断プロット生成エンジン (Pure C# DSP)。
+    /// 用途別の解釈や良し悪し判定を行わず、レベル・帯域・複素STFT位相コヒーレンス・
+    /// 離散オンセット・帯域別減衰時間・生波形ズーム・短窓/長窓スペクトログラムのみを返す。
     /// </summary>
     public static class AudioAnalyzer
     {
         private const int FftSize = 2048;
         private const int HopSize = 512;
+        private const int PhaseFftSize = 512;
+        private const int PhaseHopBase = 128;
+        private const int ShortFftSize = 256;
+        private const int ShortHopBase = 64;
+        private const int LongVisHopBase = 256;
+        private const int SpecLogBands = 96;
 
         public static AudioAnalysisReport Analyze(
             float[] samples,
@@ -214,6 +260,10 @@ namespace PhysSE.Core
 
             ComputeTextureProfile(envRms, envDb, durationSec, report.PeakDb, report.TextureProfile);
 
+            // 2b. 複素STFT(512pt)による位相コヒーレンス・離散オンセット・帯域別T20減衰・時間領域過渡統計
+            ComputePhaseTransientAndDecay(mono, sr, peakFrame, report.PeakDb, envRms, envDb, hop10Ms,
+                report.PhaseTransientProfile, report.BandDecay, report.DiscreteOnsets);
+
             // 3. STFT (2048点 Hann 窓 / hop 512点) によるスペクトル・7帯域・全帯域局所スペクトルピーク計測
             int stftFrames = frames >= FftSize ? 1 + (frames - FftSize) / HopSize : 1;
             int halfBins = FftSize / 2;
@@ -221,8 +271,6 @@ namespace PhysSE.Core
             double[] re = new double[FftSize];
             double[] im = new double[FftSize];
             double[] binPowerAccum = new double[halfBins];
-            bool buildSpecGrid = options.ComputeSpectrogramGrid || !string.IsNullOrWhiteSpace(options.SpectrogramPath);
-            float[,] specDbGrid = buildSpecGrid ? new float[stftFrames, 96] : null; // PNG 描画用 96 対数帯域
 
             double weightedCentroidNum = 0.0;
             double weightedCentroidDen = 1e-18;
@@ -347,10 +395,6 @@ namespace PhysSE.Core
                         }
                     }
                 }
-
-                // PNG 用 96 バンド対数周波数グリッド (40Hz .. 18kHz)
-                if (buildSpecGrid)
-                    FillLogSpecRow(re, im, halfBins, binHz, sr, specDbGrid, sf);
             }
 
             report.CentroidHz = (float)(weightedCentroidNum / weightedCentroidDen);
@@ -395,10 +439,29 @@ namespace PhysSE.Core
             // 4. 明確な信号破綻（クリップ・DC オフセット等）のみを Findings へ通知
             PopulateFindings(report);
 
-            // 5. 要望時 PNG スペクトログラム描画
+            // 5. 要望時 5パネル マルチ解像度診断 PNG 描画
             if (!string.IsNullOrWhiteSpace(options.SpectrogramPath))
             {
-                RenderSpectrogramPng(options.SpectrogramPath, mono, sr, envRms, specDbGrid, stftFrames, report, options.ImageWidth, options.ImageHeight);
+                int w = MathEx.Clamp(options.ImageWidth, 480, 2400);
+                int h = MathEx.Clamp(options.ImageHeight, 480, 2000);
+                int plotW = Math.Max(100, w - 82);
+
+                float[,] shortSpecGrid = BuildLogSpecGrid(mono, sr, ShortFftSize, Math.Max(ShortHopBase, frames / (plotW * 2)), out float shortMaxDb);
+                float[,] longSpecGrid = BuildLogSpecGrid(mono, sr, FftSize, Math.Max(LongVisHopBase, frames / (plotW * 2)), out float longMaxDb);
+
+                RenderDiagnosticPng(
+                    options.SpectrogramPath,
+                    mono,
+                    sr,
+                    peakFrame,
+                    envRms,
+                    shortSpecGrid,
+                    shortMaxDb,
+                    longSpecGrid,
+                    longMaxDb,
+                    report,
+                    w,
+                    h);
                 report.SpectrogramPath = System.IO.Path.GetFullPath(options.SpectrogramPath);
             }
 
@@ -406,6 +469,432 @@ namespace PhysSE.Core
         }
 
         private static float Sanitize(float v) => (float.IsNaN(v) || float.IsInfinity(v)) ? 0f : v;
+
+        private static double WrapPhase(double rad)
+        {
+            const double twoPi = 2.0 * Math.PI;
+            rad = (rad + Math.PI) % twoPi;
+            if (rad < 0.0) rad += twoPi;
+            return rad - Math.PI;
+        }
+
+        private static void ComputePhaseTransientAndDecay(
+            float[] mono,
+            int sr,
+            int peakFrame,
+            float peakDb,
+            float[] envRms,
+            float[] envDb,
+            int hop10Ms,
+            AudioPhaseTransientProfile profile,
+            AudioBandDecayStats bandDecay,
+            List<DiscreteOnsetReport> discreteOnsets)
+        {
+            int frames = mono.Length;
+            profile.PrimaryAttackPeakTimeSec = (float)peakFrame / sr;
+
+            // アクティブ区間クレストファクター & 時間領域尖度 (Excess Kurtosis)
+            float activeFloorDb = Math.Max(-55f, peakDb - 40f);
+            double activeSqSum = 0.0;
+            double activePow4Sum = 0.0;
+            long activeSampleCount = 0;
+            for (int i = 0; i < envDb.Length; i++)
+            {
+                if (envDb[i] < activeFloorDb) continue;
+                int s0 = i * hop10Ms;
+                int s1 = Math.Min(frames, s0 + hop10Ms);
+                for (int k = s0; k < s1; k++)
+                {
+                    double x = mono[k];
+                    double x2 = x * x;
+                    activeSqSum += x2;
+                    activePow4Sum += x2 * x2;
+                    activeSampleCount++;
+                }
+            }
+
+            if (activeSampleCount > 0 && activeSqSum > 1e-18)
+            {
+                double meanSq = activeSqSum / activeSampleCount;
+                float activeRmsDb = MathEx.LinearToDb((float)Math.Sqrt(meanSq));
+                profile.ActiveCrestFactorDb = peakDb - activeRmsDb;
+                double meanPow4 = activePow4Sum / activeSampleCount;
+                double kurt = (meanPow4 / Math.Max(1e-24, meanSq * meanSq)) - 3.0;
+                profile.TimeDomainKurtosis = (float)MathEx.Clamp((float)kurt, -3f, 10000f);
+            }
+
+            // Peak-to-Tail 比率 (peak + 35ms [25..45ms], peak + 150ms [130..170ms])
+            profile.PeakToTail35MsDb = ComputePeakToTailDb(mono, sr, peakFrame, peakDb, 0.025f, 0.045f);
+            profile.PeakToTail150MsDb = ComputePeakToTailDb(mono, sr, peakFrame, peakDb, 0.130f, 0.170f);
+
+            // 主アタック立ち上がり時間 (10%->90%) & 波形極性非対称性
+            MeasureLocalAttackStats(mono, sr, peakFrame, out float primaryRiseMs, out float primaryAsym);
+            profile.PrimaryAttackRiseTimeMs = primaryRiseMs;
+            profile.PrimaryAttackAsymmetry = primaryAsym;
+
+            // 512点複素STFTによる位相コヒーレンス・複素領域オンセット・4帯域減衰計測
+            int hop = Math.Max(PhaseHopBase, frames / 4000);
+            int nFrames = frames >= PhaseFftSize ? 1 + (frames - PhaseFftSize) / hop : 1;
+            int halfBins = PhaseFftSize / 2;
+            float[] hann = BuildHannWindow(PhaseFftSize);
+            double[] re = new double[PhaseFftSize];
+            double[] im = new double[PhaseFftSize];
+            double[] mag = new double[halfBins];
+            double[] phase = new double[halfBins];
+            double[] prevMag = new double[halfBins];
+            double[] prevPhase = new double[halfBins];
+            double[] prevPrevPhase = new double[halfBins];
+
+            double binHz = (double)sr / PhaseFftSize;
+            float[] cdFlux = new float[nFrames];
+            float[] frameSpecCoh = new float[nFrames];
+            float[] band0 = new float[nFrames]; // < 300 Hz
+            float[] band1 = new float[nFrames]; // 300 .. 2000 Hz
+            float[] band2 = new float[nFrames]; // 2000 .. 6000 Hz
+            float[] band3 = new float[nFrames]; // > 6000 Hz
+
+            double tempWpdNum = 0.0, tempWpdDen = 0.0;
+            double tempWpdHfNum = 0.0, tempWpdHfDen = 0.0;
+            double specWpdNum = 0.0, specWpdDen = 0.0;
+            double specWpdHfNum = 0.0, specWpdHfDen = 0.0;
+
+            for (int t = 0; t < nFrames; t++)
+            {
+                int startSample = Math.Min(Math.Max(0, frames - PhaseFftSize), t * hop);
+                Array.Clear(re, 0, PhaseFftSize);
+                Array.Clear(im, 0, PhaseFftSize);
+                int copyLen = Math.Min(PhaseFftSize, frames - startSample);
+                double rawSq = 0.0;
+                for (int i = 0; i < copyLen; i++)
+                {
+                    float s = mono[startSample + i];
+                    rawSq += (double)s * s;
+                    re[i] = s * hann[i];
+                }
+
+                FftInPlace(re, im, PhaseFftSize);
+
+                float frameRmsDb = MathEx.LinearToDb((float)Math.Sqrt(rawSq / Math.Max(1, copyLen)));
+                bool isActive = frameRmsDb > activeFloorDb;
+
+                double b0 = 0.0, b1 = 0.0, b2 = 0.0, b3 = 0.0;
+                for (int k = 1; k < halfBins; k++)
+                {
+                    double p = re[k] * re[k] + im[k] * im[k];
+                    mag[k] = Math.Sqrt(p);
+                    phase[k] = Math.Atan2(im[k], re[k]);
+
+                    double fHz = k * binHz;
+                    if (fHz < 300.0) b0 += p;
+                    else if (fHz < 2000.0) b1 += p;
+                    else if (fHz < 6000.0) b2 += p;
+                    else b3 += p;
+                }
+                band0[t] = (float)b0;
+                band1[t] = (float)b1;
+                band2[t] = (float)b2;
+                band3[t] = (float)b3;
+
+                // クロス周波数位相コヒーレンス (群遅延一貫性: 2次周波数差分)
+                double fSpecNum = 0.0, fSpecDen = 0.0;
+                double fSpecHfNum = 0.0, fSpecHfDen = 0.0;
+                for (int k = 3; k < halfBins; k++)
+                {
+                    double fHz = k * binHz;
+                    if (fHz < 200.0 || fHz > 14000.0) continue;
+                    double d2 = Math.Abs(WrapPhase(phase[k] - 2.0 * phase[k - 1] + phase[k - 2]));
+                    double w = mag[k];
+                    fSpecNum += w * d2;
+                    fSpecDen += w;
+                    if (fHz >= 2000.0 && fHz <= 10000.0)
+                    {
+                        fSpecHfNum += w * d2;
+                        fSpecHfDen += w;
+                    }
+                }
+                frameSpecCoh[t] = fSpecDen > 1e-12 ? (float)MathEx.Clamp01((float)(1.0 - (fSpecNum / fSpecDen) / Math.PI)) : 0f;
+
+                if (isActive && fSpecDen > 1e-12)
+                {
+                    specWpdNum += fSpecNum;
+                    specWpdDen += fSpecDen;
+                    if (fSpecHfDen > 1e-12)
+                    {
+                        specWpdHfNum += fSpecHfNum;
+                        specWpdHfDen += fSpecHfDen;
+                    }
+                }
+
+                // 時間方向位相予測誤差 (WPD) & 複素領域オンセットフラックス (CD-ODF)
+                if (t >= 2)
+                {
+                    double flux = 0.0;
+                    for (int k = 1; k < halfBins; k++)
+                    {
+                        double fHz = k * binHz;
+                        double predPhase = 2.0 * prevPhase[k] - prevPrevPhase[k];
+                        if (isActive && fHz >= 80.0 && fHz <= 14000.0)
+                        {
+                            double dev = Math.Abs(WrapPhase(phase[k] - predPhase));
+                            double w = mag[k];
+                            tempWpdNum += w * dev;
+                            tempWpdDen += w;
+                            if (fHz >= 2000.0 && fHz <= 10000.0)
+                            {
+                                tempWpdHfNum += w * dev;
+                                tempWpdHfDen += w;
+                            }
+                        }
+
+                        if (fHz >= 80.0 && fHz <= 16000.0)
+                        {
+                            double predRe = prevMag[k] * Math.Cos(predPhase);
+                            double predIm = prevMag[k] * Math.Sin(predPhase);
+                            double dr = re[k] - predRe;
+                            double di = im[k] - predIm;
+                            // エネルギー増加方向を重み付けした複素領域オンセットフラックス
+                            double cd = Math.Sqrt(dr * dr + di * di);
+                            if (mag[k] >= prevMag[k] * 0.75)
+                                flux += cd;
+                        }
+                    }
+                    cdFlux[t] = (float)flux;
+                }
+
+                Array.Copy(prevPhase, prevPrevPhase, halfBins);
+                Array.Copy(phase, prevPhase, halfBins);
+                Array.Copy(mag, prevMag, halfBins);
+            }
+
+            profile.TemporalPhaseCoherence = tempWpdDen > 1e-12
+                ? MathEx.Clamp01((float)(1.0 - (tempWpdNum / tempWpdDen) / Math.PI)) : 0f;
+            profile.TemporalPhaseCoherence2kTo10k = tempWpdHfDen > 1e-12
+                ? MathEx.Clamp01((float)(1.0 - (tempWpdHfNum / tempWpdHfDen) / Math.PI)) : 0f;
+            profile.SpectralPhaseCoherence = specWpdDen > 1e-12
+                ? MathEx.Clamp01((float)(1.0 - (specWpdNum / specWpdDen) / Math.PI)) : 0f;
+            profile.SpectralPhaseCoherence2kTo10k = specWpdHfDen > 1e-12
+                ? MathEx.Clamp01((float)(1.0 - (specWpdHfNum / specWpdHfDen) / Math.PI)) : 0f;
+
+            // 4帯域 T20 減衰時間 [ms]
+            float hopMs = 1000.0f * hop / sr;
+            bandDecay.SubLowLt300HzT20Ms = ComputeBandT20Ms(band0, hopMs);
+            bandDecay.Mid300To2kHzT20Ms = ComputeBandT20Ms(band1, hopMs);
+            bandDecay.HighMid2kTo6kHzT20Ms = ComputeBandT20Ms(band2, hopMs);
+            bandDecay.HighGt6kHzT20Ms = ComputeBandT20Ms(band3, hopMs);
+
+            // 離散オンセット検出 (最小間隔 8ms, 最大 16件)
+            DetectDiscreteOnsets(mono, sr, hop, cdFlux, frameSpecCoh, peakDb, discreteOnsets);
+        }
+
+        private static float ComputePeakToTailDb(float[] mono, int sr, int peakFrame, float peakDb, float startOffsetSec, float endOffsetSec)
+        {
+            int s0 = peakFrame + (int)Math.Round(startOffsetSec * sr);
+            int s1 = Math.Min(mono.Length, peakFrame + (int)Math.Round(endOffsetSec * sr));
+            if (s0 >= mono.Length || s1 - s0 < 8) return -1f;
+            double sq = 0.0;
+            for (int i = s0; i < s1; i++)
+                sq += (double)mono[i] * mono[i];
+            float tailDb = MathEx.LinearToDb((float)Math.Sqrt(sq / (s1 - s0)));
+            return Math.Max(0f, peakDb - tailDb);
+        }
+
+        private static void MeasureLocalAttackStats(float[] mono, int sr, int peakSample, out float riseTimeMs, out float asymmetry)
+        {
+            int frames = mono.Length;
+            int halfAsymWin = Math.Max(8, (int)Math.Round(sr * 0.004f));
+            int a0 = Math.Max(0, peakSample - halfAsymWin);
+            int a1 = Math.Min(frames - 1, peakSample + halfAsymWin);
+            float maxPos = 0f, maxNeg = 0f;
+            for (int i = a0; i <= a1; i++)
+            {
+                if (mono[i] > maxPos) maxPos = mono[i];
+                if (-mono[i] > maxNeg) maxNeg = -mono[i];
+            }
+            float sumPN = maxPos + maxNeg;
+            asymmetry = sumPN > 1e-7f ? (maxPos - maxNeg) / sumPN : 0f;
+
+            // 10% -> 90% 立ち上がり時間 (0.25ms スライディングピーク包絡で peakSample から最大 20ms 遡及)
+            float localPeak = Math.Max(maxPos, maxNeg);
+            if (localPeak < 1e-6f)
+            {
+                riseTimeMs = 0f;
+                return;
+            }
+            int lookback = Math.Min(peakSample, (int)Math.Round(sr * 0.020f));
+            int envWin = Math.Max(1, (int)Math.Round(sr * 0.00025f));
+            int idx90 = peakSample;
+            int idx10 = Math.Max(0, peakSample - lookback);
+            bool found90 = false;
+
+            for (int i = peakSample; i >= peakSample - lookback; i--)
+            {
+                int w0 = Math.Max(0, i - envWin);
+                int w1 = Math.Min(frames - 1, i + envWin);
+                float env = 0f;
+                for (int k = w0; k <= w1; k++)
+                {
+                    float a = Math.Abs(mono[k]);
+                    if (a > env) env = a;
+                }
+                if (!found90 && env <= localPeak * 0.90f)
+                {
+                    idx90 = Math.Min(peakSample, i + 1);
+                    found90 = true;
+                }
+                if (found90 && env <= localPeak * 0.10f)
+                {
+                    idx10 = i;
+                    break;
+                }
+            }
+
+            riseTimeMs = Math.Max(0.02f, 1000.0f * (idx90 - idx10) / sr);
+        }
+
+        private static float ComputeBandT20Ms(float[] bandPow, float hopMs)
+        {
+            int n = bandPow.Length;
+            if (n < 4) return -1f;
+
+            // 10ms 移動平均で包絡平滑化
+            int smoothWin = Math.Max(1, (int)Math.Round(10.0f / Math.Max(0.5f, hopMs)));
+            float[] smooth = new float[n];
+            double acc = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                acc += bandPow[i];
+                if (i >= smoothWin) acc -= bandPow[i - smoothWin];
+                int denom = Math.Min(i + 1, smoothWin);
+                smooth[i] = (float)(acc / denom);
+            }
+
+            float maxP = 0f;
+            int peakIdx = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (smooth[i] > maxP)
+                {
+                    maxP = smooth[i];
+                    peakIdx = i;
+                }
+            }
+            if (maxP < 1e-12f) return -1f;
+
+            float threshold = maxP * 0.01f; // -20 dB power
+            for (int i = peakIdx + 1; i < n; i++)
+            {
+                if (smooth[i] <= threshold)
+                    return (i - peakIdx) * hopMs;
+            }
+            return -1f;
+        }
+
+        private static void DetectDiscreteOnsets(
+            float[] mono,
+            int sr,
+            int hop,
+            float[] cdFlux,
+            float[] frameSpecCoh,
+            float globalPeakDb,
+            List<DiscreteOnsetReport> output)
+        {
+            int n = cdFlux.Length;
+            if (n < 4) return;
+
+            float maxFlux = 0f;
+            for (int i = 0; i < n; i++)
+                if (cdFlux[i] > maxFlux) maxFlux = cdFlux[i];
+            if (maxFlux < 1e-7f) return;
+
+            int minSepFrames = Math.Max(1, (int)Math.Round(0.008 * sr / hop));
+            float minPeakDb = Math.Max(-52f, globalPeakDb - 30f);
+            float[] localBuf = new float[21];
+            var rawOnsets = new List<DiscreteOnsetReport>();
+            int lastPickedFrame = -minSepFrames;
+
+            for (int t = 2; t < n - 1; t++)
+            {
+                float v = cdFlux[t];
+                if (v < maxFlux * 0.07f) continue;
+                if (v <= cdFlux[t - 1] || v < cdFlux[t + 1]) continue;
+                if (t - lastPickedFrame < minSepFrames) continue;
+
+                int w0 = Math.Max(0, t - 8);
+                int w1 = Math.Min(n - 1, t + 8);
+                int cnt = 0;
+                for (int j = w0; j <= w1 && cnt < localBuf.Length; j++)
+                    localBuf[cnt++] = cdFlux[j];
+                Array.Sort(localBuf, 0, cnt);
+                float med = localBuf[cnt / 2];
+
+                float madSum = 0f;
+                for (int j = 0; j < cnt; j++)
+                    madSum += Math.Abs(localBuf[j] - med);
+                float mad = madSum / Math.Max(1, cnt);
+                float thresh = med + 1.8f * mad + maxFlux * 0.04f;
+                if (v < thresh) continue;
+
+                // 近傍 [-4ms .. +8ms] で正確な時間領域ピークサンプルを特定
+                int centerSample = MathEx.Clamp(t * hop + PhaseFftSize / 2, 0, mono.Length - 1);
+                int s0 = Math.Max(0, centerSample - (int)Math.Round(sr * 0.004f));
+                int s1 = Math.Min(mono.Length - 1, centerSample + (int)Math.Round(sr * 0.008f));
+                float pkLin = 0f;
+                int pkIdx = centerSample;
+                for (int s = s0; s <= s1; s++)
+                {
+                    float a = Math.Abs(mono[s]);
+                    if (a > pkLin) { pkLin = a; pkIdx = s; }
+                }
+
+                float pkDb = MathEx.LinearToDb(pkLin);
+                if (pkDb < minPeakDb) continue;
+
+                MeasureLocalAttackStats(mono, sr, pkIdx, out float riseMs, out float asym);
+                float timeSec = (float)pkIdx / sr;
+
+                // 直前オンセットと 6ms 未満なら強い方を残す
+                if (rawOnsets.Count > 0 && (timeSec - rawOnsets[rawOnsets.Count - 1].TimeSec) < 0.006f)
+                {
+                    if (pkDb > rawOnsets[rawOnsets.Count - 1].PeakDb)
+                    {
+                        rawOnsets[rawOnsets.Count - 1] = new DiscreteOnsetReport
+                        {
+                            TimeSec = timeSec,
+                            PeakDb = pkDb,
+                            RiseTimeMs = riseMs,
+                            Asymmetry = asym,
+                            LocalPhaseCoherence = frameSpecCoh[t]
+                        };
+                    }
+                    lastPickedFrame = t;
+                    continue;
+                }
+
+                rawOnsets.Add(new DiscreteOnsetReport
+                {
+                    TimeSec = timeSec,
+                    PeakDb = pkDb,
+                    RiseTimeMs = riseMs,
+                    Asymmetry = asym,
+                    LocalPhaseCoherence = frameSpecCoh[t]
+                });
+                lastPickedFrame = t;
+            }
+
+            // 16件超なら PeakDb 上位 16 件を採用して時系列順に並べる
+            if (rawOnsets.Count > 16)
+            {
+                rawOnsets.Sort((a, b) => b.PeakDb.CompareTo(a.PeakDb));
+                rawOnsets.RemoveRange(16, rawOnsets.Count - 16);
+                rawOnsets.Sort((a, b) => a.TimeSec.CompareTo(b.TimeSec));
+            }
+
+            for (int i = 0; i < rawOnsets.Count; i++)
+            {
+                rawOnsets[i].DeltaFromPrevMs = i == 0 ? 0f : (rawOnsets[i].TimeSec - rawOnsets[i - 1].TimeSec) * 1000.0f;
+                output.Add(rawOnsets[i]);
+            }
+        }
 
         private static void ComputeTextureProfile(
             float[] envRms, float[] envDb, float durationSec, float peakDb, AudioTextureProfile profile)
@@ -552,8 +1041,6 @@ namespace PhysSE.Core
 
         private static void PopulateFindings(AudioAnalysisReport report)
         {
-            // Findings には明確な技術異常（EMPTY_AUDIO / CLIPPING_DETECTED / DC_OFFSET）のみを記録し、
-            // 音響特性の解釈や用途依存の誘導（調性ピーク・定常フロア・箱鳴り等）は客観指標フィールド側へ分離する。
             if (report.ClippedSamples > 0)
             {
                 report.Findings.Add(new AudioFinding
@@ -574,63 +1061,117 @@ namespace PhysSE.Core
             }
         }
 
-        private static void FillLogSpecRow(
-            double[] re, double[] im, int halfBins, double binHz, int sr, float[,] grid, int rowIdx)
+        private static float[,] BuildLogSpecGrid(float[] mono, int sr, int fftSize, int hopSize, out float maxSpecDb)
         {
-            int bands = grid.GetLength(1);
+            int frames = mono.Length;
+            int hop = Math.Max(16, hopSize);
+            int stftFrames = frames >= fftSize ? 1 + (frames - fftSize) / hop : 1;
+            int halfBins = fftSize / 2;
+            float[] hann = BuildHannWindow(fftSize);
+            double[] re = new double[fftSize];
+            double[] im = new double[fftSize];
+            double binHz = (double)sr / fftSize;
+            float[,] grid = new float[stftFrames, SpecLogBands];
             double fMin = 40.0;
             double fMax = Math.Min(18000.0, sr * 0.45);
             double logRatio = Math.Log(fMax / fMin);
-            double fullScalePower = (FftSize * 0.25) * (FftSize * 0.25);
+            double fullScalePower = (fftSize * 0.25) * (fftSize * 0.25);
 
-            for (int b = 0; b < bands; b++)
+            maxSpecDb = -90f;
+
+            for (int sf = 0; sf < stftFrames; sf++)
             {
-                double f0 = fMin * Math.Exp(logRatio * ((double)b / bands));
-                double f1 = fMin * Math.Exp(logRatio * ((double)(b + 1) / bands));
-                int k0 = MathEx.Clamp((int)Math.Floor(f0 / binHz), 1, halfBins - 1);
-                int k1 = MathEx.Clamp((int)Math.Ceiling(f1 / binHz), k0, halfBins - 1);
+                int startSample = Math.Min(Math.Max(0, frames - fftSize), sf * hop);
+                Array.Clear(re, 0, fftSize);
+                Array.Clear(im, 0, fftSize);
+                int copyLen = Math.Min(fftSize, frames - startSample);
+                for (int i = 0; i < copyLen; i++)
+                    re[i] = mono[startSample + i] * hann[i];
 
-                double maxP = 1e-14;
-                for (int k = k0; k <= k1; k++)
+                FftInPlace(re, im, fftSize);
+
+                for (int b = 0; b < SpecLogBands; b++)
                 {
-                    double p = re[k] * re[k] + im[k] * im[k];
-                    if (p > maxP) maxP = p;
+                    double f0 = fMin * Math.Exp(logRatio * ((double)b / SpecLogBands));
+                    double f1 = fMin * Math.Exp(logRatio * ((double)(b + 1) / SpecLogBands));
+                    int k0 = MathEx.Clamp((int)Math.Floor(f0 / binHz), 1, halfBins - 1);
+                    int k1 = MathEx.Clamp((int)Math.Ceiling(f1 / binHz), k0, halfBins - 1);
+
+                    double maxP = 1e-14;
+                    for (int k = k0; k <= k1; k++)
+                    {
+                        double p = re[k] * re[k] + im[k] * im[k];
+                        if (p > maxP) maxP = p;
+                    }
+                    float db = 10.0f * (float)Math.Log10(Math.Max(1e-14, maxP / fullScalePower));
+                    grid[sf, b] = db;
+                    if (db > maxSpecDb) maxSpecDb = db;
                 }
-                float db = 10.0f * (float)Math.Log10(Math.Max(1e-14, maxP / fullScalePower));
-                grid[rowIdx, b] = db;
             }
+
+            if (maxSpecDb < -60f) maxSpecDb = -60f;
+            return grid;
         }
 
-        private static void RenderSpectrogramPng(
+        private static void RenderDiagnosticPng(
             string outputPath,
             float[] mono,
             int sr,
+            int peakFrame,
             float[] envRms,
-            float[,] specDbGrid,
-            int stftFrames,
+            float[,] shortSpecGrid,
+            float shortMaxDb,
+            float[,] longSpecGrid,
+            float longMaxDb,
             AudioAnalysisReport report,
-            int width,
-            int height)
+            int w,
+            int h)
         {
-            int w = MathEx.Clamp(width, 480, 2400);
-            int h = MathEx.Clamp(height, 320, 1400);
             byte[] rgb = new byte[w * h * 3];
+            PngWriter.FillRect(rgb, w, h, 0, 0, w, h, 20, 24, 32);
 
-            // 背景ダークスレート
-            PngWriter.FillRect(rgb, w, h, 0, 0, w, h, 22, 26, 34);
-
-            int padL = 62, padR = 20, padTop = 30, padBot = 28;
+            int padL = 62, padR = 20, padTop = 26, padBot = 24;
             int plotW = Math.Max(100, w - padL - padR);
-            int waveH = (h - padTop - padBot) * 30 / 100;
-            int gap = 12;
-            int specTop = padTop + waveH + gap;
-            int specH = Math.Max(80, h - specTop - padBot);
+            int gap = 14;
+            int totalUsable = Math.Max(200, h - padTop - padBot - gap * 4);
 
-            // 波形エリア枠
-            PngWriter.FillRect(rgb, w, h, padL, padTop, plotW, waveH, 16, 19, 25);
-            int midY = padTop + waveH / 2;
-            PngWriter.DrawHLine(rgb, w, h, padL, padL + plotW - 1, midY, 45, 52, 66);
+            int hFullWave = totalUsable * 14 / 100;
+            int hZoomWave = totalUsable * 19 / 100;
+            int hDbEnv = totalUsable * 15 / 100;
+            int hShortSpec = totalUsable * 26 / 100;
+            int hLongSpec = Math.Max(60, totalUsable - hFullWave - hZoomWave - hDbEnv - hShortSpec);
 
+            int yFull = padTop;
+            int yZoom = yFull + hFullWave + gap;
+            int yEnv = yZoom + hZoomWave + gap;
+            int yShort = yEnv + hDbEnv + gap;
+            int yLong = yShort + hShortSpec + gap;
+
+            // ヘッダーサマリー
+            var ptp = report.PhaseTransientProfile;
+            string header =
+                $"PEAK:{report.PeakDb:F1}DB RMS:{report.RmsDb:F1}DB ACREST:{ptp.ActiveCrestFactorDb:F1}DB " +
+                $"KURT:{ptp.TimeDomainKurtosis:F1} PH-T:{ptp.TemporalPhaseCoherence:F2} PH-S:{ptp.SpectralPhaseCoherence:F2} " +
+                $"ONSETS:{report.DiscreteOnsets.Count} DUR:{report.DurationSec:F2}S";
+            PngWriter.DrawText5x7(rgb, w, h, padL, 8, header, 232, 238, 248, 1);
+
+            // --- Panel 1: Full Waveform + Discrete Onsets + Zoom Bracket ---
+            PngWriter.FillRect(rgb, w, h, padL, yFull, plotW, hFullWave, 14, 17, 23);
+            int fullMidY = yFull + hFullWave / 2;
+            PngWriter.DrawHLine(rgb, w, h, padL, padL + plotW - 1, fullMidY, 45, 52, 66);
+
+            // Zoom window (±20 ms around peakFrame)
+            int zoomHalfSamples = (int)Math.Round(sr * 0.020f);
+            int zoomStart = Math.Max(0, peakFrame - zoomHalfSamples);
+            int zoomEnd = Math.Min(mono.Length - 1, peakFrame + zoomHalfSamples);
+            if (mono.Length > 1)
+            {
+                int zx0 = padL + (int)((long)zoomStart * (plotW - 1) / (mono.Length - 1));
+                int zx1 = padL + (int)((long)zoomEnd * (plotW - 1) / (mono.Length - 1));
+                PngWriter.FillRect(rgb, w, h, zx0, yFull, Math.Max(2, zx1 - zx0 + 1), hFullWave, 26, 44, 38);
+            }
+
+            float fullNorm = Math.Max(1e-5f, report.PeakLinear);
             for (int x = 0; x < plotW; x++)
             {
                 int s0 = (int)((long)x * mono.Length / plotW);
@@ -641,49 +1182,191 @@ namespace PhysSE.Core
                     if (mono[i] < minV) minV = mono[i];
                     if (mono[i] > maxV) maxV = mono[i];
                 }
-                int yTop = midY - (int)Math.Round(maxV * (waveH * 0.46f));
-                int yBot = midY - (int)Math.Round(minV * (waveH * 0.46f));
-                PngWriter.DrawVLine(rgb, w, h, padL + x, yTop, yBot, 78, 178, 255);
+                int yTop = fullMidY - (int)Math.Round((maxV / fullNorm) * (hFullWave * 0.45f));
+                int yBot = fullMidY - (int)Math.Round((minV / fullNorm) * (hFullWave * 0.45f));
+                PngWriter.DrawVLine(rgb, w, h, padL + x, yTop, yBot, 76, 174, 255);
 
                 int eIdx = MathEx.Clamp((int)((long)x * envRms.Length / plotW), 0, envRms.Length - 1);
-                int rmsPx = (int)Math.Round(envRms[eIdx] * (waveH * 0.46f));
-                PngWriter.DrawVLine(rgb, w, h, padL + x, midY - rmsPx, midY + rmsPx, 170, 230, 255);
+                int rmsPx = (int)Math.Round((envRms[eIdx] / fullNorm) * (hFullWave * 0.45f));
+                PngWriter.DrawVLine(rgb, w, h, padL + x, fullMidY - rmsPx, fullMidY + rmsPx, 170, 230, 255);
             }
 
-            // スペクトログラム描画 (対数 40Hz..18kHz)
-            int bands = specDbGrid.GetLength(1);
-            for (int x = 0; x < plotW; x++)
+            // 離散オンセットマーカー
+            if (report.DurationSec > 1e-4f)
             {
-                int sf = MathEx.Clamp((int)((long)x * stftFrames / plotW), 0, stftFrames - 1);
-                for (int py = 0; py < specH; py++)
+                for (int i = 0; i < report.DiscreteOnsets.Count; i++)
                 {
-                    float normY = 1.0f - (float)py / Math.Max(1, specH - 1);
-                    int b = MathEx.Clamp((int)(normY * (bands - 1)), 0, bands - 1);
-                    float db = specDbGrid[sf, b];
-                    float t = MathEx.Clamp01((db + 92.0f) / 86.0f);
-                    InfernoPalette(t, out byte r, out byte g, out byte bl);
-                    PngWriter.SetPixel(rgb, w, h, padL + x, specTop + py, r, g, bl);
+                    int ox = padL + MathEx.Clamp((int)Math.Round(report.DiscreteOnsets[i].TimeSec / report.DurationSec * (plotW - 1)), 0, plotW - 1);
+                    PngWriter.DrawVLine(rgb, w, h, ox, yFull, yFull + 10, 255, 165, 50);
+                    PngWriter.DrawVLine(rgb, w, h, ox, yFull + hFullWave - 10, yFull + hFullWave - 1, 255, 165, 50);
+                }
+            }
+            PngWriter.DrawText5x7(rgb, w, h, 6, yFull + 4, "WAVE", 180, 192, 212, 1);
+            PngWriter.DrawText5x7(rgb, w, h, padL + 4, yFull + 3, "FULL WAVEFORM + ONSETS", 175, 195, 220, 1);
+
+            // --- Panel 2: Attack Zoom Raw Waveform (±20ms around global peak) ---
+            PngWriter.FillRect(rgb, w, h, padL, yZoom, plotW, hZoomWave, 14, 18, 22);
+            int zoomMidY = yZoom + hZoomWave / 2;
+            PngWriter.DrawHLine(rgb, w, h, padL, padL + plotW - 1, zoomMidY, 50, 58, 72);
+
+            int zoomLen = Math.Max(2, zoomEnd - zoomStart + 1);
+            // 5ms グリッド線
+            int step5Ms = Math.Max(1, (int)Math.Round(sr * 0.005f));
+            for (int off = -20; off <= 20; off += 5)
+            {
+                int samplePos = peakFrame + (int)Math.Round(sr * (off * 0.001f));
+                if (samplePos < zoomStart || samplePos > zoomEnd) continue;
+                int gx = padL + (int)Math.Round((double)(samplePos - zoomStart) / (zoomLen - 1) * (plotW - 1));
+                byte gr = off == 0 ? (byte)110 : (byte)36;
+                byte gg = off == 0 ? (byte)75 : (byte)42;
+                byte gb = off == 0 ? (byte)55 : (byte)54;
+                PngWriter.DrawVLine(rgb, w, h, gx, yZoom, yZoom + hZoomWave - 1, gr, gg, gb);
+            }
+
+            // 生波形ポリライン描画
+            int prevPx = padL;
+            int prevPy = zoomMidY - (int)Math.Round((mono[zoomStart] / fullNorm) * (hZoomWave * 0.45f));
+            if (zoomLen <= plotW * 2)
+            {
+                for (int i = 1; i < zoomLen; i++)
+                {
+                    int px = padL + (int)Math.Round((double)i / (zoomLen - 1) * (plotW - 1));
+                    int py = zoomMidY - (int)Math.Round((mono[zoomStart + i] / fullNorm) * (hZoomWave * 0.45f));
+                    PngWriter.DrawLine(rgb, w, h, prevPx, prevPy, px, py, 95, 235, 175);
+                    prevPx = px;
+                    prevPy = py;
+                }
+            }
+            else
+            {
+                for (int x = 0; x < plotW; x++)
+                {
+                    int s0 = zoomStart + (int)((long)x * zoomLen / plotW);
+                    int s1 = Math.Min(zoomEnd + 1, Math.Max(s0 + 1, zoomStart + (int)((long)(x + 1) * zoomLen / plotW)));
+                    float minV = mono[s0], maxV = mono[s0];
+                    for (int i = s0 + 1; i < s1; i++)
+                    {
+                        if (mono[i] < minV) minV = mono[i];
+                        if (mono[i] > maxV) maxV = mono[i];
+                    }
+                    int yTop = zoomMidY - (int)Math.Round((maxV / fullNorm) * (hZoomWave * 0.45f));
+                    int yBot = zoomMidY - (int)Math.Round((minV / fullNorm) * (hZoomWave * 0.45f));
+                    PngWriter.DrawVLine(rgb, w, h, padL + x, yTop, yBot, 95, 235, 175);
+                    if (x > 0)
+                        PngWriter.DrawLine(rgb, w, h, padL + x - 1, prevPy, padL + x, (yTop + yBot) / 2, 95, 235, 175);
+                    prevPy = (yTop + yBot) / 2;
                 }
             }
 
-            // 軸ラベルとヘッダー文字列
-            string header = $"PEAK:{report.PeakDb:F1}DB  RMS:{report.RmsDb:F1}DB  CENTROID:{report.CentroidHz:F0}HZ  DUR:{report.DurationSec:F2}S";
-            PngWriter.DrawText5x7(rgb, w, h, padL, 10, header, 230, 236, 245, 1);
+            string asymSign = ptp.PrimaryAttackAsymmetry >= 0f ? "+" : "";
+            string zoomLabel = $"ATTACK ZOOM +-20MS @ {ptp.PrimaryAttackPeakTimeSec * 1000f:F1}MS  RISE:{ptp.PrimaryAttackRiseTimeMs:F2}MS  ASYM:{asymSign}{ptp.PrimaryAttackAsymmetry:F2}";
+            PngWriter.DrawText5x7(rgb, w, h, 6, yZoom + 4, "ZOOM", 140, 225, 185, 1);
+            PngWriter.DrawText5x7(rgb, w, h, 6, yZoom + hZoomWave - 10, "+-20MS", 140, 165, 180, 1);
+            PngWriter.DrawText5x7(rgb, w, h, padL + 4, yZoom + 3, zoomLabel, 175, 240, 205, 1);
 
-            PngWriter.DrawText5x7(rgb, w, h, 8, specTop + 4, "16KHZ", 180, 190, 210, 1);
-            PngWriter.DrawText5x7(rgb, w, h, 8, specTop + specH / 2 - 4, "1KHZ", 180, 190, 210, 1);
-            PngWriter.DrawText5x7(rgb, w, h, 8, specTop + specH - 10, "40HZ", 180, 190, 210, 1);
+            // --- Panel 3: Log-Amplitude dB Envelope (2ms hop, -75..0 dB) ---
+            PngWriter.FillRect(rgb, w, h, padL, yEnv, plotW, hDbEnv, 14, 17, 24);
+            float[] dbGridLines = { -20f, -40f, -60f };
+            for (int g = 0; g < dbGridLines.Length; g++)
+            {
+                float norm = (dbGridLines[g] + 75f) / 75f;
+                int gy = yEnv + hDbEnv - 1 - (int)Math.Round(MathEx.Clamp01(norm) * (hDbEnv - 1));
+                PngWriter.DrawHLine(rgb, w, h, padL, padL + plotW - 1, gy, 36, 42, 54);
+                PngWriter.DrawText5x7(rgb, w, h, 6, Math.Max(yEnv, gy - 3), $"{(int)dbGridLines[g]}DB", 150, 162, 182, 1);
+            }
 
-            int ticks = 5;
+            int hop2Ms = Math.Max(8, (int)Math.Round(sr * 0.002f));
+            int env2Len = Math.Max(2, mono.Length / hop2Ms);
+            int prevEx = padL;
+            int prevEy = yEnv + hDbEnv - 1;
+            for (int i = 0; i < env2Len; i++)
+            {
+                int s0 = i * hop2Ms;
+                int s1 = Math.Min(mono.Length, s0 + hop2Ms);
+                double eSq = 0.0;
+                for (int k = s0; k < s1; k++)
+                    eSq += (double)mono[k] * mono[k];
+                float db = MathEx.LinearToDb((float)Math.Sqrt(eSq / Math.Max(1, s1 - s0)));
+                float norm = MathEx.Clamp01((db + 75f) / 75f);
+                int ex = padL + (int)Math.Round((double)i / (env2Len - 1) * (plotW - 1));
+                int ey = yEnv + hDbEnv - 1 - (int)Math.Round(norm * (hDbEnv - 2));
+                if (i > 0)
+                    PngWriter.DrawLine(rgb, w, h, prevEx, prevEy, ex, ey, 255, 200, 82);
+                prevEx = ex;
+                prevEy = ey;
+            }
+            var bd = report.BandDecay;
+            string envLabel = $"DB DECAY (-75..0DB)  T20 <300:{FormatMs(bd.SubLowLt300HzT20Ms)}  300-2K:{FormatMs(bd.Mid300To2kHzT20Ms)}  2-6K:{FormatMs(bd.HighMid2kTo6kHzT20Ms)}  >6K:{FormatMs(bd.HighGt6kHzT20Ms)}";
+            PngWriter.DrawText5x7(rgb, w, h, padL + 4, yEnv + 3, envLabel, 245, 215, 130, 1);
+
+            // --- Panel 4: Short-Window STFT (256pt) Spectrogram ---
+            DrawSpectrogramPanel(rgb, w, h, padL, yShort, plotW, hShortSpec, shortSpecGrid, shortMaxDb,
+                $"SHORT-WIN STFT 256 (TRANSIENT, REL -75..0DB @ {shortMaxDb:F1}DB)");
+
+            // --- Panel 5: Long-Window STFT (2048pt) Spectrogram ---
+            DrawSpectrogramPanel(rgb, w, h, padL, yLong, plotW, hLongSpec, longSpecGrid, longMaxDb,
+                $"LONG-WIN STFT 2048 (MODES, REL -75..0DB @ {longMaxDb:F1}DB)");
+
+            // 下部時間軸目盛り
+            int ticks = 6;
             for (int t = 0; t <= ticks; t++)
             {
                 int tx = padL + (plotW - 1) * t / ticks;
                 float sec = report.DurationSec * t / ticks;
-                PngWriter.DrawVLine(rgb, w, h, tx, specTop + specH, specTop + specH + 4, 140, 150, 168);
-                PngWriter.DrawText5x7(rgb, w, h, Math.Min(w - 36, tx), specTop + specH + 8, $"{sec:F1}S", 180, 190, 210, 1);
+                PngWriter.DrawVLine(rgb, w, h, tx, yLong + hLongSpec, yLong + hLongSpec + 4, 150, 160, 178);
+                PngWriter.DrawText5x7(rgb, w, h, Math.Min(w - 40, tx), yLong + hLongSpec + 7, $"{sec:F2}S", 185, 195, 215, 1);
             }
 
             PngWriter.WritePngFile(outputPath, w, h, rgb);
+        }
+
+        private static string FormatMs(float ms) => ms < 0f ? "N/A" : $"{ms:F0}MS";
+
+        private static void DrawSpectrogramPanel(
+            byte[] rgb, int w, int h,
+            int padL, int topY, int plotW, int panelH,
+            float[,] specGrid, float maxDb, string title)
+        {
+            int stftFrames = specGrid.GetLength(0);
+            int bands = specGrid.GetLength(1);
+            float minDb = maxDb - 75.0f;
+
+            for (int x = 0; x < plotW; x++)
+            {
+                int sf = MathEx.Clamp((int)((long)x * stftFrames / plotW), 0, stftFrames - 1);
+                for (int py = 0; py < panelH; py++)
+                {
+                    float normY = 1.0f - (float)py / Math.Max(1, panelH - 1);
+                    int b = MathEx.Clamp((int)(normY * (bands - 1)), 0, bands - 1);
+                    float db = specGrid[sf, b];
+                    float t = MathEx.Clamp01((db - minDb) / 75.0f);
+                    InfernoPalette(t, out byte r, out byte g, out byte bl);
+                    PngWriter.SetPixel(rgb, w, h, padL + x, topY + py, r, g, bl);
+                }
+            }
+
+            // 対数周波数ガイドライン & ラベル (40Hz..18kHz)
+            double fMin = 40.0;
+            double fMax = 18000.0;
+            double logSpan = Math.Log(fMax / fMin);
+            double[] freqMarks = { 16000.0, 4000.0, 1000.0, 250.0, 40.0 };
+            string[] freqLabels = { "16KHZ", "4KHZ", "1KHZ", "250HZ", "40HZ" };
+            for (int i = 0; i < freqMarks.Length; i++)
+            {
+                float norm = (float)(Math.Log(freqMarks[i] / fMin) / logSpan);
+                int fy = topY + panelH - 1 - (int)Math.Round(MathEx.Clamp01(norm) * (panelH - 1));
+                if (i > 0 && i < freqMarks.Length - 1)
+                {
+                    for (int x = padL; x < padL + plotW; x += 6)
+                        PngWriter.BlendPixel(rgb, w, h, x, fy, 200, 210, 230, 0.25f);
+                }
+                int ly = MathEx.Clamp(fy - 3, topY, topY + panelH - 8);
+                PngWriter.DrawText5x7(rgb, w, h, 6, ly, freqLabels[i], 180, 192, 212, 1);
+            }
+
+            // タイトル帯
+            PngWriter.FillRect(rgb, w, h, padL + 2, topY + 2, Math.Min(plotW - 4, title.Length * 6 + 6), 11, 14, 16, 22);
+            PngWriter.DrawText5x7(rgb, w, h, padL + 5, topY + 4, title, 235, 240, 250, 1);
         }
 
         private static void InfernoPalette(float t, out byte r, out byte g, out byte b)

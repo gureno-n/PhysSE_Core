@@ -150,6 +150,18 @@ namespace PhysSE.Core
             rgb[idx + 2] = b;
         }
 
+        public static void BlendPixel(byte[] rgb, int w, int h, int x, int y, byte r, byte g, byte b, float alpha)
+        {
+            if (x < 0 || x >= w || y < 0 || y >= h) return;
+            if (alpha <= 0f) return;
+            if (alpha >= 1f) { SetPixel(rgb, w, h, x, y, r, g, b); return; }
+            int idx = (y * w + x) * 3;
+            float inv = 1f - alpha;
+            rgb[idx] = (byte)Math.Min(255, Math.Max(0, (int)Math.Round(rgb[idx] * inv + r * alpha)));
+            rgb[idx + 1] = (byte)Math.Min(255, Math.Max(0, (int)Math.Round(rgb[idx + 1] * inv + g * alpha)));
+            rgb[idx + 2] = (byte)Math.Min(255, Math.Max(0, (int)Math.Round(rgb[idx + 2] * inv + b * alpha)));
+        }
+
         public static void FillRect(byte[] rgb, int w, int h, int x0, int y0, int rw, int rh, byte r, byte g, byte b)
         {
             int x1 = Math.Min(w, x0 + rw);
@@ -185,6 +197,32 @@ namespace PhysSE.Core
             int maxY = Math.Min(h - 1, Math.Max(y0, y1));
             for (int y = minY; y <= maxY; y++)
                 SetPixel(rgb, w, h, x, y, r, g, b);
+        }
+
+        public static void DrawLine(byte[] rgb, int w, int h, int x0, int y0, int x1, int y1, byte r, byte g, byte b)
+        {
+            int dx = Math.Abs(x1 - x0);
+            int sx = x0 < x1 ? 1 : -1;
+            int dy = -Math.Abs(y1 - y0);
+            int sy = y0 < y1 ? 1 : -1;
+            int err = dx + dy;
+
+            while (true)
+            {
+                SetPixel(rgb, w, h, x0, y0, r, g, b);
+                if (x0 == x1 && y0 == y1) break;
+                int e2 = 2 * err;
+                if (e2 >= dy)
+                {
+                    err += dy;
+                    x0 += sx;
+                }
+                if (e2 <= dx)
+                {
+                    err += dx;
+                    y0 += sy;
+                }
+            }
         }
 
         public static void DrawText5x7(byte[] rgb, int w, int h, int x, int y, string text, byte r, byte g, byte b, int scale = 1)
@@ -248,6 +286,7 @@ namespace PhysSE.Core
             ['Y'] = new byte[] { 0x07, 0x08, 0x70, 0x08, 0x07 },
             ['Z'] = new byte[] { 0x61, 0x51, 0x49, 0x45, 0x43 },
             ['.'] = new byte[] { 0x00, 0x60, 0x60, 0x00, 0x00 },
+            [','] = new byte[] { 0x00, 0x50, 0x30, 0x00, 0x00 },
             ['-'] = new byte[] { 0x08, 0x08, 0x08, 0x08, 0x08 },
             ['+'] = new byte[] { 0x08, 0x08, 0x3E, 0x08, 0x08 },
             [':'] = new byte[] { 0x00, 0x36, 0x36, 0x00, 0x00 },
@@ -258,6 +297,9 @@ namespace PhysSE.Core
             ['%'] = new byte[] { 0x23, 0x13, 0x08, 0x64, 0x62 },
             ['='] = new byte[] { 0x14, 0x14, 0x14, 0x14, 0x14 },
             ['_'] = new byte[] { 0x40, 0x40, 0x40, 0x40, 0x40 },
+            ['<'] = new byte[] { 0x08, 0x14, 0x22, 0x41, 0x00 },
+            ['>'] = new byte[] { 0x00, 0x41, 0x22, 0x14, 0x08 },
+            ['@'] = new byte[] { 0x3E, 0x41, 0x5D, 0x55, 0x1E },
             [' '] = new byte[] { 0x00, 0x00, 0x00, 0x00, 0x00 }
         };
     }

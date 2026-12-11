@@ -126,7 +126,11 @@ namespace PhysSE.Core
                     long chunkStart = stream.Position;
                     long remaining = stream.Length - chunkStart;
                     if (rawChunkSize > remaining)
+                    {
+                        if (hasFmt && hasData)
+                            break;
                         throw new InvalidDataException($"WAV チャンク '{chunkId}' のサイズ ({rawChunkSize}) がファイル末尾を超えています。");
+                    }
 
                     long chunkSize = rawChunkSize;
                     long pad = chunkSize & 1L;

@@ -941,8 +941,8 @@ namespace PhysSE.McpServer
             }
             if (JsonCodec.TryGetProp(args, "imageHeight", out var ihEl) && ihEl.TryGetInt32(out int ih))
             {
-                int clampedH = MathEx.Clamp(ih, 320, 1400);
-                if (clampedH != ih) warnings.Add($"imageHeight={ih} clamped to [320..1400] -> {clampedH}.");
+                int clampedH = MathEx.Clamp(ih, 480, 2000);
+                if (clampedH != ih) warnings.Add($"imageHeight={ih} clamped to [480..2000] -> {clampedH}.");
                 options.ImageHeight = clampedH;
             }
 
@@ -981,6 +981,9 @@ namespace PhysSE.McpServer
                     maxSpectralCrest = report.MaxSpectralCrest,
                     bandEnergyRatios = report.BandEnergyRatios,
                     textureProfile = report.TextureProfile,
+                    phaseTransientProfile = report.PhaseTransientProfile,
+                    bandDecay = report.BandDecay,
+                    discreteOnsets = report.DiscreteOnsets,
                     spectralPeaks = report.SpectralPeaks,
                     segments = report.Segments,
                     spectrogramPath = report.SpectrogramPath
