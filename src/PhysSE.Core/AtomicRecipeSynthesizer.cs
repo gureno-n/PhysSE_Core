@@ -1033,6 +1033,12 @@ namespace PhysSE.Core
             float thinShellBlend = hasExplicitWall ? MathEx.Clamp01((0.18f - thinRatio) / 0.14f) : 0f;
             float effJointDamp = MathEx.Clamp01(jointDamp + decayJointAdd + thinShellBlend * 0.42f);
 
+            // 大径薄肉中空の移動体 A ではモーダル衝突ペア側の換算質量・ヘルツ接触時間も薄肉シェル質量へ整合
+            if (hasExplicitWall && (p.ShapeA == ShapeKind.Box || p.ShapeA == ShapeKind.Cylinder) && (wallM / Math.Max(0.002f, sizeAM)) < 0.12f)
+            {
+                bodyA.WallThicknessM = wallM;
+            }
+
             float[] local = new float[maxLen];
             var ev = new ImpactEvent(0f, Vec3.Zero, Vec3.UnitY, speed, 0f, 1.0f);
             ModalSynthesizer.SynthesizeImpactPair(local, sr, ev, bodyA, bodyB, layerSeed, shortSup, effJointDamp);
@@ -1490,9 +1496,12 @@ namespace PhysSE.Core
                 ? ClampFreq(p.FreqEndHz * pitchScale, sr)
                 : physShellHz;
 
-            // AttackMs は純粋に接触時間 [ms]（未指定時は厳密ヘルツ接触時間 τc を自動使用）
+            // AttackMs: <= 4.0ms（または未指定）は純粋な接触時間 [ms]、> 4.0ms 明示時は着座前の連続弾塑性乗り上げ時間 [ms]
             float defaultContactMs = MathEx.Clamp((float)(hertzSec * 1000.0), 0.045f, 3.6f);
-            float contactMs = MathEx.Clamp(ResolvePositive(p.AttackMs, defaultContactMs) * loadSharp, 0.045f, 3.6f);
+            bool hasPreloadRamp = MathEx.IsFinite(p.AttackMs) && p.AttackMs > 4.0f;
+            float contactMs = hasPreloadRamp
+                ? MathEx.Clamp(defaultContactMs * loadSharp, 0.045f, 3.6f)
+                : MathEx.Clamp(ResolvePositive(p.AttackMs, defaultContactMs) * loadSharp, 0.045f, 3.6f);
             float contactSec = contactMs * 0.001f;
 
             float bounceDepth = MathEx.Clamp01(MathEx.Sanitize(p.ModDepth, 0.0f));
@@ -1507,15 +1516,29 @@ namespace PhysSE.Core
             float strikerEffLoss = MathEx.Clamp01(Math.Max(lossA, complianceLoss * 0.48f));
             float clickGain = gain * speedEnergy * loadEnergy;
 
+            int seatFrame = startFrame;
+            if (hasPreloadRamp)
+            {
+                float preloadSec = MathEx.Clamp((p.AttackMs - defaultContactMs) * 0.001f, 0.002f, 0.080f);
+                int preloadFrames = Math.Min(Math.Max(0, totalFrames - startFrame - 16), (int)(preloadSec * sr));
+                if (preloadFrames >= 16)
+                {
+                    AddElastoPlasticPreloadRamp(buf, ch, totalFrames, sr, startFrame, preloadFrames,
+                        clickHz, shellHz, effStiff, pairContactLoss, load, unevenA,
+                        clickGain * 0.24f, panL, panR, ref rng);
+                    seatFrame = startFrame + preloadFrames;
+                }
+            }
+
             // 1) 主接触トランジェント（有限接触時間・非対称ヘルツ衝撃＋微小多点接触＋分散伝播）
-            AddContactTransient(buf, ch, totalFrames, sr, startFrame,
+            AddContactTransient(buf, ch, totalFrames, sr, seatFrame,
                 clickHz, contactMs, effStiff, pairContactLoss, effDrive, clickGain, panL, panR, ref rng, unevenA);
 
             // 2) 打撃子（部品 A）＋接触近傍の局所高周波モーダルバンク（2〜8kHz 帯の明瞭な構造固有モード立ち上げ）
             float strikerModalRatio = 0.34f * (0.45f + 0.55f * effStiff) * (0.35f + 0.65f * (1.0f - strikerEffLoss)) * (0.55f + 0.45f * effRes);
             if (strikerModalRatio > 0.02f)
             {
-                AddStrikerLocalModes(buf, ch, totalFrames, sr, startFrame,
+                AddStrikerLocalModes(buf, ch, totalFrames, sr, seatFrame,
                     cA, sizeAM, sizeBM, p.ShapeA, contactSec, strikerEffLoss, effRes, load, pitchScale,
                     strikerModalRatio * clickGain, panL, panR, ref rng);
             }
@@ -1526,7 +1549,7 @@ namespace PhysSE.Core
                 float t1 = bounceGapSec;
                 float a1 = restit * bounceDepth * clickGain;
                 float c1Ms = MathEx.Clamp(contactMs * (float)Math.Pow(restit, -0.2), 0.045f, 3.6f);
-                int b1Start = startFrame + (int)(t1 * sr);
+                int b1Start = seatFrame + (int)(t1 * sr);
                 if (b1Start < totalFrames && a1 > 1e-4f)
                 {
                     AddContactTransient(buf, ch, totalFrames, sr, b1Start,
@@ -1544,7 +1567,7 @@ namespace PhysSE.Core
                     float t2 = bounceGapSec * (1.0f + restit);
                     float a2 = restit * restit * bounceDepth * clickGain;
                     float c2Ms = MathEx.Clamp(contactMs * (float)Math.Pow(restit, -0.4), 0.045f, 3.6f);
-                    int b2Start = startFrame + (int)(t2 * sr);
+                    int b2Start = seatFrame + (int)(t2 * sr);
                     if (b2Start < totalFrames && a2 > 1e-4f)
                     {
                         AddContactTransient(buf, ch, totalFrames, sr, b2Start,
@@ -1557,7 +1580,7 @@ namespace PhysSE.Core
                     float t3 = bounceGapSec * (1.0f + restit + restit * restit);
                     float a3 = restit * restit * restit * bounceDepth * clickGain;
                     float c3Ms = MathEx.Clamp(contactMs * (float)Math.Pow(restit, -0.6), 0.045f, 3.6f);
-                    int b3Start = startFrame + (int)(t3 * sr);
+                    int b3Start = seatFrame + (int)(t3 * sr);
                     if (b3Start < totalFrames && a3 > 1e-4f)
                     {
                         AddContactTransient(buf, ch, totalFrames, sr, b3Start,
@@ -1591,7 +1614,7 @@ namespace PhysSE.Core
                 float userDecaySec = (MathEx.IsFinite(p.DecayMs) && p.DecayMs > 0f)
                     ? MathEx.Clamp(p.DecayMs * 0.001f, 0.003f, 2.0f)
                     : -1f;
-                AddHollowShellResonance(buf, ch, totalFrames, sr, startFrame,
+                AddHollowShellResonance(buf, ch, totalFrames, sr, seatFrame,
                     shellHz, userDecaySec, sizeBM, wallM, p.ShapeB, contactSec, lossB, effRes, load,
                     shellGainRatio * clickGain, panL, panR, ref rng);
             }
@@ -1606,8 +1629,77 @@ namespace PhysSE.Core
                 float recoilCouple = 0.58f + 0.42f * (float)Math.Sqrt(MathEx.Clamp01(transAB));
                 float momAmp = 0.52f * momCouple * recoilCouple * radDip * loadShellCouple * clickGain;
                 float structTau = MathEx.Lerp(0.015f, 0.032f, enclosureScale) * MathEx.Lerp(1.12f, 0.72f, lossB);
-                AddStructuralMomentumImpulse(buf, ch, totalFrames, sr, startFrame,
+                AddStructuralMomentumImpulse(buf, ch, totalFrames, sr, seatFrame,
                     recoilHz, contactSec, structTau, stiffB, lossB, momAmp, panL, panR, ref rng);
+            }
+        }
+
+        // =====================================================================
+        // 着座直前の連続弾塑性予荷重スリップ（AttackMs > 4.0ms 明示時のみ、同一材質ペアから生成）
+        // =====================================================================
+        private static void AddElastoPlasticPreloadRamp(
+            float[] buf, int ch, int totalFrames, int sr, int startFrame, int preloadFrames,
+            float clickHz, float shellHz, float stiff, float loss, float load, float uneven,
+            float amp, float panL, float panR, ref FastDeterministicRng rng)
+        {
+            if (preloadFrames < 16 || amp <= 1e-5f || startFrame >= totalFrames) return;
+            int len = Math.Min(totalFrames - startFrame, preloadFrames);
+            float nyq = sr * 0.44f;
+            float invLen = 1.0f / Math.Max(1, len - 1);
+
+            var bpCore = new SvfFilter();
+            var bpBody = new SvfFilter();
+            var hpEdge = new SvfFilter();
+            bpCore.SetCoefficients(MathEx.Clamp(clickHz * 0.72f, 900f, Math.Min(6500f, nyq * 0.65f)), MathEx.Lerp(1.6f, 2.8f, stiff * (1.0f - loss * 0.5f)), sr);
+            bpBody.SetCoefficients(MathEx.Clamp(Math.Max(shellHz * 1.35f, 650f), 450f, Math.Min(3200f, nyq * 0.45f)), 1.8f, sr);
+            hpEdge.SetCoefficients(MathEx.Clamp(clickHz * 0.95f, 1800f, nyq * 0.72f), 0.707f, sr);
+
+            // 非周期マイクロ・スリップ（予荷重の上昇に伴い頻度と振幅が連続的に増大して着座へ接続）
+            int minGap = Math.Max(4, (int)(0.00055f * sr));
+            int countdown = rng.RangeInt(minGap, Math.Max(minGap + 2, (int)(0.0022f * sr)));
+            int pulseAge = 0, pulseLen = 0;
+            float pulseAmp = 0f;
+            float envSmooth = 0f;
+            float smoothAlpha = DspPrimitives.ComputeOnePoleAlpha(110f, sr);
+
+            for (int i = 0; i < len; i++)
+            {
+                float u = i * invLen;
+                // 着座直前へ向かう弾塑性応力カーブ（先頭フェードイン＋終端は着座へ滑らかに連続接続）
+                float fadeIn = MathEx.Clamp01(u * 5.0f);
+                float stressCurve = (0.14f + 0.86f * u * u) * fadeIn;
+
+                if (--countdown <= 0)
+                {
+                    float rateHz = MathEx.Lerp(140f, 520f, u) * MathEx.Lerp(0.75f, 1.35f, uneven);
+                    float expDraw = (float)(-Math.Log(Math.Max(1e-4f, rng.NextFloat())));
+                    countdown = Math.Max(minGap, (int)(expDraw * sr / rateHz));
+                    pulseLen = Math.Max(3, (int)(rng.Range(0.00009f, 0.00028f) * sr));
+                    pulseAge = 0;
+                    float sign = rng.NextFloat() < 0.5f ? 1.0f : -1.0f;
+                    pulseAmp = sign * rng.Range(0.55f, 1.45f) * (0.45f + 0.55f * load) * stressCurve;
+                }
+
+                float slipImpulse = 0f;
+                if (pulseAge < pulseLen)
+                {
+                    float pu = (pulseAge + 0.5f) / pulseLen;
+                    slipImpulse = pulseAmp * (float)(Math.Sin(TwoPi * pu) * Math.Sin(Math.PI * pu));
+                    pulseAge++;
+                }
+
+                float n = rng.NextGaussian();
+                float targetMod = 0.72f + 0.55f * Math.Abs(n) * (0.4f + 0.6f * uneven);
+                envSmooth += smoothAlpha * (targetMod - envSmooth);
+
+                float exc = (slipImpulse * 1.45f + n * (0.18f + 0.24f * uneven) * stressCurve) * envSmooth;
+                float core = bpCore.ProcessBandPass(exc) * 0.65f;
+                float body = bpBody.ProcessBandPass(exc) * 0.42f;
+                float edge = hpEdge.ProcessHighPass(exc) * MathEx.Lerp(0.10f, 0.34f, stiff * (1.0f - loss * 0.4f));
+                float y = (core + body + edge) * amp;
+
+                if (MathEx.IsFinite(y))
+                    AddSample(buf, ch, startFrame + i, y, panL, panR);
             }
         }
 
@@ -2523,6 +2615,15 @@ namespace PhysSE.Core
 
             float modLp = 0f;
             float modAlpha = DspPrimitives.ComputeOnePoleAlpha(MathEx.Lerp(18f, 58f, uneven), sr);
+            // 非周期スティック・スリップ（uneven・荷重・速度変化に連動した微小引っ掛かり→解放変調）
+            float stickCatchDepth = SmoothStep01((uneven - 0.08f) / 0.35f) * MathEx.Lerp(0.55f, 1.25f, load);
+            float stickPhaseAcc = 0f;
+            float stickReleasePulse = 0f;
+            float stickReleaseDecay = (float)Math.Exp(-2.0 * Math.PI * 165.0 / sr);
+            float stickCatchEnv = 1.0f;
+            float stickCatchAlpha = DspPrimitives.ComputeOnePoleAlpha(28f, sr);
+            float prevVCur = v0;
+            float accelFactor = 0f;
             float distAccum = 0f;
             float vCur = v0;
             float vAmp = 1.0f;
@@ -2553,9 +2654,11 @@ namespace PhysSE.Core
                     float u = i * invActive;
                     if ((i & 15) == 0)
                     {
+                        prevVCur = vCur;
                         vCur = isAccelerating
                             ? (v0 + (v1 - v0) * (float)Math.Pow(u, 1.35))
                             : (isDecelerating ? (v0 + (v1 - v0) * (float)Math.Pow(u, 0.72)) : v0);
+                        accelFactor = MathEx.Clamp(Math.Abs(vCur - prevVCur) * (sr / 16.0f) * 0.045f, 0f, 1.2f);
                         // 摩擦仕事率 P ∝ F_N * v に基づく音圧振幅則 (A ∝ v^0.55..0.78)：低速摺動が埋もれず高速とのコントラストも両立
                         vAmp = MathEx.Clamp((float)Math.Pow(vCur / 1.5f, 0.62), 0.34f, 2.35f);
                         vRattleAmp = MathEx.Clamp((float)Math.Pow(vCur / 1.5f, 0.78), 0.28f, 2.60f);
@@ -2591,11 +2694,28 @@ namespace PhysSE.Core
                     float n = rng.NextGaussian();
                     modLp += modAlpha * (rng.NextGaussian() - modLp);
                     float pressureMod = MathEx.Clamp(1.0f + modLp * MathEx.Lerp(0.18f, 0.55f, uneven), 0.35f, 1.65f);
+                    float slipBurstExc = 0f;
+                    if (stickCatchDepth > 0.01f)
+                    {
+                        float localResist = Math.Max(0f, modLp + 0.35f) * (0.65f + 0.55f * accelFactor);
+                        stickPhaseAcc += localResist * (0.45f + 0.55f * vRate) * invSr * 42.0f;
+                        if (stickPhaseAcc >= 1.0f)
+                        {
+                            float relMag = MathEx.Clamp(0.65f + 0.85f * rng.NextFloat(), 0.5f, 1.65f) * stickCatchDepth;
+                            stickReleasePulse += relMag;
+                            stickPhaseAcc = 0f;
+                        }
+                        stickReleasePulse *= stickReleaseDecay;
+                        float targetStickEnv = MathEx.Clamp(1.0f - 0.36f * stickCatchDepth * MathEx.Clamp01(stickPhaseAcc) + 0.62f * stickReleasePulse, 0.42f, 1.95f);
+                        stickCatchEnv += stickCatchAlpha * (targetStickEnv - stickCatchEnv);
+                        pressureMod *= stickCatchEnv;
+                        slipBurstExc = stickReleasePulse * n * (0.42f + 0.58f * effStiff) * loadFricMul * vAmp * 0.58f;
+                    }
 
                     // (A) 非定常ポアソン重尾アスペリティ微細衝突パルス（鋭い広帯域エッジ＋速度急増ダイナミクス）
                     if (--aspCountdown <= 0)
                     {
-                        float instRate = MathEx.Clamp(baseAspRate * vRate, 10f, 340f);
+                        float instRate = MathEx.Clamp(baseAspRate * vRate * (1.0f + 0.45f * stickReleasePulse), 10f, 380f);
                         float expDraw = (float)(-Math.Log(Math.Max(1e-4f, rng.NextFloat())));
                         aspCountdown = Math.Max(minAspSamples, (int)(expDraw * sr / instRate));
                         aspLen = Math.Max(2, (int)(rng.Range(0.000055f, 0.00016f) * sr));
@@ -2635,9 +2755,9 @@ namespace PhysSE.Core
                     // (C) 低レベル微細摩擦フロア（滑らか硬質面ではヒス抑制）
                     float floorVal = n * smoothFloorAtten * loadFricMul * vAmp * 0.52f;
 
-                    float rawForce = (aspVal + rattleVal * 1.15f + floorVal) * pressureMod * env;
+                    float rawForce = (aspVal + rattleVal * 1.15f + floorVal + slipBurstExc) * pressureMod * env;
                     fExc = excLp.ProcessLowPass(rawForce);
-                    directRaw = (aspVal * 0.82f + rattleVal * 0.30f + floorVal * 0.18f) * pressureMod * env;
+                    directRaw = (aspVal * 0.82f + rattleVal * 0.30f + floorVal * 0.18f + slipBurstExc * 0.65f) * pressureMod * env;
                 }
 
                 // 共有モーダル共振器バンク更新（位置連動結合 φ_k(uPos)）

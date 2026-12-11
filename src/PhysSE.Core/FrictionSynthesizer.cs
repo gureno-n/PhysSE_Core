@@ -215,12 +215,24 @@ namespace PhysSE.Core
                 const double dcAlpha = 0.996;
                 int fadeSamples = Math.Min(totalSamples / 4, (int)(0.03f * sampleRate));
                 double invOversample = 1.0 / oversample;
+                // 巨視的凹凸（unevenB > 0.12）と速度変化に連動する非周期スティック・スリップ引掛かり状態（平滑面は完全不変）
+                double stickCatchStrength = SmoothStep01((unevenB - 0.12f) / 0.28f);
+                double stickStrain = 0.0;
+                double catchEnv = 1.0;
+                double slipBurstPulse = 0.0;
+                double prevVTarget = baseSpeed;
+                double catchLpDecay = Math.Exp(-2.0 * Math.PI * 32.0 * dt);
+                double slipPulseDecay = Math.Exp(-2.0 * Math.PI * 190.0 * dt);
 
                 for (int i = 0; i < totalSamples; i++)
                 {
                     float progress = (float)i / totalSamples;
                     // 自然な加速・定常滑走・減速停止プロファイル（SpeedEndMs 指定時は連続速度掃引）
                     float vTarget = hasSpeedRamp ? MathEx.Lerp(baseSpeed, endSpeed, progress) : baseSpeed;
+                    double velChangeNorm = stickCatchStrength > 0.001
+                        ? Math.Min(1.5, Math.Abs(vTarget - prevVTarget) * sampleRate * 0.15)
+                        : 0.0;
+                    prevVTarget = vTarget;
                     float speedContour = hasSpeedRamp
                         ? (progress < 0.05f ? MathEx.Lerp(0.25f, 1.0f, progress / 0.05f) : (progress > 0.92f ? MathEx.Lerp(1.0f, 0.25f, (progress - 0.92f) / 0.08f) : 1.0f))
                         : (progress < 0.08f
@@ -267,6 +279,29 @@ namespace PhysSE.Core
                             macroLoadFactor = Math.Max(0.20, 1.0 - unevenB * 0.65 * macroDepth + unevenB * 0.85 * Math.Max(0.0, macroBump));
                             // へこみの縁に乗り上げる瞬間の物理的ゴリゴリ衝撃力（同一共振器へ注入）
                             fMacroImpact = nominalFn * unevenB * 2.8 * macroBump * Math.Min(3.5, 0.5 + 0.65 * vSlide);
+
+                            if (stickCatchStrength > 0.001)
+                            {
+                                // 非周期引掛かり蓄積→瞬間解放（一定包絡ノイズ帯を防ぎ、凹凸×速度変化に連動した息遣いを作る）
+                                double bumpPos = Math.Max(0.0, macroBump);
+                                stickStrain += (bumpPos * 2.4 + Math.Max(0.0, slopeVel) * 0.35 + velChangeNorm * 0.45) * vSlide * dt * 18.0;
+                                double releaseThresh = 0.55 + 0.45 * Math.Max(0.0, hVal);
+                                if (stickStrain >= releaseThresh)
+                                {
+                                    double releaseEnergy = Math.Min(2.4, stickStrain * (0.85 + 0.55 * stickCatchStrength));
+                                    slipBurstPulse += releaseEnergy * stickCatchStrength;
+                                    stickStrain *= 0.14;
+                                }
+                                else
+                                {
+                                    stickStrain *= catchLpDecay;
+                                }
+                                slipBurstPulse *= slipPulseDecay;
+                                double targetCatch = 1.0 - 0.32 * stickCatchStrength * Math.Min(1.0, stickStrain) + 0.55 * slipBurstPulse;
+                                catchEnv = catchEnv * catchLpDecay + targetCatch * (1.0 - catchLpDecay);
+                                macroLoadFactor = Math.Max(0.18, macroLoadFactor * Math.Max(0.45, Math.Min(2.1, catchEnv)));
+                                fMacroImpact += nominalFn * slipBurstPulse * 1.45 * Math.Min(2.8, 0.6 + 0.55 * vSlide);
+                            }
                         }
                         double fnInst = nominalFn * macroLoadFactor * Math.Max(0.12, Math.Min(2.6, 1.0 + asperityHeightGain * hVal + asperitySlopeGain * slopeVel));
 

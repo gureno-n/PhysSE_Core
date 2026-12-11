@@ -381,6 +381,8 @@ namespace PhysSE.Core
         public float Unevenness = 0.0f;
         /// <summary>水深 (m)。水たまり (~0.06m) 〜 標準水面 (~0.25m) 〜 深い水 (~1.8m)。水素材でのみ有効。</summary>
         public float WaterDepth = 0.25f;
+        /// <summary>薄肉中空構造の肉厚 (m)。0以下のときは中実ソリッドとして質量算出する。</summary>
+        public float WallThicknessM = 0f;
         /// <summary>固定物（床・壁・水面など動かない側）。</summary>
         public bool IsStatic;
 

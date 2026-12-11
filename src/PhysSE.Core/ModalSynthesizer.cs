@@ -359,14 +359,35 @@ namespace PhysSE.Core
             float sizeB = Math.Max(0.001f, bodyB.GetEquivalentSize());
             float vn = Math.Max(0.15f, ev.NormalSpeed);
 
-            float massA = Math.Max(1e-7f, defA.DensityKgM3 * sizeA * sizeA * sizeA * ComputeShapeVolumeFactor(bodyA.Shape));
-            float massB = Math.Max(1e-7f, defB.DensityKgM3 * sizeB * sizeB * sizeB * ComputeShapeVolumeFactor(bodyB.Shape));
+            float volA = ComputeShapeVolumeFactor(bodyA.Shape);
+            float volB = ComputeShapeVolumeFactor(bodyB.Shape);
+            bool thinShellA = bodyA.WallThicknessM > 0f && (bodyA.Shape == ShapeKind.Box || bodyA.Shape == ShapeKind.Cylinder);
+            bool thinShellB = bodyB.WallThicknessM > 0f && (bodyB.Shape == ShapeKind.Box || bodyB.Shape == ShapeKind.Cylinder);
+            if (thinShellA)
+            {
+                float thinRatioA = bodyA.WallThicknessM / sizeA;
+                float blendA = MathEx.Clamp01((0.12f - thinRatioA) / 0.08f);
+                if (blendA > 0.001f)
+                    volA = MathEx.Lerp(volA, Math.Min(volA, 6.0f * thinRatioA), blendA);
+            }
+            if (thinShellB)
+            {
+                float thinRatioB = bodyB.WallThicknessM / sizeB;
+                float blendB = MathEx.Clamp01((0.12f - thinRatioB) / 0.08f);
+                if (blendB > 0.001f)
+                    volB = MathEx.Lerp(volB, Math.Min(volB, 6.0f * thinRatioB), blendB);
+            }
+
+            float massA = Math.Max(1e-7f, defA.DensityKgM3 * sizeA * sizeA * sizeA * volA);
+            float massB = Math.Max(1e-7f, defB.DensityKgM3 * sizeB * sizeB * sizeB * volB);
             double mStar = (bodyB.IsStatic && !bodyA.IsStatic)
                 ? massA
                 : ((bodyA.IsStatic && !bodyB.IsStatic)
                     ? massB
                     : ((double)massA * massB) / Math.Max(1e-12, (double)massA + massB));
             double rStar = (0.5 * sizeA * 0.5 * sizeB) / Math.Max(0.0005, 0.5 * sizeA + 0.5 * sizeB);
+            if (thinShellA || thinShellB)
+                rStar = Math.Min(0.020, rStar);
             double eStarPa = Math.Max(hasSoftPorous ? 0.008 : 0.2, eEff) * 1e9 / 0.91; // ν ≈ 0.30 -> 1 - ν^2 ≈ 0.91
 
             float contactTime;
