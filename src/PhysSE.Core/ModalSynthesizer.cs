@@ -56,10 +56,20 @@ namespace PhysSE.Core
             float invSampleRate = 1.0f / sampleRate;
             int remaining = buffer.Length - startSample;
 
-            // ヘルツ接触時間に基づくカットオフ（硬質衝突の第一零点 ~1.43/τc に沿い、硬さ・速度で連続拡張）
-            float speedBrightness = MathEx.Clamp((float)Math.Pow(normalSpeed / 2.0f, 0.62), 0.35f, 3.6f);
-            float hertzCoeff = MathEx.Lerp(0.62f, 1.45f, body.Hardness);
-            float cutoffHz = MathEx.Clamp((hertzCoeff / Math.Max(0.00003f, contactTimeSec)) * speedBrightness, 640f, 20000f);
+            // ヘルツ接触時間に基づくカットオフ（C1 連続なヘルツパルスに応じ高次へ滑らかに減衰）
+            float speedBrightness = MathEx.Clamp((float)Math.Pow(normalSpeed / 2.0f, 0.56), 0.38f, 2.8f);
+            float hertzCoeff = MathEx.Lerp(0.62f, 1.38f, body.Hardness);
+            float cutoffHz = MathEx.Clamp((hertzCoeff / Math.Max(0.00004f, contactTimeSec)) * speedBrightness, 640f, 14500f);
+
+            // 有限物体内の弾性波伝播遅延スケールと有限接触立ち上がり時定数
+            double ePaBody = Math.Max(0.05, def.YoungsModulusGpa) * 1e9;
+            double rhoBody = Math.Max(50.0, def.DensityKgM3);
+            float cLong = MathEx.Clamp((float)Math.Sqrt(ePaBody / rhoBody), 200f, 6500f);
+            float transitSpanSec = MathEx.Clamp(0.42f * sizeClamped / cLong, 0.00004f, 0.00055f);
+            float modalRiseTau = MathEx.Clamp(Math.Max(contactTimeSec * 0.48f, 0.00010f), 0.00010f, 0.00068f);
+            double modalRiseDecay = Math.Exp(-invSampleRate / modalRiseTau);
+            int modalRiseLen = Math.Max(2, (int)(modalRiseTau * 5.2f * sampleRate));
+            float matLossNorm = MathEx.Clamp01((def.BaseDamping / 45.0f) * 0.7f + def.ViscoelasticLoss * 0.8f);
 
             // 小型薄板真鍮ベル（<14cm: タイプライター鈴・目覚ましベル等）は教会の大鐘と異なり
             // 0.5x低次ハミングを持たず、薄殻ドーム固有の非整数次倍音と速い支持部減衰を持つ
@@ -81,8 +91,9 @@ namespace PhysSE.Core
                 float freq = def.BaseFrequencyHz * effRatio * freqScale * rng.Range(0.992f, 1.008f);
                 if (freq < 22f || freq > maxFreq) continue;
 
+                // ヘルツ接触時間に基づくカットオフ（C1 連続ヘルツパルスに準じ高次へ滑らかに減衰しつつ金属高域を維持）
                 float fRatio = freq / cutoffHz;
-                float hertzGain = 1.0f / (1.0f + fRatio * fRatio);
+                float hertzGain = 1.0f / (float)Math.Pow(1.0f + fRatio * fRatio, 1.12);
                 // 水滴や極小軽量衝突体など局所衝撃時に、本体全体の低次共振が過度に鳴らないよう制御
                 float modeSpatialFactor = lowModeAtten >= 0.999f
                     ? 1.0f
@@ -104,13 +115,25 @@ namespace PhysSE.Core
                     // 小型真鍮ドームの放射＋取付部損失（1.3秒サイレン化を防ぎ、澄んだ0.12〜0.32秒の鈴鳴りにする）
                     baseModeDamp = baseModeDamp * MathEx.Lerp(1.0f, 3.6f, smallBellFactor) + smallBellFactor * (9.5f + m * 1.4f);
                 }
+                // 高周波域（>7.5kHz）の熱弾性・粘性内部摩擦ロールオフ（広帯域シャリつきを物理抑制）
+                float hfExcess = Math.Max(0f, (freq - 7500f) / 7000f);
+                float hfInternalDamp = hfExcess * hfExcess * MathEx.Lerp(32f, 135f, matLossNorm);
                 float damping = baseModeDamp * Math.Max(0.2f, extraDampingMult)
                               + Math.Max(0.0f, extraDampingAdd) * MathEx.Lerp(0.75f, 1.35f, MathEx.Clamp01(mode.DecayScale / 2.0f))
+                              + hfInternalDamp
                               + deadFloor;
-                damping = MathEx.Clamp(damping, 0.45f, 260f);
+                damping = MathEx.Clamp(damping, 0.45f, 320f);
+
+                // 分散弾性波伝播遅延（低次曲げ波の遅れ＋有限形状経路分散により sample 0 位相過剰整列を自然に解消）
+                float dispDelaySec = MathEx.Clamp(
+                    transitSpanSec * (0.12f + 0.88f * rng.NextFloat()) + contactTimeSec * 0.22f / (float)Math.Sqrt(1.0 + m * 0.35),
+                    0f, 0.00072f);
+                int modeStart = startSample + (int)(dispDelaySec * sampleRate);
+                if (modeStart >= buffer.Length) continue;
+                int modeRemaining = buffer.Length - modeStart;
 
                 // 減衰後の有効長を打ち切ってCPU負荷を最小化（-80dB 相当: exp(-9.2)）
-                int modeSamples = Math.Min(remaining, (int)(9.2f / damping * sampleRate) + 1);
+                int modeSamples = Math.Min(modeRemaining, (int)(9.2f / damping * sampleRate) + 1);
                 if (modeSamples <= 1) continue;
 
                 double omega = 2.0 * Math.PI * freq * invSampleRate;
@@ -118,12 +141,25 @@ namespace PhysSE.Core
                 double cosW = Math.Cos(omega) * decayPerSample;
                 double sinW = Math.Sin(omega) * decayPerSample;
 
-                double phase = rng.Range(-0.18f, 0.18f);
-                double c = Math.Cos(phase) * amp;
-                double s = Math.Sin(phase) * amp;
+                // 接触点・放射点の空間モード形状符号 (±1) と微小位相分散
+                double modeSign = rng.NextFloat() < 0.5f ? 1.0 : -1.0;
+                double phase = rng.Range(-0.12f, 0.12f);
+                double c = Math.Cos(phase) * amp * modeSign;
+                double s = Math.Sin(phase) * amp * modeSign;
 
-                Span<float> dst = buffer.AsSpan(startSample, modeSamples);
-                for (int i = 0; i < dst.Length; i++)
+                Span<float> dst = buffer.AsSpan(modeStart, modeSamples);
+                int rLim = Math.Min(dst.Length, modalRiseLen);
+                double riseRem = 1.0;
+                for (int i = 0; i < rLim; i++)
+                {
+                    riseRem *= modalRiseDecay;
+                    dst[i] += (float)(s * (1.0 - riseRem));
+                    double cNext = c * cosW - s * sinW;
+                    double sNext = s * cosW + c * sinW;
+                    c = cNext;
+                    s = sNext;
+                }
+                for (int i = rLim; i < dst.Length; i++)
                 {
                     dst[i] += (float)s;
                     double cNext = c * cosW - s * sinW;
@@ -470,41 +506,92 @@ namespace PhysSE.Core
 
         internal static void AddTransientClick(float[] buffer, int sampleRate, int startSample, float contactTimeSec, float gain, float avgHardness, float normalSpeed, int seed)
         {
-            float durMul = MathEx.Lerp(2.2f, 1.05f, MathEx.Clamp01(avgHardness));
-            int len = Math.Min(buffer.Length - startSample, MathEx.Clamp((int)(contactTimeSec * sampleRate * durMul), 6, (int)(0.012f * sampleRate)));
-            if (len <= 2) return;
+            float hard = MathEx.Clamp01(avgHardness);
+            float durMul = MathEx.Lerp(2.4f, 1.45f, hard);
+            // 有限接触時間＋表面弾性波展開の物理下限を確保（2〜5サンプル針スパイクを防止）
+            float primarySec = MathEx.Clamp(Math.Max(contactTimeSec * durMul, MathEx.Lerp(0.00072f, 0.00032f, hard)), 0.00030f, 0.0055f);
+            float totalSec = MathEx.Clamp(primarySec * 2.8f + 0.00085f, 0.0014f, 0.014f);
+            int len = Math.Min(buffer.Length - startSample, Math.Max(16, (int)(totalSec * sampleRate)));
+            if (len <= 6) return;
 
             var rng = new FastDeterministicRng(seed);
+            float invSr = 1.0f / sampleRate;
             float lp = 0f;
             float lpPrev = 0f;
             float velFactor = MathEx.Clamp01((normalSpeed - 0.25f) / 5.5f);
-            float lpNorm = MathEx.Clamp01(avgHardness * (0.35f + 0.65f * velFactor));
-            float lpCutoffHz = MathEx.Clamp(800.0f * (float)Math.Pow(22000.0 / 800.0, lpNorm), 400.0f, sampleRate * 0.46f);
+            float lpNorm = MathEx.Clamp01(hard * (0.38f + 0.62f * velFactor));
+            // 高域の過剰ホワイトノイズを抑制（物理接触帯域 750..13200Hz）
+            float lpCutoffHz = MathEx.Clamp(750.0f * (float)Math.Pow(13200.0 / 750.0, lpNorm), 400.0f, sampleRate * 0.40f);
             float lpAlpha = DspPrimitives.ComputeOnePoleAlpha(lpCutoffHz, sampleRate);
-            float hpPole = (float)Math.Exp(-2.0 * Math.PI * 1150.0 / Math.Max(8000, sampleRate));
-            float noiseMix = MathEx.Lerp(0.18f, 0.82f, MathEx.Clamp01(velFactor * 0.65f + avgHardness * 0.35f));
-            float pulseMix = 1.0f - noiseMix;
-            float crackScale = MathEx.Clamp01(avgHardness * (0.45f + 0.55f * velFactor));
+            float hpPole = (float)Math.Exp(-2.0 * Math.PI * 920.0 / Math.Max(8000, sampleRate));
+            float noiseMix = MathEx.Lerp(0.18f, 0.62f, MathEx.Clamp01(velFactor * 0.55f + hard * 0.45f));
+            float pulseMix = 1.0f - noiseMix * 0.65f;
+
+            // 微小多点接触サブインパルス（3点、非周期分散＋独立符号）
+            float sub1T = rng.Range(0.00010f, 0.00024f);
+            float sub2T = rng.Range(0.00028f, 0.00052f);
+            float sub3T = rng.Range(0.00056f, 0.00095f);
+            float sub1A = (rng.NextFloat() < 0.5f ? 1f : -1f) * rng.Range(0.32f, 0.52f);
+            float sub2A = (rng.NextFloat() < 0.5f ? 1f : -1f) * rng.Range(0.22f, 0.38f);
+            float sub3A = (rng.NextFloat() < 0.5f ? 1f : -1f) * rng.Range(0.14f, 0.26f);
+            float subW = MathEx.Clamp(primarySec * 0.72f, 0.00020f, 0.0014f);
+
+            // 2段短遅延オールパスによる接触波分散（周波数間の位相過剰整列を自然に解消）
+            int ap0Len = MathEx.Clamp((int)(0.00011f * sampleRate * rng.Range(0.85f, 1.15f)), 3, 16);
+            int ap1Len = MathEx.Clamp((int)(0.00021f * sampleRate * rng.Range(0.85f, 1.15f)), 4, 24);
+            Span<float> ap0 = stackalloc float[ap0Len];
+            Span<float> ap1 = stackalloc float[ap1Len];
+            ap0.Clear(); ap1.Clear();
+            int i0 = 0, i1 = 0;
+            float apG = MathEx.Lerp(0.38f, 0.56f, hard);
+
+            float riseTau = MathEx.Clamp(primarySec * 0.45f, 0.00012f, 0.0008f);
+            float tailTau = MathEx.Clamp(primarySec * 1.35f, 0.00045f, 0.0038f);
 
             for (int i = 0; i < len; i++)
             {
-                float tNorm = (float)i / (len - 1);
-                float env = (float)Math.Sin(Math.PI * tNorm);
-                // 遠方放射音圧は接触力の時間微分 (dF/dt) に比例するゼロ平均バイポーラ波形（直流・超低域漏れを防止）
-                float bipolarPulse = (float)Math.Sin(2.0 * Math.PI * tNorm) * env * 1.25f;
+                float t = i * invSr;
+                float pulse = 0f;
+                // 非対称ヘルツ接触力 F(u) = u^1.5 (1-u)^2.2 の厳密解析微分（ゼロ平均・滑らか立ち上がり・非対称圧縮/解放）
+                if (t < primarySec)
+                {
+                    float u = t / primarySec;
+                    double dF = Math.Sqrt(u) * Math.Pow(1.0 - u, 1.2) * (1.5 - 3.7 * u) * 3.26;
+                    pulse += (float)dF;
+                }
+                float dt1 = t - sub1T;
+                if (dt1 > 0f && dt1 < subW)
+                {
+                    float u1 = dt1 / subW;
+                    pulse += sub1A * (float)(Math.Sqrt(u1) * Math.Pow(1.0 - u1, 1.2) * (1.5 - 3.7 * u1) * 3.26);
+                }
+                float dt2 = t - sub2T;
+                if (dt2 > 0f && dt2 < subW)
+                {
+                    float u2 = dt2 / subW;
+                    pulse += sub2A * (float)(Math.Sqrt(u2) * Math.Pow(1.0 - u2, 1.2) * (1.5 - 3.7 * u2) * 3.26);
+                }
+                float dt3 = t - sub3T;
+                if (dt3 > 0f && dt3 < subW)
+                {
+                    float u3 = dt3 / subW;
+                    pulse += sub3A * (float)(Math.Sqrt(u3) * Math.Pow(1.0 - u3, 1.2) * (1.5 - 3.7 * u3) * 3.26);
+                }
+
                 float noise = rng.NextGaussian();
                 lp += lpAlpha * (noise - lp);
                 float hpNoise = lp - lpPrev * hpPole;
                 lpPrev = lp;
-                // 接触初期 (0〜35%) の剛体マイクロアスペリティ破断スパイク（硬質・高速衝突ほど鋭い立ち上がり）
-                float onsetCrack = 0f;
-                if (tNorm < 0.35f && crackScale > 0.15f)
-                {
-                    float u = tNorm / 0.35f;
-                    onsetCrack = ((float)Math.Sin(2.0 * Math.PI * u) * 0.65f + hpNoise * 0.85f) * (1.0f - u) * crackScale * 0.95f;
-                }
-                float sample = (bipolarPulse * pulseMix + hpNoise * noiseMix * env + onsetCrack) * gain;
-                buffer[startSample + i] += sample;
+
+                float env = (1.0f - (float)Math.Exp(-t / riseTau)) * (float)Math.Exp(-t / tailTau);
+                float raw = (pulse * pulseMix + hpNoise * noiseMix * env) * 0.72f;
+
+                float d0 = ap0[i0]; float y0 = -apG * raw + d0; ap0[i0] = raw + apG * y0; if (++i0 >= ap0Len) i0 = 0;
+                float d1 = ap1[i1]; float y1 = -apG * y0 + d1; ap1[i1] = y0 + apG * y1; if (++i1 >= ap1Len) i1 = 0;
+
+                float sample = y1 * gain;
+                if (MathEx.IsFinite(sample))
+                    buffer[startSample + i] += sample;
             }
         }
 

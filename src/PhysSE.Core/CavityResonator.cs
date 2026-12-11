@@ -114,8 +114,9 @@ namespace PhysSE.Core
             float lpCutoffHz = MathEx.Clamp(lpBaseHz, 120f, _sampleRate * 0.42f);
             _lpAlpha = ComputeOnePoleAlpha(lpCutoffHz, _sampleRate);
 
-            // 開口端放射 HPF カットオフ（サンプルレート連動）
-            float radHpHz = MathEx.Clamp(MathEx.Lerp(160f, 1450f, brightness), 40f, _sampleRate * 0.35f);
+            // 開口端放射 HPF カットオフ（サンプルレートおよび空洞スケール連動：小型空洞ほど低中域放射効率が下がる）
+            float apertureScale = MathEx.Clamp((float)Math.Pow(0.25 / Math.Max(0.025, lengthM), 0.35), 0.65f, 1.85f);
+            float radHpHz = MathEx.Clamp(MathEx.Lerp(160f, 1450f, brightness) * apertureScale, 40f, _sampleRate * 0.35f);
             _radHpAlpha = ComputeOnePoleAlpha(radHpHz, _sampleRate);
 
             // ループ内 DC ブロッカー（20Hz、サンプルレート連動）
@@ -124,8 +125,9 @@ namespace PhysSE.Core
             _delaySamples = delaySamples;
             _wetMix = wetMix;
             _apertureBrightness = brightness;
-            // 高 Q 共鳴時の過大ブーストを防ぐエネルギー補償スケール
-            _inputScale = MathEx.Lerp(0.42f, 0.88f, effDamping);
+            // コム共振ループの理論 RMS エネルギーゲイン 1/sqrt(1-g^2) に基づく正規化（小口径・低 wetMix 時の箱鳴り肥大を防止）
+            float rmsNorm = (float)Math.Sqrt(Math.Max(0.08f, 1.0f - _feedbackGain * _feedbackGain));
+            _inputScale = MathEx.Clamp(rmsNorm * 0.86f, 0.24f, 0.88f);
             _bypass = false;
         }
 
@@ -203,9 +205,9 @@ namespace PhysSE.Core
             if (Math.Abs(_radLpState) < DenormalGuard) _radLpState = 0f;
             float radiatedHp = tubeOut - _radLpState;
 
-            // 管内共鳴と開口端放射のブレンド
-            float wet = tubeOut * MathEx.Lerp(0.78f, 0.36f, _apertureBrightness)
-                      + radiatedHp * MathEx.Lerp(0.28f, 0.82f, _apertureBrightness);
+            // 管内共鳴と開口端放射の正規化ブレンド（合計重み 1.0 を維持）
+            float wet = tubeOut * MathEx.Lerp(0.62f, 0.26f, _apertureBrightness)
+                      + radiatedHp * MathEx.Lerp(0.38f, 0.74f, _apertureBrightness);
 
             float output = x * (1.0f - _wetMix) + wet * _wetMix;
             return MathEx.IsFinite(output) ? output : 0f;
