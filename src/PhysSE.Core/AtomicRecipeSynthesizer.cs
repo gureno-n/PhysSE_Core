@@ -1110,11 +1110,39 @@ namespace PhysSE.Core
                 {
                     float speedBright = MathEx.Clamp((float)Math.Pow(speed / 3.0f, 0.24), 0.75f, 1.55f);
                     // 接触エッジ帯域は音速 cA と代表寸法 (緩やかな 0.42 乗則) で決定し、大寸法の硬質金属でも高域の硬さを維持
-                    float clickHz = ClampFreq(MathEx.Clamp(cA * 0.58f * (float)Math.Pow(0.03f / Math.Max(0.002f, sizeAM), 0.42) * (0.72f + 0.48f * hard) * speedBright * pitchScale, 650f, 15500f), sr);
+                    float clickHz = ClampFreq(MathEx.Clamp(cA * 0.58f * (float)Math.Pow(0.03f / Math.Max(0.002f, sizeAM), 0.42) * (0.72f + 0.48f * hard) * speedBright * pitchScale, 1200f, 15500f), sr);
                     float contactMs = MathEx.Clamp(contactSec * 1000.0f * MathEx.Lerp(1.05f, 0.65f, load), 0.045f, 1.6f);
-                    float attackAmp = 1.08f * impactAttackCouple * rigidWeight * (0.35f + 0.65f * effStiffPair) * physScale;
+                    float attackAmp = 0.96f * impactAttackCouple * rigidWeight * (0.35f + 0.65f * effStiffPair) * physScale;
                     AddContactTransient(buf, ch, totalFrames, sr, startFrame,
                         clickHz, contactMs, effStiffPair, Math.Min(lossA, lossB), drive, attackAmp, panL, panR, ref rng, unevenA);
+
+                    // 接触局所の高次応力波モード結合（大寸法硬質部品 L_A > 40mm で全体モードが 1-2kHz へ下がった際の 2.5〜11kHz 接触域モードを物理補完）
+                    float largeSpanBlend = SmoothStep01((sizeAM - 0.035f) / 0.065f);
+                    if (largeSpanBlend > 0.02f)
+                    {
+                        float localContactM = MathEx.Clamp(sizeAM * 0.44f, 0.035f, 0.095f);
+                        float localModeAmp = largeSpanBlend * (0.35f + 0.65f * effStiffPair) * rigidWeight
+                            * MathEx.Lerp(0.75f, 1.25f, load) * MathEx.Lerp(0.88f, 0.34f, enclosureScale) * physScale;
+                        AddStrikerLocalModes(buf, ch, totalFrames, sr, startFrame,
+                            Math.Max(cA, cB), localContactM, Math.Min(sizeAM, sizeBM), p.ShapeA,
+                            contactSec, Math.Min(lossA, lossB), Math.Min(res, effResB), Math.Max(load, 0.58f), pitchScale,
+                            localModeAmp, panL, panR, ref rng);
+                    }
+
+                    // 高速・高反発剛体衝突の微小着座リバウンド（面／角の段階的密着による 1.5〜5.0ms 実効エネルギー充填）
+                    if (speed > 1.15f && restit > 0.28f && load > 0.38f)
+                    {
+                        float settleGapSec = MathEx.Clamp(contactSec * 5.5f + 0.0014f * MathEx.Lerp(1.3f, 0.65f, load), 0.0012f, 0.0052f);
+                        int settleFrame = startFrame + (int)(settleGapSec * sr);
+                        float settleAmp = attackAmp * restit * MathEx.Lerp(0.30f, 0.48f, MathEx.Clamp01((speed - 1.0f) / 3.0f));
+                        if (settleFrame < totalFrames && settleAmp > 1e-4f)
+                        {
+                            AddContactTransient(buf, ch, totalFrames, sr, settleFrame,
+                                ClampFreq(clickHz * rng.Range(0.88f, 1.06f), sr),
+                                MathEx.Clamp(contactMs * 1.25f, 0.06f, 2.0f),
+                                effStiffPair, Math.Min(lossA, lossB), drive * 0.5f, settleAmp, panL, panR, ref rng, unevenA);
+                        }
+                    }
                 }
 
                 float shellHz = hasExplicitWall
@@ -1135,8 +1163,10 @@ namespace PhysSE.Core
                     float sizeMomCouple = 0.22f + 0.78f * (0.55f * enclosureScale + 0.45f * momShellScale);
                     float resCouple = 0.25f + 0.75f * effResB;
                     float matRadFactor = MathEx.Lerp(1.05f, 0.42f, lossB);
+                    // 大型薄板筐体（sizeB >= 250mm）の重厚共鳴は維持しつつ、中小型硬質部品の中域箱鳴り肥大を抑える連続スケーリング
+                    float shellBodyScale = MathEx.Lerp(0.72f, 1.38f, enclosureScale);
                     float shellGainRatio = MathEx.Clamp(
-                        shapeShellFactor * impedanceCouple * sizeMomCouple * resCouple * matRadFactor * loadShellCouple * 1.25f * thinShellBlend,
+                        shapeShellFactor * impedanceCouple * sizeMomCouple * resCouple * matRadFactor * loadShellCouple * shellBodyScale * thinShellBlend,
                         0.0f, 1.85f);
 
                     if (shellGainRatio > 0.02f)
@@ -1148,16 +1178,16 @@ namespace PhysSE.Core
                 }
 
                 // 軟質多孔質（専用 AddSoftPorousImpact 済み）以外の剛体衝突へ運動量伝達ダイポール初撃を連続加算
-                // 加速度ダイポール幅は実ヘルツ接触時間 τc 基準とし、中低域が硬質エッジを覆い潰すのを防ぐ
+                // 加速度ダイポール幅は実ヘルツ接触時間 τc 基準とし、低域の質量骨格を保ちつつ硬質エッジを覆い潰さない
                 float momLog = MathEx.Clamp01(((float)Math.Log10(Math.Max(1e-4f, impulseJ)) + 1.55f) / 2.55f);
                 if (momLog > 0.04f && rigidWeight > 0.05f)
                 {
                     float dipoleDurSec = MathEx.Clamp(contactSec * 1.15f + 0.00010f * (sizeAM / 0.05f), 0.00022f, 0.0018f);
-                    float structHz = ClampFreq(MathEx.Clamp(shellHz * 0.72f, 68f, 440f), sr);
+                    float structHz = ClampFreq(MathEx.Clamp(Math.Min(shellHz * 0.55f, 220f + 160f * (1.0f - enclosureScale)), 68f, 340f), sr);
                     double kaDip = Math.PI * structHz * sizeBM / 343.0;
                     float radDip = MathEx.Clamp((float)(kaDip / Math.Sqrt(0.22 + kaDip * kaDip)), 0.18f, 1.0f);
-                    float momAmp = (float)Math.Pow(momLog, 1.55) * 0.30f * radDip * loadShellCouple * rigidWeight * physScale;
-                    float structTau = MathEx.Lerp(0.0040f, 0.020f, enclosureScale * enclosureScale) * MathEx.Lerp(1.15f, 0.62f, lossB);
+                    float momAmp = (float)Math.Pow(momLog, 1.45) * 0.42f * radDip * loadShellCouple * rigidWeight * physScale;
+                    float structTau = MathEx.Lerp(0.0045f, 0.020f, enclosureScale * enclosureScale) * MathEx.Lerp(1.15f, 0.62f, lossB);
                     AddStructuralMomentumImpulse(buf, ch, totalFrames, sr, startFrame,
                         structHz, dipoleDurSec, structTau, stiffB, lossB, momAmp, panL, panR, ref rng);
                 }
@@ -1219,9 +1249,15 @@ namespace PhysSE.Core
             int maxLen = Math.Min(totalFrames - startFrame, durFrames + tailFrames);
             if (maxLen <= 16) return;
 
+            // 面接触・組付け状態における界面摩擦ダンピングを連続算出（resonance 省略時の自由振動・弓弾き金属鳴りを防止）
+            bool hasExplicitRes = p.Resonance >= 0f;
+            float resRelease = hasExplicitRes ? MathEx.Clamp01((res - 0.55f) / 0.45f) * 0.55f : 0f;
+            float thinConstraint = (MathEx.IsFinite(p.WallThicknessMm) && p.WallThicknessMm > 0f) ? 0.18f : 0f;
+            float contactDamp = MathEx.Clamp01((0.38f + 0.44f * load + thinConstraint) * (1.0f - resRelease));
+
             float[] local = new float[maxLen];
             var ev = new FrictionEvent(0f, durSec, Vec3.Zero, new Vec3(avgSlideSpeed * durSec, 0f, 0f), slideSpeed, slideEndSpeed, forceScale);
-            FrictionSynthesizer.SynthesizeFriction(local, sr, ev, bodyA, bodyB, layerSeed, 0f);
+            FrictionSynthesizer.SynthesizeFriction(local, sr, ev, bodyA, bodyB, layerSeed, 0f, contactDamp);
 
             float peak = 0f;
             for (int i = 0; i < maxLen; i++)
@@ -1858,16 +1894,16 @@ namespace PhysSE.Core
             float uneven = MathEx.Clamp01(unevenness);
             float cSec = MathEx.Clamp(contactMs * 0.001f, 0.000035f, 0.0038f);
 
-            // 2段階減衰時定数：接触直後 (0-2ms) の高速散逸と、極めて短い構造残響 (2-12ms)
-            float fastTau = MathEx.Clamp(cSec * 1.15f + MathEx.Lerp(0.00020f, 0.00080f, 1.0f - loss), 0.00022f, 0.0022f);
-            float slowTau = MathEx.Clamp(fastTau * MathEx.Lerp(3.2f, 1.6f, loss), 0.0012f, 0.0075f);
+            // 2段階減衰時定数：接触直後 (0-3ms) の実効エネルギー密度と、短い構造散乱残響 (3-14ms)
+            float fastTau = MathEx.Clamp(cSec * 1.45f + MathEx.Lerp(0.00050f, 0.00115f, 1.0f - loss), 0.00055f, 0.0028f);
+            float slowTau = MathEx.Clamp(fastTau * MathEx.Lerp(3.6f, 1.8f, loss), 0.0022f, 0.0110f);
             int len = Math.Min(totalFrames - startFrame, Math.Max(48, (int)(slowTau * 6.5f * sr)));
 
-            // 連続物理帯域（ヤング率剛性が高いほど 10〜19kHz の超高域硬質エッジまで伸びる）
+            // 連続物理帯域（高剛性材でも 2.5〜6kHz の金属の芯と >6kHz のエッジを均等に両立）
             float hpHz = MathEx.Clamp(centerHz * MathEx.Lerp(0.26f, 0.34f, stiff), 380f, 3600f);
             float lpHz = MathEx.Clamp(MathEx.Lerp(4200f, 19200f, stiff), 3400f, nyq);
-            float coreBpHz = MathEx.Clamp(centerHz * MathEx.Lerp(0.82f, 0.52f, stiff), 850f, Math.Min(5600f, nyq * 0.55f));
-            float edgeBpHz = MathEx.Clamp(Math.Max(centerHz * 1.45f, MathEx.Lerp(3200f, 9600f, stiff)), 2400f, nyq * 0.82f);
+            float coreBpHz = MathEx.Clamp(centerHz * MathEx.Lerp(0.78f, 0.84f, stiff), 1200f, Math.Min(5400f, nyq * 0.55f));
+            float edgeBpHz = MathEx.Clamp(Math.Max(centerHz * 1.48f, MathEx.Lerp(3200f, 9400f, stiff)), 2600f, nyq * 0.82f);
 
             var excHp = new SvfFilter();
             var outLp = new SvfFilter();
@@ -1876,8 +1912,8 @@ namespace PhysSE.Core
             excHp.SetCoefficients(hpHz, 0.72f, sr);
             outLp.SetCoefficients(lpHz, 0.707f, sr);
             // Q は広く保ちコムフィルタ・音階感を排除（高密度・広帯域な実物接触音色）
-            coreBp.SetCoefficients(coreBpHz, MathEx.Lerp(1.35f, 0.78f, stiff), sr);
-            edgeBp.SetCoefficients(edgeBpHz, 0.75f, sr);
+            coreBp.SetCoefficients(coreBpHz, MathEx.Lerp(1.25f, 0.72f, stiff), sr);
+            edgeBp.SetCoefficients(edgeBpHz, 0.72f, sr);
 
             // 4段オールパス拡散（疎なコムピークを作らずに高密度な構造散乱を生成）
             int ap0Len = MathEx.Clamp((int)(0.00017f * sr * rng.Range(0.88f, 1.12f)), 3, 24);
@@ -1890,64 +1926,82 @@ namespace PhysSE.Core
             Span<float> ap3 = stackalloc float[ap3Len];
             ap0.Clear(); ap1.Clear(); ap2.Clear(); ap3.Clear();
             int i0 = 0, i1 = 0, i2 = 0, i3 = 0;
-            float apG = MathEx.Lerp(0.32f, 0.62f, stiff * (1.0f - loss * 0.65f));
+            float apG = MathEx.Lerp(0.36f, 0.66f, stiff * (1.0f - loss * 0.62f));
 
-            // 0〜1.3ms の非周期ミクロアスペリティ多点接触クラスター（4点、表面凹凸 unevenness で時間幅・密度を連続制御）
-            float spreadScale = MathEx.Lerp(0.68f, 1.45f, uneven);
-            float asperityAmpScale = MathEx.Lerp(0.76f, 1.32f, uneven);
-            float m1T = rng.Range(0.00011f, 0.00026f) * spreadScale;
-            float m2T = rng.Range(0.00030f, 0.00058f) * spreadScale;
-            float m3T = rng.Range(0.00062f, 0.00108f) * spreadScale;
-            float m1A = rng.Range(0.42f, 0.72f) * (0.45f + 0.55f * stiff) * asperityAmpScale;
-            float m2A = rng.Range(0.26f, 0.52f) * (0.35f + 0.65f * stiff) * asperityAmpScale;
-            float m3A = rng.Range(0.16f, 0.34f) * (0.30f + 0.70f * stiff) * asperityAmpScale;
+            // 0〜2.8ms の非周期ミクロアスペリティ多点着座クラスター（5点：単一0.2ms針ピーク集中を防ぎ実物理の0-3msエネルギー密度を形成）
+            float spreadScale = MathEx.Lerp(0.72f, 1.45f, uneven);
+            float asperityAmpScale = MathEx.Lerp(0.80f, 1.32f, uneven);
+            float m1T = rng.Range(0.00013f, 0.00028f) * spreadScale;
+            float m2T = rng.Range(0.00034f, 0.00062f) * spreadScale;
+            float m3T = rng.Range(0.00070f, 0.00118f) * spreadScale;
+            float m4T = rng.Range(0.00125f, 0.00195f) * spreadScale;
+            float m5T = rng.Range(0.00205f, 0.00295f) * spreadScale;
+            float m1A = rng.Range(0.46f, 0.72f) * (0.45f + 0.55f * stiff) * asperityAmpScale;
+            float m2A = rng.Range(0.34f, 0.58f) * (0.38f + 0.62f * stiff) * asperityAmpScale;
+            float m3A = rng.Range(0.24f, 0.42f) * (0.35f + 0.65f * stiff) * asperityAmpScale;
+            float m4A = rng.Range(0.16f, 0.28f) * (0.30f + 0.70f * stiff) * asperityAmpScale;
+            float m5A = rng.Range(0.10f, 0.20f) * (0.28f + 0.72f * stiff) * asperityAmpScale;
 
-            float primaryWidth = MathEx.Clamp(cSec * 0.75f, 0.000045f, 0.00055f);
-            float edgeWeight = MathEx.Lerp(0.18f, 0.68f, stiff);
-            float scatterWeight = MathEx.Lerp(0.20f, 0.55f, (1.0f - loss) * (0.4f + 0.6f * stiff));
-            float directWeight = MathEx.Lerp(0.95f, 1.12f, stiff);
+            float primaryWidth = MathEx.Clamp(cSec * 0.82f, 0.000055f, 0.00062f);
+            float edgeWeight = MathEx.Lerp(0.18f, 0.64f, stiff);
+            float scatterWeight = MathEx.Lerp(0.24f, 0.60f, (1.0f - loss) * (0.4f + 0.6f * stiff));
+            float directWeight = MathEx.Lerp(0.88f, 1.02f, stiff);
+            // 接触面の微小塑性降伏による単一サンプル針ピーク抑制（音色を濁らせず 0-3ms 実効エネルギーを保持）
+            float contactYieldDrive = 1.0f + 0.36f * stiff + drive * 1.35f;
 
             float prevN = 0f;
             for (int i = 0; i < len; i++)
             {
                 float t = i * invSr;
                 float n = rng.NextGaussian();
-                float diffN = n - prevN * 0.42f; // 広帯域エッジ強調（中〜高域バランス維持）
+                float diffN = n - prevN * 0.45f; // 広帯域エッジ強調（中〜高域バランス維持）
                 prevN = n;
 
                 float imp = 0f;
-                // 主接触バイポーラヘルツ衝撃
+                // 主接触バイポーラヘルツ衝撃（単一針スパイク過多を抑えつつ鋭い立ち上がりを維持）
                 if (t < primaryWidth)
                 {
                     float u = t / primaryWidth;
                     float env0 = (float)Math.Sin(Math.PI * u);
                     float bip = (float)Math.Sin(TwoPi * u) * env0;
-                    imp += bip * 1.55f + diffN * env0 * (0.75f + 0.55f * stiff);
+                    imp += bip * 1.15f + diffN * env0 * (0.72f + 0.52f * stiff);
                 }
 
-                // ミクロアスペリティ多点接触（0〜1.3ms の高密度「ジャキッ／カチッ」粒子）
+                // ミクロアスペリティ多点着座（0〜2.8ms の高密度な硬質接触エネルギー塊）
                 float dt1 = t - m1T;
-                if (dt1 >= 0f && dt1 < 0.00016f)
+                if (dt1 >= 0f && dt1 < 0.00018f)
                 {
-                    float u1 = dt1 / 0.00016f;
-                    imp += m1A * ((float)Math.Sin(TwoPi * u1) * (float)Math.Sin(Math.PI * u1) + diffN * 0.65f);
+                    float u1 = dt1 / 0.00018f;
+                    imp += m1A * ((float)Math.Sin(TwoPi * u1) * (float)Math.Sin(Math.PI * u1) + diffN * 0.68f);
                 }
                 float dt2 = t - m2T;
-                if (dt2 >= 0f && dt2 < 0.00018f)
+                if (dt2 >= 0f && dt2 < 0.00020f)
                 {
-                    float u2 = dt2 / 0.00018f;
-                    imp += m2A * ((float)Math.Sin(TwoPi * u2) * (float)Math.Sin(Math.PI * u2) + diffN * 0.55f);
+                    float u2 = dt2 / 0.00020f;
+                    imp += m2A * ((float)Math.Sin(TwoPi * u2) * (float)Math.Sin(Math.PI * u2) + diffN * 0.60f);
                 }
                 float dt3 = t - m3T;
-                if (dt3 >= 0f && dt3 < 0.00020f)
+                if (dt3 >= 0f && dt3 < 0.00022f)
                 {
-                    float u3 = dt3 / 0.00020f;
-                    imp += m3A * ((float)Math.Sin(TwoPi * u3) * (float)Math.Sin(Math.PI * u3) + diffN * 0.45f);
+                    float u3 = dt3 / 0.00022f;
+                    imp += m3A * ((float)Math.Sin(TwoPi * u3) * (float)Math.Sin(Math.PI * u3) + diffN * 0.52f);
+                }
+                float dt4 = t - m4T;
+                if (dt4 >= 0f && dt4 < 0.00024f)
+                {
+                    float u4 = dt4 / 0.00024f;
+                    imp += m4A * ((float)Math.Sin(TwoPi * u4) * (float)Math.Sin(Math.PI * u4) + diffN * 0.45f);
+                }
+                float dt5 = t - m5T;
+                if (dt5 >= 0f && dt5 < 0.00026f)
+                {
+                    float u5 = dt5 / 0.00026f;
+                    imp += m5A * ((float)Math.Sin(TwoPi * u5) * (float)Math.Sin(Math.PI * u5) + diffN * 0.38f);
                 }
 
-                // 接触直後の急速減衰広帯域摩擦・応力波バースト (0〜3ms)
+                // 接触直後の急速減衰広帯域摩擦・応力波バースト (0〜4ms)
                 float burstEnv = (float)Math.Exp(-t / fastTau);
-                imp += diffN * burstEnv * (0.28f + 0.42f * stiff);
+                imp += diffN * burstEnv * (0.34f + 0.48f * stiff);
 
                 float exc = excHp.ProcessHighPass(imp);
 
@@ -1957,16 +2011,14 @@ namespace PhysSE.Core
                 float d2 = ap2[i2]; float y2 = -apG * y1 + d2;  ap2[i2] = y1 + apG * y2;  if (++i2 >= ap2Len) i2 = 0;
                 float d3 = ap3[i3]; float y3 = -apG * y2 + d3;  ap3[i3] = y2 + apG * y3;  if (++i3 >= ap3Len) i3 = 0;
 
-                // 2段階減衰エンベロープ（0-2ms の爆発的ピーク → 2-12ms で一気に -14〜-18dB 散逸）
-                float twoStageEnv = 0.84f * burstEnv + 0.16f * (float)Math.Exp(-t / slowTau);
+                // 2段階減衰エンベロープ（0-3ms の高密度ピーク → 3-14ms で自然に散逸）
+                float twoStageEnv = 0.72f * burstEnv + 0.28f * (float)Math.Exp(-t / slowTau);
 
-                float core = coreBp.ProcessBandPassUnity(exc) * 1.15f + exc * 0.30f;
-                float edge = edgeBp.ProcessBandPassUnity(exc * 0.90f + y3 * 0.32f) * edgeWeight;
-                // 基準ピーク ~0.8-1.0 に事前正規化してから任意の連続非線形ドライブを適用（初撃クレストファクタ保護・1.2ms 境界段差解消）
-                float s = outLp.ProcessLowPass((core * directWeight + y3 * scatterWeight + edge * 0.65f) * twoStageEnv) * 0.58f;
+                float core = coreBp.ProcessBandPassUnity(exc) * 1.15f + exc * 0.26f;
+                float edge = edgeBp.ProcessBandPassUnity(exc * 0.88f + y3 * 0.34f) * edgeWeight;
+                float s = outLp.ProcessLowPass((core * directWeight + y3 * scatterWeight + edge * 0.64f) * twoStageEnv) * 0.50f;
 
-                if (drive > 0.01f)
-                    s = SoftSaturate(s, 1.0f + drive * 1.35f);
+                s = SoftSaturate(s, contactYieldDrive);
 
                 s *= amp;
                 if (MathEx.IsFinite(s))
@@ -2048,8 +2100,8 @@ namespace PhysSE.Core
             float refSpeedBright = MathEx.Clamp((float)Math.Pow(vRef / 1.5f, 0.26), 0.68f, 1.70f);
             bool hasExplicitFreqStart = MathEx.IsFinite(p.FreqStartHz) && p.FreqStartHz > 20f;
 
-            // --- 1) 共有構造モーダルバンク構築（移動体 A: 6モード + 固定ガイド/筐体 B: 8モード） ---
-            const int maxModes = 14;
+            // --- 1) 共有構造モーダルバンク構築（移動体 A: 4モード + 固定ガイド/筐体 B: 6モード + 接触エッジ局所高次: 6モード） ---
+            const int maxModes = 16;
             Span<SlideModalResonator> modes = stackalloc SlideModalResonator[maxModes];
             int modeCount = 0;
 
@@ -2076,7 +2128,7 @@ namespace PhysSE.Core
             float etaSlideB = (0.014f + 0.115f * lossB * lossB) + MathEx.Lerp(0.075f, 0.195f, load) * MathEx.Lerp(1.45f, 0.72f, effRes);
             float sigmaFloor = MathEx.Lerp(210.0f, 440.0f, load);
 
-            for (int k = 0; k < 6 && modeCount < maxModes; k++)
+            for (int k = 0; k < 4 && modeCount < maxModes; k++)
             {
                 float freq = fBaseA * ratiosA[k] * rng.Range(0.96f, 1.04f);
                 if (freq < 90f || freq > nyq) continue;
@@ -2092,7 +2144,7 @@ namespace PhysSE.Core
                 {
                     CosW = (float)(Math.Cos(omega) * dec),
                     SinW = (float)(Math.Sin(omega) * dec),
-                    BaseGain = eqEnergy * w * radEff * 0.72f,
+                    BaseGain = eqEnergy * w * radEff * 0.48f,
                     RadSign = rng.NextFloat() < 0.5f ? 1.0f : -1.0f,
                     ModePhase = rng.Range(0f, (float)Math.PI),
                     PhiCur = 0.65f,
@@ -2106,7 +2158,7 @@ namespace PhysSE.Core
             double zB = defB.DensityKgM3 * (double)cB;
             float transAB = (float)((4.0 * zA * zB) / Math.Max(1.0, (zA + zB) * (zA + zB)));
             float guideCouple = (0.38f + 0.62f * (float)Math.Sqrt(MathEx.Clamp01(transAB))) * MathEx.Lerp(0.82f, 1.32f, load);
-            for (int k = 0; k < 8 && modeCount < maxModes; k++)
+            for (int k = 0; k < 6 && modeCount < maxModes; k++)
             {
                 float freq = fBaseB * ratiosB[k] * rng.Range(0.96f, 1.04f);
                 if (freq < 75f || freq > nyq) continue;
@@ -2122,12 +2174,39 @@ namespace PhysSE.Core
                 {
                     CosW = (float)(Math.Cos(omega) * dec),
                     SinW = (float)(Math.Sin(omega) * dec),
-                    BaseGain = eqEnergy * w * radEff * guideCouple * 0.84f,
+                    BaseGain = eqEnergy * w * radEff * guideCouple * 0.56f,
                     RadSign = rng.NextFloat() < 0.5f ? 1.0f : -1.0f,
                     ModePhase = rng.Range(0f, (float)Math.PI),
                     PhiCur = 0.65f,
                     IsPartA = false,
                     OrderIdx = k
+                };
+            }
+
+            // 接触エッジ・局所剛性スケールの高次モード（6本：大寸法硬質部品の摺動でも 2.8〜14kHz の乾いた硬質エッジを物理的に維持）
+            float localSlideM = MathEx.Clamp(Math.Min(sizeAM, sizeBM) * 0.38f, 0.024f, 0.078f);
+            float fBaseEdge = MathEx.Clamp(0.036f * Math.Max(cA, cB) / Math.Max(0.004f, localSlideM) * pitchScale, 2200f, nyq * 0.42f);
+            float etaEdge = (0.018f + 0.14f * Math.Min(lossA, lossB)) + MathEx.Lerp(0.09f, 0.20f, load);
+            float edgeModeCouple = (0.28f + 0.72f * effStiff) * (1.0f - 0.55f * Math.Min(lossA, lossB));
+            for (int k = 0; k < 6 && modeCount < maxModes; k++)
+            {
+                float freq = fBaseEdge * StrikerPlateRatios[k] * rng.Range(0.95f, 1.05f);
+                if (freq < 1800f || freq > nyq) continue;
+                float sigma = MathEx.Clamp((float)Math.PI * freq * etaEdge * (1.0f + 0.05f * k) + 520.0f, 520.0f, 5800.0f);
+                float eqEnergy = (float)Math.Sqrt(4.0 * sigma * invSr);
+                float w = (1.0f / (1.0f + 0.10f * k)) * rng.Range(0.78f, 1.22f);
+                double omega = TwoPi * freq * invSr;
+                double dec = Math.Exp(-sigma * invSr);
+                modes[modeCount++] = new SlideModalResonator
+                {
+                    CosW = (float)(Math.Cos(omega) * dec),
+                    SinW = (float)(Math.Sin(omega) * dec),
+                    BaseGain = eqEnergy * w * edgeModeCouple * 0.96f,
+                    RadSign = rng.NextFloat() < 0.5f ? 1.0f : -1.0f,
+                    ModePhase = rng.Range(0f, (float)Math.PI),
+                    PhiCur = 0.75f,
+                    IsPartA = (k & 1) == 0,
+                    OrderIdx = k + 2
                 };
             }
 
@@ -2155,8 +2234,8 @@ namespace PhysSE.Core
             var excLp = new SvfFilter();
             var edgeHp = new SvfFilter();
             var outLp = new SvfFilter();
-            edgeHp.SetCoefficients(MathEx.Clamp(MathEx.Lerp(1200f, 2200f, effStiff), 800f, nyq * 0.45f), 0.707f, sr);
-            outLp.SetCoefficients(MathEx.Clamp(MathEx.Lerp(5200f, 11800f, effStiff), 3600f, nyq), 0.707f, sr);
+            edgeHp.SetCoefficients(MathEx.Clamp(MathEx.Lerp(1500f, 2800f, effStiff), 1000f, nyq * 0.45f), 0.707f, sr);
+            outLp.SetCoefficients(MathEx.Clamp(MathEx.Lerp(5600f, 16200f, effStiff), 3800f, nyq), 0.707f, sr);
 
             // 平滑高剛性表面では連続ヒスノイズフロアを抑制しつつ、鋭いアスペリティ衝突＋ラトルでスピード感と乾いた実体感を出す
             float smoothFloorAtten = MathEx.Clamp01(rough * rough) * MathEx.Lerp(0.88f, 0.15f, effStiff);
@@ -2184,7 +2263,7 @@ namespace PhysSE.Core
             int rattleAge = 0, rattleLen = 0;
             float rattlePeak = 0f;
 
-            float directEdgeWeight = MathEx.Lerp(0.18f, 0.46f, effStiff) * (0.45f + 0.55f * (rough * 0.4f + uneven * 0.6f));
+            float directEdgeWeight = MathEx.Lerp(0.24f, 0.58f, effStiff) * (0.48f + 0.52f * (rough * 0.4f + uneven * 0.6f));
             float masterScale = (0.75f + 0.25f * drive) * gain;
 
             for (int i = 0; i < totalLen; i++)
@@ -2201,13 +2280,13 @@ namespace PhysSE.Core
                         vCur = isAccelerating
                             ? (v0 + (v1 - v0) * (float)Math.Pow(u, 1.35))
                             : (isDecelerating ? (v0 + (v1 - v0) * (float)Math.Pow(u, 0.72)) : v0);
-                        // 物理的パワー法則: 摩擦仕事率・衝突運動エネルギーは速度に対して線形〜超線形に立ち上がる（スピード感の源泉）
-                        vAmp = MathEx.Clamp((float)Math.Pow(vCur / 1.5f, 1.05), 0.14f, 3.80f);
-                        vRattleAmp = MathEx.Clamp((float)Math.Pow(vCur / 1.5f, 1.22), 0.12f, 4.40f);
-                        vRate = MathEx.Clamp((float)Math.Pow(vCur / 1.5f, 0.85), 0.28f, 3.80f);
-                        vEdgeScale = MathEx.Clamp((float)Math.Pow(vCur / 1.8f, 0.70), 0.28f, 1.55f);
-                        float spBright = MathEx.Clamp((float)Math.Pow(vCur / 1.5f, 0.30), 0.65f, 1.85f);
-                        float lpCut = MathEx.Clamp(MathEx.Lerp(3000f, 11500f, effStiff) * spBright, 1500f, nyq);
+                        // 摩擦仕事率 P ∝ F_N * v に基づく音圧振幅則 (A ∝ v^0.55..0.78)：低速摺動が埋もれず高速とのコントラストも両立
+                        vAmp = MathEx.Clamp((float)Math.Pow(vCur / 1.5f, 0.62), 0.34f, 2.35f);
+                        vRattleAmp = MathEx.Clamp((float)Math.Pow(vCur / 1.5f, 0.78), 0.28f, 2.60f);
+                        vRate = MathEx.Clamp((float)Math.Pow(vCur / 1.5f, 0.58), 0.45f, 2.60f);
+                        vEdgeScale = MathEx.Clamp((float)Math.Pow(vCur / 1.6f, 0.42), 0.45f, 1.48f);
+                        float spBright = MathEx.Clamp((float)Math.Pow(vCur / 1.5f, 0.26), 0.72f, 1.75f);
+                        float lpCut = MathEx.Clamp(MathEx.Lerp(3600f, 15200f, effStiff) * spBright, 1800f, nyq);
                         excLp.SetCoefficients(lpCut, 0.707f, sr);
                     }
 

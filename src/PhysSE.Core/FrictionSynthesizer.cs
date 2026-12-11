@@ -87,6 +87,19 @@ namespace PhysSE.Core
             int seed,
             float resonanceSuppression)
         {
+            SynthesizeFriction(buffer, sampleRate, ev, bodyA, bodyB, seed, resonanceSuppression, 0.0f);
+        }
+
+        public static void SynthesizeFriction(
+            float[] buffer,
+            int sampleRate,
+            FrictionEvent ev,
+            BodyParams bodyA,
+            BodyParams bodyB,
+            int seed,
+            float resonanceSuppression,
+            float contactDamping)
+        {
             int startSample = MathEx.Clamp((int)(ev.StartTimeSec * sampleRate), 0, Math.Max(0, buffer.Length - 1));
             int totalSamples = Math.Min(buffer.Length - startSample, Math.Max(64, (int)(ev.DurationSec * sampleRate)));
             if (totalSamples <= 16) return;
@@ -95,6 +108,7 @@ namespace PhysSE.Core
             var defB = MaterialLibrary.Get(bodyB.Material);
             var rng = new FastDeterministicRng(seed);
             float sup = MathEx.Clamp01(resonanceSuppression);
+            float cd = MathEx.Clamp01(contactDamping);
 
             bool hasLiquid = defA.IsLiquid || defB.IsLiquid;
             float avgRoughness = MathEx.Clamp01((bodyA.Roughness + bodyB.Roughness) * 0.5f);
@@ -143,8 +157,8 @@ namespace PhysSE.Core
                 // 2. 物体A・物体Bの実物理モードから単一モーダル共振器バンクを構築（stackalloc でヒープ確保ゼロ）
                 Span<CoupledMode> modes = stackalloc CoupledMode[14];
                 int modeCount = 0;
-                AppendBodyModes(modes, ref modeCount, defA, bodyA, defB, sampleRate, dt, 7, ref rng, sup);
-                AppendBodyModes(modes, ref modeCount, defB, bodyB, defA, sampleRate, dt, 7, ref rng, sup);
+                AppendBodyModes(modes, ref modeCount, defA, bodyA, defB, sampleRate, dt, 7, ref rng, sup, cd);
+                AppendBodyModes(modes, ref modeCount, defB, bodyB, defA, sampleRate, dt, 7, ref rng, sup, cd);
                 if (modeCount == 0) return;
 
                 // 3. Elasto-Plastic / Stribeck 摩擦パラメータ（材質ペア物理から連続導出：二値ステップ断崖なし）
@@ -169,7 +183,7 @@ namespace PhysSE.Core
                 double deltaMuHard = MathEx.Lerp(0.24f, 0.44f, (1f - avgRoughness) * avgHardness);
                 double deltaMu = hasLiquid
                     ? 0.005
-                    : (MathEx.Lerp((float)deltaMuAdh, (float)deltaMuHard, hardSmoothRigidityW) + 0.26 * rubberGrip);
+                    : (MathEx.Lerp((float)deltaMuAdh, (float)deltaMuHard, hardSmoothRigidityW) * MathEx.Lerp(1.0f, 0.12f, cd) + 0.26 * rubberGrip);
                 double muS = muD + deltaMu;
 
                 // 有理型 Stribeck 遷移速度 vs（滑らか高剛性〜粗面まで連続遷移）
@@ -629,7 +643,8 @@ namespace PhysSE.Core
             double dt,
             int maxForBody,
             ref FastDeterministicRng rng,
-            float resonanceSuppression = 0.0f)
+            float resonanceSuppression = 0.0f,
+            float contactDamping = 0.0f)
         {
             if (def.IsLiquid) return;
 
@@ -642,10 +657,11 @@ namespace PhysSE.Core
             float pairDamp = otherDef.IsLiquid ? 4.0f : (def.Category == MaterialCategory.Metal && otherDef.Category == MaterialCategory.Wood ? 2.2f : 1.0f);
             float softDamp = 1.0f + 2.4f * Math.Max(def.ViscoelasticLoss, otherDef.ViscoelasticLoss * 0.85f) + 1.4f * Math.Max(def.Porosity, otherDef.Porosity * 0.8f);
             float sup = MathEx.Clamp01(resonanceSuppression);
+            float cd = MathEx.Clamp01(contactDamping);
             float supDampMult = MathEx.Lerp(1.0f, 2.8f, sup);
             float selfElastomer = def.ElastomerScore;
             float viscoPhiFloor = MathEx.Lerp(0.45f, 0.72f, selfElastomer);
-            float supPhiMult = MathEx.Lerp(1.0f, 0.72f, sup) * MathEx.Lerp(1.0f, viscoPhiFloor, Math.Max(def.ViscoelasticLoss, otherDef.ViscoelasticLoss));
+            float supPhiMult = MathEx.Lerp(1.0f, 0.72f, sup) * MathEx.Lerp(1.0f, viscoPhiFloor, Math.Max(def.ViscoelasticLoss, otherDef.ViscoelasticLoss)) * MathEx.Lerp(1.0f, 0.32f, cd);
 
             // 物理的な有効モーダル質量（小物体ほど動きやすく高域で自励しやすい）
             float physMass = def.DensityKgM3 * (float)Math.Pow(Math.Max(0.01f, sizeClamped), 3) * 0.008f;
@@ -663,7 +679,12 @@ namespace PhysSE.Core
                 float freq = def.BaseFrequencyHz * src.FreqRatio * freqScale * rng.Range(0.992f, 1.008f);
                 if (freq < 65f || freq > Math.Min(11500f, sampleRate * 0.36f)) continue;
 
-                float gamma = MathEx.Clamp(def.BaseDamping * src.DecayScale * resScale * pairDamp * softDamp * supDampMult, 2.0f, 260f);
+                float baseGamma = def.BaseDamping * src.DecayScale * resScale * pairDamp * softDamp * supDampMult;
+                // 面接触・組付け状態における界面ヒステリシス減衰（σ_contact = π f η_contact で Q≈4..9 へ制振し弓弾き自励鳴りを物理防止）
+                float contactGamma = cd > 0.001f
+                    ? (baseGamma * MathEx.Lerp(1.0f, 7.5f, cd) + cd * (180.0f + (float)Math.PI * freq * MathEx.Lerp(0.06f, 0.18f, cd)))
+                    : baseGamma;
+                float gamma = MathEx.Clamp(contactGamma, 2.0f, cd > 0.001f ? 2800f : 260f);
                 // 滑らか高剛性接触では高域モードの接触結合 φ が連続的に強まる
                 float highFreqW = SmoothStep01((freq - 1100f) / 700f);
                 float phiSmooth = 1.15f * (0.75f + 0.5f * src.Gain);
