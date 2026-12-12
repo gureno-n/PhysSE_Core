@@ -379,8 +379,6 @@ namespace PhysSE.McpServer
                         path = ambientPath,
                         durationSec = ambRes.DurationSec,
                         impactCount = ambImpactCount,
-                        peakDb = ambRes.PeakDb,
-                        rmsDb = ambRes.RmsDb,
                         isSilent = ambSilent,
                         clipped = ambClipped
                     }
@@ -389,17 +387,9 @@ namespace PhysSE.McpServer
                         path = ambientPath,
                         durationSec = ambRes.DurationSec,
                         impactCount = ambImpactCount,
-                        sampleRate = ambRes.SampleRate,
-                        channels = ambRes.Channels,
-                        bitDepth = (int)state.Export.BitDepth,
-                        peakLinear = ambRes.PeakLinear,
-                        peakDb = ambRes.PeakDb,
-                        rmsDb = ambRes.RmsDb,
                         isSilent = ambSilent,
                         clipped = ambClipped,
-                        wasSoftLimited = ambRes.WasSoftLimited,
-                        renderTimeMs = ambRes.RenderTimeMs,
-                        layerCount = layers.Count
+                        wasSoftLimited = ambRes.WasSoftLimited
                     };
 
                 return new
@@ -445,21 +435,17 @@ namespace PhysSE.McpServer
                     string f = summary.GeneratedFiles[i];
                     int impactCount = i < summary.ImpactCounts.Count ? summary.ImpactCounts[i] : 0;
                     WavAudioData wav = WavDecoder.ReadWavFile(f);
-                    AudioProcessor.Measure(wav.Samples, out float pk, out float rms, out _);
                     ComputeSignalHealth(wav.Samples, out bool isSilent, out bool clipped);
-                    float pkDb = MathEx.LinearToDb(pk);
-                    float rmsDbVal = MathEx.LinearToDb(rms);
                     float onsetSec = 0f, peakTimeSec = 0f;
                     if (includeDetails)
                         AudioProcessor.MeasureTiming(wav.Samples, wav.Channels, wav.SampleRate, out onsetSec, out peakTimeSec);
-                    batchFiles.Add(BuildVelocityBatchEntry(wav, impactCount, pkDb, rmsDbVal, isSilent, clipped, onsetSec, peakTimeSec, f, includeDetails));
+                    batchFiles.Add(BuildVelocityBatchEntry(wav, impactCount, isSilent, clipped, onsetSec, peakTimeSec, f, includeDetails));
                 }
                 return new
                 {
                     mode = "velocity_batch",
                     outputDirectory = summary.OutputDirectory,
                     generatedCount = batchFiles.Count,
-                    totalRenderTimeMs = summary.TotalElapsedMs,
                     sharedSceneSummary = includeDetails ? BuildSharedSceneSummary(state) : null,
                     warnings = warnings.Count > 0 ? warnings : null,
                     files = batchFiles
@@ -651,19 +637,11 @@ namespace PhysSE.McpServer
 
             return new
             {
-                inputPath = Path.GetFullPath(inputPath),
                 outputPath,
-                sampleRate = res.SampleRate,
-                channels = res.Channels,
-                bitDepth = (int)bitDepth,
                 durationSec = res.DurationSec,
-                peakLinear = res.PeakLinear,
-                peakDb = res.PeakDb,
-                rmsDb = res.RmsDb,
                 isSilent,
                 clipped,
                 clippedSamples = res.ClippedSamples,
-                appliedOperationsCount = ops.Count,
                 warnings = warnings.Count > 0 ? warnings : null
             };
         }
@@ -862,16 +840,6 @@ namespace PhysSE.McpServer
                 File.WriteAllText(sidecarPath, sidecarJson, Utf8NoBom);
             }
 
-            var topLoudest = new List<TimelinePlacedEventRecord>(mixRes.PlacedEvents);
-            topLoudest.Sort((a, b) =>
-            {
-                float la = a.PeakLinear * MathEx.DbToLinear(a.GainDb);
-                float lb = b.PeakLinear * MathEx.DbToLinear(b.GainDb);
-                return lb.CompareTo(la);
-            });
-            if (topLoudest.Count > 10)
-                topLoudest.RemoveRange(10, topLoudest.Count - 10);
-
             ComputeSignalHealth(mixRes.Samples, out bool isSilent, out bool clipped);
 
             return new
@@ -879,18 +847,11 @@ namespace PhysSE.McpServer
                 outputPath,
                 eventsSidecarPath = writeSidecar ? sidecarPath : null,
                 durationSec = mixRes.DurationSec,
-                sampleRate = mixRes.SampleRate,
-                channels = mixRes.Channels,
-                bitDepth = (int)spec.BitDepth,
                 totalPlacedEvents = mixRes.PlacedEvents.Count,
-                peakLinear = mixRes.PeakLinear,
-                peakDb = mixRes.PeakDb,
-                rmsDb = mixRes.RmsDb,
                 isSilent,
                 clipped,
                 clippedSamples = mixRes.ClippedSamples,
-                warnings = warnings.Count > 0 ? warnings : null,
-                topLoudestEvents = topLoudest
+                warnings = warnings.Count > 0 ? warnings : null
             };
         }
 
@@ -960,34 +921,7 @@ namespace PhysSE.McpServer
             {
                 inputPath,
                 warnings = warnings.Count > 0 ? warnings : null,
-                report = new
-                {
-                    durationSec = report.DurationSec,
-                    sampleRate = report.SampleRate,
-                    channels = report.Channels,
-                    peakLinear = report.PeakLinear,
-                    peakDb = report.PeakDb,
-                    rmsDb = report.RmsDb,
-                    crestFactorDb = report.CrestFactorDb,
-                    isSilent = report.IsSilent,
-                    clipped = report.Clipped,
-                    clippedSamples = report.ClippedSamples,
-                    dcOffset = report.DcOffset,
-                    stereoCorrelation = report.StereoCorrelation,
-                    stereoBalanceDb = report.StereoBalanceDb,
-                    centroidHz = report.CentroidHz,
-                    rolloff85Hz = report.Rolloff85Hz,
-                    meanSpectralFlatness = report.MeanSpectralFlatness,
-                    maxSpectralCrest = report.MaxSpectralCrest,
-                    bandEnergyRatios = report.BandEnergyRatios,
-                    textureProfile = report.TextureProfile,
-                    phaseTransientProfile = report.PhaseTransientProfile,
-                    bandDecay = report.BandDecay,
-                    discreteOnsets = report.DiscreteOnsets,
-                    spectralPeaks = report.SpectralPeaks,
-                    segments = report.Segments,
-                    spectrogramPath = report.SpectrogramPath
-                }
+                report = BuildPerceptualReport(report)
             };
         }
 
@@ -1008,11 +942,76 @@ namespace PhysSE.McpServer
             };
         }
 
+        /// <summary>
+        /// analyze_audio 応答を聴感上の寄与順（①周波数特性 ②ダイナミクス ③時間構成 ④ミクロ時間 ⑤空間）に整理する。
+        /// 全区間平均 RMS・全区間クレスト・可聴下限以下の床値・重複値など、聴感差に対応しにくい量は返さない。
+        /// </summary>
+        private static object BuildPerceptualReport(AudioAnalysisReport r)
+        {
+            var ptp = r.PhaseTransientProfile;
+            var peaks = new List<object>(r.SpectralPeaks.Count);
+            foreach (var p in r.SpectralPeaks)
+                peaks.Add(new { timeSec = p.TimeSec, freqHz = p.FreqHz, prominenceDb = p.ProminenceDb });
+            var onsets = new List<object>(r.DiscreteOnsets.Count);
+            foreach (var o in r.DiscreteOnsets)
+                onsets.Add(new { timeSec = o.TimeSec, deltaFromPrevMs = o.DeltaFromPrevMs, peakDb = o.PeakDb, riseTimeMs = o.RiseTimeMs });
+            var segments = new List<object>(r.Segments.Count);
+            foreach (var s in r.Segments)
+                segments.Add(new { startSec = s.StartSec, endSec = s.EndSec, peakDb = s.PeakDb, rmsDb = s.RmsDb, centroidHz = s.CentroidHz });
+
+            return new
+            {
+                durationSec = r.DurationSec,
+                safety = new
+                {
+                    isSilent = r.IsSilent,
+                    clipped = r.Clipped,
+                    clippedSamples = r.ClippedSamples,
+                    dcOffsetSignificant = Math.Abs(r.DcOffset) > 0.005f
+                },
+                spectrum = new
+                {
+                    bandEnergyRatios = r.BandEnergyRatios,
+                    centroidHz = r.CentroidHz,
+                    rolloff85Hz = r.Rolloff85Hz,
+                    meanSpectralFlatness = r.MeanSpectralFlatness,
+                    spectralPeaks = peaks
+                },
+                dynamics = new
+                {
+                    peakDb = r.PeakDb,
+                    activeCrestFactorDb = ptp.ActiveCrestFactorDb,
+                    timeDomainKurtosis = ptp.TimeDomainKurtosis,
+                    primaryAttackTimeSec = ptp.PrimaryAttackPeakTimeSec,
+                    primaryAttackRiseTimeMs = ptp.PrimaryAttackRiseTimeMs,
+                    peakToTail35MsDb = ptp.PeakToTail35MsDb,
+                    peakToTail150MsDb = ptp.PeakToTail150MsDb,
+                    bandDecayT20Ms = r.BandDecay
+                },
+                timeStructure = new
+                {
+                    onsets,
+                    transientDensityPerSec = r.TextureProfile.TransientDensityPerSec,
+                    segments
+                },
+                microTime = new
+                {
+                    temporalPhaseCoherence = ptp.TemporalPhaseCoherence,
+                    spectralPhaseCoherence = ptp.SpectralPhaseCoherence,
+                    primaryAttackAsymmetry = ptp.PrimaryAttackAsymmetry
+                },
+                spatial = new
+                {
+                    stereoCorrelation = r.StereoCorrelation,
+                    stereoBalanceDb = r.StereoBalanceDb
+                },
+                spectrogramPath = r.SpectrogramPath
+            };
+        }
+
         private static object BuildVelocityBatchEntry(
             WavAudioData wav,
             int impactCount,
-            float peakDb,
-            float rmsDb,
             bool isSilent,
             bool clipped,
             float onsetSec,
@@ -1027,8 +1026,6 @@ namespace PhysSE.McpServer
                     path,
                     durationSec = wav.DurationSec,
                     impactCount,
-                    peakDb,
-                    rmsDb,
                     isSilent,
                     clipped
                 };
@@ -1039,11 +1036,6 @@ namespace PhysSE.McpServer
                 path,
                 durationSec = wav.DurationSec,
                 impactCount,
-                sampleRate = wav.SampleRate,
-                channels = wav.Channels,
-                bitDepth = (int)wav.BitDepth,
-                peakDb,
-                rmsDb,
                 isSilent,
                 clipped,
                 onsetSec,
@@ -1071,8 +1063,6 @@ namespace PhysSE.McpServer
                     path = outFile,
                     durationSec = res.DurationSec,
                     impactCount,
-                    peakDb = res.PeakDb,
-                    rmsDb = res.RmsDb,
                     isSilent,
                     clipped,
                     seed = variedParams != null ? (int?)state.Simulation.Seed : null,
@@ -1089,12 +1079,6 @@ namespace PhysSE.McpServer
                 path = outFile,
                 durationSec = res.DurationSec,
                 impactCount,
-                sampleRate = res.SampleRate,
-                channels = res.Channels,
-                bitDepth = (int)state.Export.BitDepth,
-                peakLinear = res.PeakLinear,
-                peakDb = res.PeakDb,
-                rmsDb = res.RmsDb,
                 isSilent,
                 clipped,
                 onsetSec,
@@ -1102,7 +1086,6 @@ namespace PhysSE.McpServer
                 impactInWavSec,
                 trimLeadOffsetSec = res.TrimLeadOffsetSec,
                 wasSoftLimited = res.WasSoftLimited,
-                renderTimeMs = res.RenderTimeMs,
                 paramsSummary = new
                 {
                     bodyAMaterial = state.BodyA.Material.ToString(),
@@ -1401,19 +1384,15 @@ namespace PhysSE.McpServer
 
             RenderResult result = PhysSEEngine.RenderRecipe(recipe);
             WavEncoder.WriteWavFile(outputPath, result, bitDepth);
+            ComputeSignalHealth(result.Samples, out bool recipeSilent, out bool recipeClipped);
 
             return new
             {
                 name = recipe.Name,
                 outputPath,
-                layerCount = recipe.Layers.Count,
-                sampleRate = result.SampleRate,
-                channels = result.Channels,
-                bitDepth = (int)bitDepth,
                 durationSec = Math.Round(result.DurationSec, 4),
-                renderTimeMs = Math.Round(result.RenderTimeMs, 3),
-                peakDb = Math.Round(result.PeakDb, 2),
-                rmsDb = Math.Round(result.RmsDb, 2),
+                isSilent = recipeSilent,
+                clipped = recipeClipped,
                 wasSoftLimited = result.WasSoftLimited
             };
         }

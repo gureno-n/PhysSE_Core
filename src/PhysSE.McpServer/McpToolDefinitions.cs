@@ -132,7 +132,7 @@ namespace PhysSE.McpServer
                 new
                 {
                     name = "generate_material",
-                    description = "Synthesize deterministic physical audio WAV file(s) from PhysSE.Core using a base preset and/or explicit physical scene parameters. For continuous 3D ambient soundscapes (e.g. rain on leaves + soil + puddle), set simulation.enableAmbientScatter=true (single material) or pass ambientLayers (multiple presets/materials blended with the built-in balanced DenseBed + 3D Poisson + SpatialReverb engine). Suppression parameters are fixed automatically per preset/material pair. Normal responses return only factual output metadata and failure flags (path, durationSec, impactCount, peakDb, rmsDb, isSilent, clipped).",
+                    description = "Synthesize deterministic physical audio WAV file(s) from PhysSE.Core using a base preset and/or explicit physical scene parameters. For continuous 3D ambient soundscapes (e.g. rain on leaves + soil + puddle), set simulation.enableAmbientScatter=true (single material) or pass ambientLayers (multiple presets/materials blended with the built-in balanced DenseBed + 3D Poisson + SpatialReverb engine). Suppression parameters are fixed automatically per preset/material pair. Normal responses return only output path, duration, impact count, and failure flags (isSilent, clipped).",
                     inputSchema = ParseSchema(@"
                     {
                       ""type"": ""object"",
@@ -580,7 +580,7 @@ namespace PhysSE.McpServer
                 new
                 {
                     name = "analyze_audio",
-                    description = "Passive acoustic measurement tool for explicit user or external verification requests only (not needed in normal sound generation). Returns pure physical measurements (levels, isSilent, clipped, clippedSamples, DC offset, stereo correlation & balance, 7-band energy ratios, centroid, rolloff85, spectral flatness & crest, complex-STFT phase coherence, discrete onset list with rise time and asymmetry, active crest factor and kurtosis, band-wise T20 decay times, spectral peak list, envelope RMS statistics, time-segmented metrics, and optional 5-panel multi-resolution diagnostic PNG) without evaluations, judgments, or advice.",
+                    description = "Passive acoustic measurement tool for explicit user or external verification requests only (not needed in normal sound generation). Returns pure physical measurements grouped as safety (isSilent, clipped, DC offset flag), spectrum (7-band energy ratios, centroid, rolloff85, spectral flatness, spectral peaks), dynamics (peak, active-region crest factor, kurtosis, primary attack rise time, peak-to-tail decay, band-wise T20), timeStructure (discrete onsets, transient density, time segments), microTime (phase coherence, attack asymmetry), and spatial (stereo correlation & balance), plus optional 5-panel multi-resolution diagnostic PNG, without evaluations, judgments, or advice.",
                     inputSchema = ParseSchema(@"
                     {
                       ""type"": ""object"",
