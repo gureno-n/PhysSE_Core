@@ -1,6 +1,6 @@
 {
   "name": "com.physse.core",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "displayName": "PhysSE_Core",
   "description": "PhysSoundEngine (PhysSE) — Pure C# procedural physical sound-effect synthesis engine (20 materials, 10 phenomena, 15 recipe primitives, zero UnityEngine/NuGet dependencies).",
   "unity": "2021.3",
