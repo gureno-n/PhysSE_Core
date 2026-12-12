@@ -4,18 +4,34 @@
 
 **PhysSE（正式名：PhysSoundEngine）** は、剛体衝突・表面摩擦・流体気泡・気流渦・燃焼衝撃波・精密機構などの効果音を数式と物理モデルから直接合成する Pure C# エンジン（外部 NuGet / UnityEngine 非依存）と、AI エージェントから WAV 生成・ミキシング・音響解析まで実行できる `.NET 10` MCP サーバーの統合リポジトリです。
 
+## エンジン構成（3つの軸） / Engine Architecture
+
+PhysSE は **「素材（何でできているか）」「現象（何が起きるか）」「レシピ用プリミティブ（どう組み立てるか）」** の 3 軸で音を合成します。
+
+### 1. 素材 / Materials (`MaterialId` — 20 種)
+- **石・土 (4)**: `Granite`, `Sandstone`, `Pebble`, `SoilSand`
+- **金属 (6)**: `Steel`, `Aluminum`, `BrassBell`, `Gold`, `Silver`, `Copper`
+- **木・ガラス・樹脂・布・葉 (9)**: `HardwoodOak`, `SoftwoodCedar`, `HollowWoodBox`, `Glass`, `TemperedGlass`, `HardPlastic`, `Rubber`, `ClothFabric`, `FoliageLeaf`
+- **流体 (1)**: `Water`
+
+### 2. 現象モデル / Phenomena (`PhenomenonId` — 10 種)
+`generate_material` および `PhysSEEngine.ResolveEffectiveMode()`（`Single` / `Compound` / `Ambient` の 3 モード）から利用する物理現象エンジンです。
+- `ContactFluid`, `FlowingWater`, `AirWind`, `BalloonBurst`, `FlameCombustion`, `PaperSheet`, `SpringRatchet`, `SizzleCut`, `CompoundAction`, `AtomicRecipe`
+
+### 3. レシピ用プリミティブ / Recipe Primitives (`AtomicPrimitiveKind` — 15 種)
+`synthesize_recipe`（`AtomicRecipeSynthesizer`）で多層レイヤーに組み合わせて音を作る発音モジュールです。
+- **基本音響 (8)**: `HardClick`, `ModalBody`, `FrictionSlide`, `VortexTone`, `ShockPulse`, `BubbleChirp`, `GrainBurst`, `TonalOsc`
+- **実物理ブリッジ (2)**: `MaterialImpact`, `MaterialFriction`
+- **精密機構 (5)**: `MechLatch`, `RailSlide`, `RatchetTrain`, `CoilSpring`, `RotorHousing`
+
 ## 主な特徴 / Key Features
 
 - **外部依存ゼロ (Zero External Dependencies)**: `PhysSE.Core`（`netstandard2.1` + `net10.0`）および `PhysSE.McpServer`（`net10.0`）ともに標準ライブラリのみで完結。
-- **10 現象 × 3 モード物理ルーター**: `Single` / `Compound` / `Ambient` を `PhysSEEngine.ResolveEffectiveMode()` で一元分岐（20 種の剛体マテリアル、共通 `DspPrimitives`、3D 空間化・距離減衰・FDN リバーブ搭載）。
-- **15 プリミティブ・ハイブリッド合成 (`AtomicRecipeSynthesizer`)**:
-  - **基本音響 (8)**: `HardClick`, `ModalBody`, `FrictionSlide`, `VortexTone`, `ShockPulse`, `BubbleChirp`, `GrainBurst`, `TonalOsc`
-  - **実物理ブリッジ (2)**: `MaterialImpact`, `MaterialFriction`
-  - **精密機構 (5)**: `MechLatch`, `RailSlide`, `RatchetTrain`, `CoilSpring`, `RotorHousing`
+- **3D 空間音響・残響**: 共通 `DspPrimitives`、距離減衰・空気吸収 LPF、初期反射＋FDN 空間リバーブを内蔵。
 - **MCP 6 ツール**:
-  - `inspect_capabilities`: 利用可能なマテリアル・現象・プリセット・スキーマ照会
+  - `inspect_capabilities`: 利用可能な素材・現象・プリミティブ・プリセット・スキーマ照会
   - `generate_material`: 物理シーン定義からの単発・複合・環境音 WAV 生成（バリエーション / 速度バッチ対応）
-  - `synthesize_recipe`: 15 プリミティブを組み合わせた多層レシピ合成
+  - `synthesize_recipe`: 15 プリミティブ × 20 素材を組み合わせた多層レシピ合成
   - `process_audio`: トリム・フェード・リサンプリング・空間リバーブ・ピーク正規化等の非音色加工
   - `mix_timeline`: 複数音源のタイムライン配置・3D 定位・ポアソン散布ミックス
   - `analyze_audio`: 客観的な物理音響計測（7 帯域エネルギー比、複素 STFT 位相コヒーレンス、離散オンセット検出、4 帯域 T20 減衰、5 パネル・マルチ解像度診断 PNG 生成）

@@ -9,7 +9,7 @@
     <RootNamespace>PhysSE.Core</RootNamespace>
     <Version>0.5.0</Version>
     <Authors>ぐえんまる</Authors>
-    <Description>Pure C# procedural physical sound-effect synthesis engine (10 phenomena, 15 hybrid primitives, zero external dependencies).</Description>
+    <Description>Pure C# procedural physical sound-effect synthesis engine (20 materials, 10 phenomena, 15 recipe primitives, zero external dependencies).</Description>
   </PropertyGroup>
 
 </Project>
