@@ -1,8 +1,8 @@
 {
   "name": "com.physse.core",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "displayName": "PhysSE_Core",
-  "description": "PhysSoundEngine (PhysSE) — Pure C# procedural physical sound-effect synthesis engine (10 phenomena, 14 hybrid primitives, zero UnityEngine/NuGet dependencies).",
+  "description": "PhysSoundEngine (PhysSE) — Pure C# procedural physical sound-effect synthesis engine (10 phenomena, 15 hybrid primitives, zero UnityEngine/NuGet dependencies).",
   "unity": "2021.3",
   "keywords": [
     "audio",
@@ -12,5 +12,8 @@
     "dsp",
     "synthesizer"
   ],
-  "license": "MIT"
+  "license": "MIT",
+  "author": {
+    "name": "ぐえんまる"
+  }
 }

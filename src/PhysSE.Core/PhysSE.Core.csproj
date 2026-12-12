@@ -7,8 +7,9 @@
     <Nullable>disable</Nullable>
     <AssemblyName>PhysSE.Core</AssemblyName>
     <RootNamespace>PhysSE.Core</RootNamespace>
-    <Version>0.4.0</Version>
-    <Description>Pure C# procedural physical sound-effect synthesis engine (10 phenomena, 14 hybrid primitives, zero external dependencies).</Description>
+    <Version>0.5.0</Version>
+    <Authors>ぐえんまる</Authors>
+    <Description>Pure C# procedural physical sound-effect synthesis engine (10 phenomena, 15 hybrid primitives, zero external dependencies).</Description>
   </PropertyGroup>
 
 </Project>

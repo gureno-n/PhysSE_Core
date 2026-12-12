@@ -1,0 +1,172 @@
+{
+  "version": 1,
+  "description": "Cross-material & mechanism physical benchmark suite for PhysSE_Core automated verification loop (zero-bias, deterministic seeds).",
+  "regressionTolerances": {
+    "maxRmsDbDelta": 4.5,
+    "centroidRatioMin": 0.72,
+    "centroidRatioMax": 1.38,
+    "maxFlatnessDelta": 0.12,
+    "maxPhaseCoherenceDelta": 0.10,
+    "maxSingleBandRatioDelta": 0.18
+  },
+  "cases": [
+    {
+      "id": "mech_latch_steel",
+      "role": "target",
+      "description": "Small steel latch / sear engagement with spring preload and close dry mic",
+      "targetRanges": {
+        "primaryAttackRiseTimeMs": [0.15, 0.55],
+        "spectralPhaseCoherence": [0.78, 0.88],
+        "lowBandLt250Pct": [1.5, 12.0],
+        "peakToTail150MsDb": [65.0, 95.0]
+      },
+      "recipe": {
+        "name": "bench_mech_latch_steel",
+        "durationSec": 0.85,
+        "seed": 4101,
+        "sampleRate": 48000,
+        "channels": 2,
+        "listenerDistanceM": 0.6,
+        "reverbMix": 0.05,
+        "reverbRt60Sec": 0.25,
+        "autoNormalize": true,
+        "targetPeakDb": -1.0,
+        "trimSilence": true,
+        "cavity": { "lengthM": 0.09, "damping": 0.55, "apertureBrightness": 0.55, "wetMix": 0.08 },
+        "layers": [
+          { "kind": "MaterialFriction", "timeSec": 0.04, "durationSec": 0.14, "gain": 0.28, "materialA": "Steel", "materialB": "Steel", "shapeA": "Box", "shapeB": "Box", "sizeAMm": 16, "sizeBMm": 110, "speedMs": 0.45, "speedEndMs": 0.25, "normalLoad": 0.55, "roughness": 0.35, "unevenness": 0.4 },
+          { "kind": "CoilSpring", "timeSec": 0.05, "durationSec": 0.13, "gain": 0.18, "freqStartHz": 680, "freqEndHz": 820, "decayMs": 45, "drive": 0.35 },
+          { "kind": "MechLatch", "timeSec": 0.16, "durationSec": 0.06, "gain": 0.95, "materialA": "Steel", "materialB": "Steel", "shapeA": "Box", "shapeB": "Box", "sizeAMm": 18, "sizeBMm": 120, "speedMs": 2.4, "normalLoad": 0.7, "hardness": 0.92, "resonance": 0.55 },
+          { "kind": "MaterialImpact", "timeSec": 0.162, "durationSec": 0.08, "gain": 0.72, "materialA": "Steel", "materialB": "Steel", "shapeA": "Box", "shapeB": "Box", "sizeAMm": 22, "sizeBMm": 135, "speedMs": 2.1, "hardness": 0.9, "resonance": 0.45 }
+        ]
+      }
+    },
+    {
+      "id": "mech_rail_slide_steel",
+      "role": "target",
+      "description": "Steel rail slide pull, detent latch, and forward return stop slam",
+      "targetRanges": {
+        "primaryAttackRiseTimeMs": [0.15, 0.55],
+        "spectralPhaseCoherence": [0.78, 0.88],
+        "lowBandLt250Pct": [1.5, 14.0],
+        "peakToTail150MsDb": [50.0, 95.0]
+      },
+      "recipe": {
+        "name": "bench_mech_rail_slide_steel",
+        "durationSec": 1.15,
+        "seed": 4102,
+        "sampleRate": 48000,
+        "channels": 2,
+        "listenerDistanceM": 0.65,
+        "reverbMix": 0.06,
+        "reverbRt60Sec": 0.28,
+        "autoNormalize": true,
+        "targetPeakDb": -1.0,
+        "trimSilence": true,
+        "cavity": { "lengthM": 0.10, "damping": 0.52, "apertureBrightness": 0.6, "wetMix": 0.08 },
+        "layers": [
+          { "kind": "RailSlide", "timeSec": 0.04, "durationSec": 0.14, "gain": 0.45, "materialA": "Steel", "materialB": "Steel", "shapeA": "Box", "shapeB": "Box", "sizeAMm": 150, "sizeBMm": 165, "speedMs": 0.75, "speedEndMs": 1.1, "normalLoad": 0.5, "roughness": 0.3, "unevenness": 0.35 },
+          { "kind": "MechLatch", "timeSec": 0.17, "durationSec": 0.05, "gain": 0.75, "materialA": "Steel", "materialB": "Steel", "shapeA": "Box", "shapeB": "Box", "sizeAMm": 25, "sizeBMm": 155, "speedMs": 2.2, "hardness": 0.92, "resonance": 0.5 },
+          { "kind": "RailSlide", "timeSec": 0.26, "durationSec": 0.09, "gain": 0.55, "materialA": "Steel", "materialB": "Steel", "shapeA": "Box", "shapeB": "Box", "sizeAMm": 150, "sizeBMm": 165, "speedMs": 1.6, "speedEndMs": 2.4, "normalLoad": 0.6, "roughness": 0.28, "unevenness": 0.3 },
+          { "kind": "CoilSpring", "timeSec": 0.26, "durationSec": 0.10, "gain": 0.22, "freqStartHz": 720, "freqEndHz": 540, "decayMs": 40, "drive": 0.3 },
+          { "kind": "MaterialImpact", "timeSec": 0.35, "durationSec": 0.12, "gain": 1.0, "materialA": "Steel", "materialB": "Steel", "shapeA": "Box", "shapeB": "Box", "sizeAMm": 95, "sizeBMm": 165, "speedMs": 3.2, "hardness": 0.92, "resonance": 0.45 },
+          { "kind": "MechLatch", "timeSec": 0.355, "durationSec": 0.06, "gain": 0.8, "materialA": "Steel", "materialB": "Steel", "shapeA": "Box", "shapeB": "Box", "sizeAMm": 24, "sizeBMm": 160, "speedMs": 2.6, "hardness": 0.94, "resonance": 0.52 }
+        ]
+      }
+    },
+    {
+      "id": "mech_insert_lock",
+      "role": "target",
+      "description": "Metal box insertion slide into hollow housing followed by catch lock",
+      "targetRanges": {
+        "primaryAttackRiseTimeMs": [0.15, 0.55],
+        "spectralPhaseCoherence": [0.78, 0.88],
+        "lowBandLt250Pct": [1.5, 14.0],
+        "peakToTail150MsDb": [65.0, 95.0]
+      },
+      "recipe": {
+        "name": "bench_mech_insert_lock",
+        "durationSec": 0.95,
+        "seed": 4103,
+        "sampleRate": 48000,
+        "channels": 2,
+        "listenerDistanceM": 0.6,
+        "reverbMix": 0.05,
+        "reverbRt60Sec": 0.26,
+        "autoNormalize": true,
+        "targetPeakDb": -1.0,
+        "trimSilence": true,
+        "cavity": { "lengthM": 0.11, "damping": 0.5, "apertureBrightness": 0.5, "wetMix": 0.10 },
+        "layers": [
+          { "kind": "RailSlide", "timeSec": 0.04, "durationSec": 0.15, "gain": 0.35, "materialA": "Steel", "materialB": "Aluminum", "shapeA": "Box", "shapeB": "Box", "sizeAMm": 95, "sizeBMm": 130, "wallThicknessMm": 1.6, "speedMs": 0.7, "speedEndMs": 1.2, "normalLoad": 0.45, "roughness": 0.32, "unevenness": 0.35 },
+          { "kind": "MaterialImpact", "timeSec": 0.19, "durationSec": 0.10, "gain": 0.85, "materialA": "Steel", "materialB": "Aluminum", "shapeA": "Box", "shapeB": "Box", "sizeAMm": 85, "sizeBMm": 130, "wallThicknessMm": 1.8, "speedMs": 2.3, "hardness": 0.86, "resonance": 0.48 },
+          { "kind": "MechLatch", "timeSec": 0.195, "durationSec": 0.07, "gain": 1.0, "materialA": "Steel", "materialB": "Steel", "shapeA": "Box", "shapeB": "Box", "sizeAMm": 18, "sizeBMm": 125, "speedMs": 2.5, "normalLoad": 0.75, "hardness": 0.92, "resonance": 0.55 }
+        ]
+      }
+    },
+    {
+      "id": "reg_wood_knock",
+      "role": "regression",
+      "description": "Cross-material guard: hardwood knock on hollow wooden box",
+      "recipe": {
+        "name": "bench_reg_wood_knock",
+        "durationSec": 0.75,
+        "seed": 4201,
+        "sampleRate": 48000,
+        "channels": 2,
+        "listenerDistanceM": 0.8,
+        "reverbMix": 0.08,
+        "reverbRt60Sec": 0.35,
+        "autoNormalize": true,
+        "targetPeakDb": -1.0,
+        "trimSilence": true,
+        "layers": [
+          { "kind": "MaterialImpact", "timeSec": 0.04, "durationSec": 0.30, "gain": 1.0, "materialA": "HardwoodOak", "materialB": "HollowWoodBox", "shapeA": "Sphere", "shapeB": "Box", "sizeAMm": 45, "sizeBMm": 280, "wallThicknessMm": 12.0, "speedMs": 2.0, "hardness": 0.65, "resonance": 0.6 }
+        ]
+      }
+    },
+    {
+      "id": "reg_glass_clink",
+      "role": "regression",
+      "description": "Cross-material guard: resonant glass-on-glass clink",
+      "recipe": {
+        "name": "bench_reg_glass_clink",
+        "durationSec": 1.10,
+        "seed": 4202,
+        "sampleRate": 48000,
+        "channels": 2,
+        "listenerDistanceM": 0.8,
+        "reverbMix": 0.08,
+        "reverbRt60Sec": 0.4,
+        "autoNormalize": true,
+        "targetPeakDb": -1.0,
+        "trimSilence": true,
+        "layers": [
+          { "kind": "MaterialImpact", "timeSec": 0.04, "durationSec": 0.85, "gain": 1.0, "materialA": "Glass", "materialB": "Glass", "shapeA": "Cylinder", "shapeB": "Cylinder", "sizeAMm": 70, "sizeBMm": 90, "wallThicknessMm": 3.0, "speedMs": 1.1, "hardness": 0.92, "resonance": 0.85 }
+        ]
+      }
+    },
+    {
+      "id": "reg_stone_scrape",
+      "role": "regression",
+      "description": "Cross-material guard: granite friction scrape and settle impact",
+      "recipe": {
+        "name": "bench_reg_stone_scrape",
+        "durationSec": 1.00,
+        "seed": 4203,
+        "sampleRate": 48000,
+        "channels": 2,
+        "listenerDistanceM": 0.9,
+        "reverbMix": 0.08,
+        "reverbRt60Sec": 0.4,
+        "autoNormalize": true,
+        "targetPeakDb": -1.0,
+        "trimSilence": true,
+        "layers": [
+          { "kind": "MaterialFriction", "timeSec": 0.05, "durationSec": 0.45, "gain": 0.75, "materialA": "Granite", "materialB": "Granite", "shapeA": "Box", "shapeB": "Plate", "sizeAMm": 120, "sizeBMm": 400, "speedMs": 0.35, "speedEndMs": 0.15, "normalLoad": 0.7, "roughness": 0.75, "unevenness": 0.65 },
+          { "kind": "MaterialImpact", "timeSec": 0.50, "durationSec": 0.25, "gain": 0.9, "materialA": "Granite", "materialB": "Granite", "shapeA": "Box", "shapeB": "Plate", "sizeAMm": 120, "sizeBMm": 400, "speedMs": 1.2, "hardness": 0.85, "resonance": 0.3 }
+        ]
+      }
+    }
+  ]
+}
