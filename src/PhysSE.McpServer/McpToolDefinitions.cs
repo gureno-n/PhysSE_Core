@@ -580,7 +580,7 @@ namespace PhysSE.McpServer
                 new
                 {
                     name = "analyze_audio",
-                    description = "Passive acoustic measurement tool for explicit user or external verification requests only (not needed in normal sound generation). Returns pure physical measurements grouped as safety (isSilent, clipped, DC offset flag), spectrum (7-band energy ratios, centroid, rolloff85, spectral flatness, spectral peaks), dynamics (peak, active-region crest factor, kurtosis, primary attack rise time, peak-to-tail decay, band-wise T20), timeStructure (discrete onsets, transient density, time segments), microTime (phase coherence, attack asymmetry), and spatial (stereo correlation & balance), plus optional 5-panel multi-resolution diagnostic PNG, without evaluations, judgments, or advice.",
+                    description = "Objective physical acoustic measurement tool for verifying generated WAV files during iterative sound design (use alongside listening via read_file when supported). Returns pure physical measurements grouped as safety (isSilent, clipped, DC offset flag), spectrum (7-band energy ratios, centroid, rolloff85, spectral flatness, spectral peaks), dynamics (peak, active-region crest factor, kurtosis, primary attack rise time, peak-to-tail decay, band-wise T20), timeStructure (discrete onsets, transient density, time segments), microTime (phase coherence, attack asymmetry), and spatial (stereo correlation & balance), plus optional 5-panel multi-resolution diagnostic PNG, without evaluations, judgments, or advice.",
                     inputSchema = ParseSchema(@"
                     {
                       ""type"": ""object"",

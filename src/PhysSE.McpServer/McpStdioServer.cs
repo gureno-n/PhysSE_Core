@@ -24,7 +24,7 @@ namespace PhysSE.McpServer
                 return plus > 0 ? info.Substring(0, plus) : info;
             }
             Version? v = asm.GetName().Version;
-            return v != null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "0.4.0";
+            return v != null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "0.5.0";
         }
 
         public McpStdioServer(McpToolHandlers handlers)
@@ -191,7 +191,7 @@ namespace PhysSE.McpServer
                     name = "physse-generator",
                     version = GetServerVersion()
                 },
-                instructions = "PhysSoundGenerator3D (PhysSE) Pure C# physical sound synthesizer MCP server. Translate requested sounds into physical scene parameters (materials, 3-axis dimensions, velocity, waterDepth, contact/friction/debris, room/microphone). Call inspect_capabilities for available materials, shapes, presets, and parameter ranges. generate_material synthesizes single impacts/frictions or continuous 3D ambient streams (using enableAmbientScatter:true for single material or ambientLayers for multi-material/multi-preset blends with built-in balanced DenseBed + 3D Poisson + SpatialReverb) and returns only minimal factual fields (path, durationSec, impactCount, isSilent, clipped). process_audio applies non-timbral editing, spatial, peak-safety, and spatial_reverb operations. mix_timeline composes WAV files or inline scenes with explicit timed events and discrete Poisson/GranularLoop scatter tracks (DenseBed is internal to generate_material ambient scatter). analyze_audio is a passive measurement tool for explicit user or external verification requests only."
+                instructions = "PhysSoundGenerator3D (PhysSE) Pure C# physical sound synthesizer MCP server. Translate requested sounds into physical scene parameters (materials, 3-axis dimensions, velocity, waterDepth, contact/friction/debris, room/microphone). Call inspect_capabilities for available materials, shapes, presets, and parameter ranges. generate_material synthesizes single impacts/frictions or continuous 3D ambient streams (using enableAmbientScatter:true for single material or ambientLayers for multi-material/multi-preset blends with built-in balanced DenseBed + 3D Poisson + SpatialReverb) and returns only minimal factual fields (path, durationSec, impactCount, isSilent, clipped). process_audio applies non-timbral editing, spatial, peak-safety, and spatial_reverb operations. mix_timeline composes WAV files or inline scenes with explicit timed events and discrete Poisson/GranularLoop scatter tracks (DenseBed is internal to generate_material ambient scatter). Mandatory iterative verification workflow: after generating any WAV, ALWAYS verify the actual rendered audio by listening via read_file (when supported) and/or inspecting with analyze_audio (including its 5-panel diagnostic PNG when helpful), and iterate until the sound reaches convincing, satisfactory quality. Preserve and output ALL intermediate WAV files created during iteration using distinct filenames (e.g., _v1, _v2, _final; do not overwrite or discard earlier takes) and report every intermediate and final WAV path."
             };
         }
 
