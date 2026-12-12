@@ -99,18 +99,6 @@ https://github.com/gureno-n/PhysSE_Core.git?path=src/PhysSE.Core
 3. 必要に応じて、利用側の `.asmdef` の **Assembly Definition References** に `PhysSE.Core` を追加します。
 4. Git 未導入環境では、Releases の `PhysSE.Core-upm-*.zip` を展開し **Add package from disk...** から `package.json` を選択してください。
 
-## 開発・回帰検証ハーネス / Benchmark & Regression Loop
-
-`tools/bench_loop.py` を使うと、ビルド → 複数材質の固定ベンチマーク合成 → `analyze_audio` によるベースライン差分比較・クロス材質退行検知・並列比較 PNG 生成を 1 コマンドで実行できます（Python 3.9+、並列 PNG 生成時は `pillow` 推奨）。
-
-```bash
-# ベースライン保存
-python3 tools/bench_loop.py --save-baseline baseline
-
-# 変更後の比較・退行検知（終了コード: 0=正常, 2=異常/退行, 1=ビルドエラー）
-python3 tools/bench_loop.py --compare baseline --run-name iter_01
-```
-
 ## リポジトリ構成 / Repository Layout
 
 ```text
