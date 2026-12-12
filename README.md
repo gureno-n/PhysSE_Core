@@ -104,6 +104,8 @@ https://github.com/gureno-n/PhysSE_Core.git?path=src/PhysSE.Core
 ```text
 PhysSE_Core/
 ├── .github/workflows/      # CI ビルド & タグ連動バイナリ自動リリース
+├── docs/
+│   └── physse-core-architecture.html  # 全体アーキテクチャ仕様 (v5 / HTML)
 ├── src/
 │   ├── PhysSE.Core/        # Pure C# 物理音響エンジン (netstandard2.1 + net10.0 / UPM対応)
 │   └── PhysSE.McpServer/   # .NET 10 スタンドアロン MCP stdio サーバー

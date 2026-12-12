@@ -1,0 +1,787 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PhysSE Core 全体アーキテクチャ仕様 v5（v0.5.0 / 20素材・10現象・15プリミティブ・.NET 10 MCP統合）</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* Utilitarian · Technical Spec · Answer-first split hero · Pipeline SVG → 15-primitive & 3-axis tables → Full-bleed 3-mode & Phase E physics band → Core modules & .NET 10 MCP + Analyzer → Scale bar chart & OSS distribution · IBM Plex Sans + Noto Sans JP + IBM Plex Mono · Dark terminal slate (#0D1117) + Sky (#38BDF8) + Teal (#2DD4BF) · 0px radius · Giant Core count numeral · Open hairline tables & hover-interactive static SVGs */
+:root {
+  --paper: #0D1117;
+  --ink: #F8FAFC;
+  --ink2: #CBD5E1;
+  --mute: #94A3B8;
+  --hair: #30363D;
+  --accent: #38BDF8;
+  --accent-text: #7DD3FC;
+  --accent-2: #2DD4BF;
+  --accent-2-text: #5EEAD4;
+  --warn: #FBBF24;
+  --band: #161B22;
+  --pad-x: clamp(24px, 8.5vw, 108px);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { background: var(--paper); color: var(--ink); font-size: 16px; }
+body {
+  margin: 0;
+  padding: 56px var(--pad-x) 84px;
+  font-family: 'IBM Plex Sans', 'Noto Sans JP', sans-serif;
+  line-height: 1.7;
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.page-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 0 24px;
+}
+
+.measure { max-width: 68ch; }
+
+/* Hero */
+.hero {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 24px;
+  padding-bottom: 36px;
+  border-bottom: 2px solid var(--ink);
+}
+.hero-main { grid-column: 1 / 9; }
+.hero-stat {
+  grid-column: 9 / 13;
+  border-left: 1px solid var(--hair);
+  padding-left: 24px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+.eyebrow {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent-2-text);
+  margin: 0 0 10px;
+}
+h1 {
+  margin: 0 0 14px;
+  font-size: clamp(32px, 3.8vw, 46px);
+  line-height: 1.18;
+  letter-spacing: -0.02em;
+  font-weight: 700;
+  color: var(--ink);
+  text-wrap: pretty;
+}
+.deck {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.65;
+  color: var(--ink2);
+  max-width: 64ch;
+}
+.hero-num {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: clamp(38px, 4.4vw, 58px);
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  color: var(--accent-text);
+  white-space: nowrap;
+}
+.hero-num-sub {
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--mute);
+  line-height: 1.55;
+}
+
+/* KPI Strip */
+.kpi-strip {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 24px;
+  padding: 24px 0;
+  border-bottom: 1px solid var(--hair);
+}
+.kpi-item { border-left: 2px solid var(--accent); padding-left: 14px; }
+.kpi-item.alt { border-left-color: var(--accent-2); }
+.kpi-val {
+  font-family: 'IBM Plex Mono', 'Noto Sans JP', monospace;
+  font-size: 21px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.kpi-lbl { font-size: 13px; color: var(--mute); margin-top: 4px; line-height: 1.48; }
+
+/* Sections */
+.sec { grid-column: 1 / -1; margin-top: 64px; }
+h2 {
+  margin: 0 0 16px;
+  font-size: clamp(24px, 2.5vw, 31px);
+  line-height: 1.28;
+  font-weight: 700;
+  color: var(--ink);
+  text-wrap: pretty;
+  padding-top: 16px;
+  border-top: 1px solid var(--hair);
+}
+h3 {
+  margin: 28px 0 10px;
+  font-size: 18px;
+  line-height: 1.4;
+  font-weight: 700;
+  color: var(--accent-text);
+}
+p { margin: 0 0 16px; color: var(--ink2); }
+ul, ol { margin: 0 0 18px; padding-left: 22px; color: var(--ink2); }
+li { margin-bottom: 8px; }
+strong { color: var(--ink); }
+a { color: var(--accent-text); text-decoration: none; border-bottom: 1px solid rgba(125, 211, 252, 0.35); }
+a:hover { border-bottom-color: var(--accent-text); }
+
+code {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 0.88em;
+  color: var(--accent-text);
+  background: #1E293B;
+  padding: 1px 5px;
+}
+
+/* Split & Open Multi-Column Lists */
+.split {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 24px;
+  align-items: start;
+}
+.split-left { grid-column: 1 / 5; }
+.split-right { grid-column: 5 / 13; }
+
+.col-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--hair);
+}
+.col-item h3 { margin-top: 0; font-size: 16px; }
+.col-item p { font-size: 14px; margin-bottom: 0; }
+
+/* Figures & SVGs */
+figure { margin: 28px 0 36px; }
+.fig-title {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--ink);
+  margin: 0 0 12px;
+  text-wrap: pretty;
+}
+figcaption {
+  font-size: 13px;
+  color: var(--mute);
+  margin-top: 10px;
+  line-height: 1.5;
+}
+svg { display: block; width: 100%; height: auto; }
+.svg-mark { transition: opacity 0.15s ease; }
+svg:hover .svg-mark { opacity: 0.45; }
+svg .svg-mark:hover { opacity: 1; }
+
+/* Open Tables */
+.table-wrap { overflow: visible; margin: 20px 0 28px; }
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  line-height: 1.55;
+}
+th {
+  text-align: left;
+  font-family: 'IBM Plex Mono', 'Noto Sans JP', sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  border-bottom: 2px solid var(--ink);
+  padding: 10px 12px 10px 0;
+  white-space: nowrap;
+}
+td {
+  padding: 11px 12px 11px 0;
+  border-bottom: 1px solid var(--hair);
+  color: var(--ink2);
+  vertical-align: top;
+}
+.num { font-family: 'IBM Plex Mono', monospace; white-space: nowrap; color: var(--ink); }
+.tag-ok { font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: var(--accent-2-text); font-weight: 600; }
+.tag-new { font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: var(--accent-text); font-weight: 600; }
+.tag-gap { font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: var(--warn); font-weight: 600; }
+
+/* Full-bleed band */
+.full-band {
+  grid-column: 1 / -1;
+  margin-inline: calc(-1 * var(--pad-x));
+  padding: 44px var(--pad-x);
+  background: var(--band);
+  border-top: 1px solid var(--hair);
+  border-bottom: 1px solid var(--hair);
+  margin-top: 64px;
+}
+.full-band h2 { border-top: none; padding-top: 0; }
+
+.pull-quote {
+  margin: 36px 0 0;
+  padding-left: 20px;
+  border-left: 3px solid var(--accent);
+  font-size: 21px;
+  line-height: 1.48;
+  font-weight: 600;
+  color: var(--ink);
+  max-width: 58ch;
+}
+
+.spec-foot {
+  grid-column: 1 / -1;
+  margin-top: 56px;
+  padding-top: 20px;
+  border-top: 1px solid var(--hair);
+  font-size: 13px;
+  color: var(--mute);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px 24px;
+}
+
+@media screen and (max-width: 920px) {
+  .hero-main, .hero-stat, .split-left, .split-right { grid-column: 1 / -1; }
+  .hero-stat { border-left: none; border-top: 1px solid var(--hair); padding-left: 0; padding-top: 16px; }
+  .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .col-strip { grid-template-columns: 1fr; }
+}
+@media screen and (max-width: 720px) {
+  .table-wrap { overflow-x: auto; }
+  .kpi-strip { grid-template-columns: 1fr; }
+}
+
+@media print {
+  @page { size: A4; margin: 12mm 8mm; background: var(--paper, #fff); }
+  :root { --pad-x: 4mm; }
+  html, body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { margin: 0 !important; padding: 0 var(--pad-x) !important; }
+  *:not(.img-wrap) { overflow: visible !important; }
+  * { white-space: normal !important; }
+  section, .sec, .sec-s { margin-top: 32px !important; }
+  table { display: table !important; width: 100% !important; max-width: 100% !important; table-layout: auto !important; border-collapse: collapse; font-size: 12px; }
+  thead { display: table-header-group; }
+  tfoot { display: table-row-group; }
+  th, td { overflow-wrap: break-word; padding: 6px 8px !important; }
+  img, svg { max-width: 100% !important; max-height: 185mm; height: auto; }
+  pre, code { white-space: pre-wrap !important; overflow-wrap: break-word; }
+  tr, li, dt, dd, img, svg, figure, blockquote, pre, article, section > div > div, section > div:has(> h2:last-child, > h3:last-child) { break-inside: avoid; }
+  h1, h2, h3, h4, h5, h6, dt, :first-child:has(+ h2, + h3, + h4) { break-after: avoid; break-inside: avoid; }
+  p { orphans: 3; widows: 3; }
+  main > :last-child, section:last-child, ol:last-child, ul:last-child, li:last-child { margin-bottom: 0 !important; }
+  .kpi-strip, .col-strip { break-inside: avoid; }
+}
+</style>
+</head>
+<body>
+<main class="page-grid">
+
+  <header class="hero">
+    <div class="hero-main">
+      <p class="eyebrow">PhysSE_Core v0.5.0 · Public MIT OSS · Phase E Architecture Spec (v5)</p>
+      <h1>PhysSE Core は 20 素材・10 現象・15 プリミティブの 3 軸物理モデルと .NET 10 MCP で稼働する</h1>
+      <p class="deck">
+        UnityEngine 非依存 Pure C# エンジン <code>src/PhysSE.Core/</code>（全 34 ファイル・22,716 行、<code>netstandard2.1</code> / <code>net10.0</code>・UPM 対応）と、スタンドアロン <code>.NET 10</code> MCP サーバー <code>src/PhysSE.McpServer/</code>（7 ファイル・4,122 行）の最新アーキテクチャです。v4 からの主要更新として、第 15 プリミティブ <code>RotorHousing</code> 追加、Phase E 普遍物理モデリング（接触分散・薄肉シェル拡散音場・初期反射リバーブ・Stick-Slip 変調・<code>MechLatch</code> 予圧ランプ）、複素 STFT＋5 パネル診断 PNG 対応 <code>AudioAnalyzer</code>、および GitHub Releases 単一バイナリ自動配布を反映しています。
+      </p>
+    </div>
+    <div class="hero-stat">
+      <div class="hero-num">34 / 22,716</div>
+      <div class="hero-num-sub">Pure C# Core ファイル数 / 総行数<br>＋ .NET 10 MCP 7 ファイル / 4,122 行<br>計 41 ファイル・26,838 行・外部依存ゼロ</div>
+    </div>
+  </header>
+
+  <section class="kpi-strip" aria-label="主要サマリー指標">
+    <div class="kpi-item">
+      <div class="kpi-val">20 素材 × 10 現象</div>
+      <div class="kpi-lbl">固体 19 種＋流体 1 種（<code>MaterialId</code>）と実装済 9 現象＋予約 1 現象（<code>FlowingWater</code>）</div>
+    </div>
+    <div class="kpi-item alt">
+      <div class="kpi-val">15 プリミティブ</div>
+      <div class="kpi-lbl">基本音響 8＋実物理ブリッジ 2＋精密機構 5（<code>RotorHousing</code> 追加・ゼロバイアス原則）</div>
+    </div>
+    <div class="kpi-item">
+      <div class="kpi-val">5 パネル複素 STFT</div>
+      <div class="kpi-lbl"><code>AudioAnalyzer</code>（1,462 行）が位相コヒーレンス・離散オンセット・4 帯域 T20 減衰を定量出力</div>
+    </div>
+    <div class="kpi-item alt">
+      <div class="kpi-val">MIT OSS · v0.5.0</div>
+      <div class="kpi-lbl">GitHub Actions で CI＋3 OS 単一バイナリ＆UPM ZIP を自動リリース（.NET SDK 不要導入）</div>
+    </div>
+  </section>
+
+  <!-- Section 1: Architecture Diagram -->
+  <section class="sec">
+    <h2>MCP 6 ツールと 3 モードルーターが 10 現象と 15 プリミティブを単一の空間・解析パイプラインへ統合する</h2>
+    <p class="measure">
+      AI エージェント（MCP stdio）または Unity UPM パッケージからの入力は、<code>PhysSESceneState</code> または多層タイムライン仕様 <code>AtomicRecipe</code> として <code>PhysSEEngine</code> に渡されます。<code>ResolveEffectiveMode()</code> が <code>Single</code> / <code>Compound</code> / <code>Ambient</code> を確定し、物理現象エンジン群と <code>AtomicRecipeSynthesizer</code>（3,333 行）を共通の <code>DspPrimitives</code>（160 行）・<code>CavityResonator</code>・初期反射＋FDN 空間音響・<code>AudioPostProcessor</code> へ合流させ、最後に <code>AudioAnalyzer</code> が客観指標と 5 パネル診断 PNG を出力する閉ループを構成しています。
+    </p>
+
+    <figure>
+      <div class="fig-title">PhysSEEngine と .NET 10 MCP 層が「素材・現象・プリミティブ」の 3 軸を共通の後段空間・定量解析へ接続する</div>
+      <svg viewBox="0 0 720 452" width="100%" role="img" aria-label="PhysSE Core v5 全体パイプライン構造図">
+        <defs>
+          <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#CBD5E1"/>
+          </marker>
+        </defs>
+
+        <text x="14" y="22" font-size="13" font-weight="600" fill="#94A3B8">1. 入力・MCP 層</text>
+        <text x="180" y="22" font-size="13" font-weight="600" fill="#94A3B8">2. 統合ルーター</text>
+        <text x="334" y="22" font-size="13" font-weight="600" fill="#94A3B8">3. 物理・ハイブリッド合成コア</text>
+        <text x="558" y="22" font-size="13" font-weight="600" fill="#94A3B8">4. 共鳴・空間・診断</text>
+
+        <!-- Col 1: Input & MCP -->
+        <g class="svg-mark">
+          <title>入力DTO（PhysSESceneState + AtomicRecipe）</title>
+          <rect x="14" y="36" width="146" height="198" fill="#161B22" stroke="#94A3B8" stroke-width="1.5"/>
+          <text x="24" y="58" font-size="13" font-weight="700" fill="#F8FAFC">PhysSESceneState</text>
+          <text x="24" y="78" font-size="12" fill="#5EEAD4" font-weight="600">SynthesisMode (3)</text>
+          <text x="24" y="96" font-size="12" fill="#CBD5E1">PhenomenonId (10)</text>
+          <line x1="24" y1="108" x2="150" y2="108" stroke="#334155"/>
+          <text x="24" y="126" font-size="12" fill="#CBD5E1">MaterialId (20 種)</text>
+          <text x="24" y="144" font-size="12" fill="#7DD3FC">AirWind / Combustion</text>
+          <text x="24" y="162" font-size="12" fill="#7DD3FC">Paper / Spring / Sizzle</text>
+          <text x="24" y="180" font-size="12" fill="#7DD3FC">Compound / AtomicRecipe</text>
+          <line x1="24" y1="192" x2="150" y2="192" stroke="#334155"/>
+          <text x="24" y="210" font-size="12" fill="#5EEAD4">Cavity / Room / Mic</text>
+          <text x="24" y="226" font-size="12" fill="#94A3B8">UPM (noEngineRefs)</text>
+        </g>
+
+        <g class="svg-mark">
+          <title>.NET 10 スタンドアロン MCP サーバー（7ファイル・6ツール）</title>
+          <rect x="14" y="248" width="146" height="178" fill="#111827" stroke="#38BDF8" stroke-width="1.5"/>
+          <text x="24" y="270" font-size="13" font-weight="700" fill="#7DD3FC">MCP Server (6)</text>
+          <text x="24" y="290" font-size="12" fill="#CBD5E1">inspect_capabilities</text>
+          <text x="24" y="308" font-size="12" fill="#CBD5E1">generate_material</text>
+          <text x="24" y="326" font-size="12" fill="#5EEAD4" font-weight="600">synthesize_recipe</text>
+          <text x="24" y="344" font-size="12" fill="#CBD5E1">process_audio</text>
+          <text x="24" y="362" font-size="12" fill="#CBD5E1">mix_timeline</text>
+          <text x="24" y="380" font-size="12" fill="#5EEAD4" font-weight="600">analyze_audio (5-Panel)</text>
+          <text x="24" y="402" font-size="12" fill="#94A3B8">.NET 10 Single-File</text>
+          <text x="24" y="418" font-size="11" fill="#94A3B8">PathGuard / PresetLoc</text>
+        </g>
+
+        <!-- Col 2: Router -->
+        <g class="svg-mark">
+          <title>PhysSEEngine.ResolveEffectiveMode: 3モードとDSP共通基盤</title>
+          <rect x="180" y="132" width="132" height="184" fill="#111827" stroke="#2DD4BF" stroke-width="2"/>
+          <text x="190" y="156" font-size="13" font-weight="700" fill="#5EEAD4">PhysSEEngine</text>
+          <text x="190" y="176" font-size="12" fill="#CBD5E1">ResolveEffectiveMode</text>
+          <line x1="190" y1="188" x2="302" y2="188" stroke="#334155"/>
+          <text x="190" y="208" font-size="12" fill="#7DD3FC">Single (自動トリム)</text>
+          <text x="190" y="228" font-size="12" fill="#7DD3FC">Compound (多段連鎖)</text>
+          <text x="190" y="248" font-size="12" fill="#5EEAD4">Ambient (連続/散布)</text>
+          <line x1="190" y1="262" x2="302" y2="262" stroke="#334155"/>
+          <text x="190" y="282" font-size="12" fill="#CBD5E1">DspPrimitives (160行)</text>
+          <text x="190" y="298" font-size="11" fill="#94A3B8">SVF / OnePole / Pink</text>
+          <text x="190" y="311" font-size="11" fill="#94A3B8">Zero-Bias 普遍物理</text>
+        </g>
+
+        <line x1="160" y1="148" x2="178" y2="190" stroke="#94A3B8" stroke-width="1.5" marker-end="url(#arr)"/>
+        <line x1="160" y1="326" x2="178" y2="255" stroke="#38BDF8" stroke-width="1.5" marker-end="url(#arr)"/>
+
+        <!-- Col 3: Synthesizers (4 boxes) -->
+        <g class="svg-mark">
+          <title>剛体衝突・摩擦・破壊・流体・粒子散布</title>
+          <rect x="334" y="36" width="200" height="84" fill="#111827" stroke="#38BDF8" stroke-width="1.5"/>
+          <text x="344" y="56" font-size="13" font-weight="700" fill="#7DD3FC">剛体・流体・粒子散布</text>
+          <text x="344" y="75" font-size="12" fill="#CBD5E1">Modal (薄肉シェル/拡散)</text>
+          <text x="344" y="93" font-size="12" fill="#CBD5E1">Friction (Stick-Slip) / Debris</text>
+          <text x="344" y="111" font-size="12" fill="#5EEAD4">Water / Fluid / Scatter</text>
+        </g>
+
+        <g class="svg-mark">
+          <title>気流・燃焼・破裂・未実装流水</title>
+          <rect x="334" y="130" width="200" height="78" fill="#111827" stroke="#2DD4BF" stroke-width="1.5"/>
+          <text x="344" y="150" font-size="13" font-weight="700" fill="#5EEAD4">連続環境・燃焼</text>
+          <text x="344" y="169" font-size="12" fill="#CBD5E1">AirWind / Combustion / Burst</text>
+          <text x="344" y="187" font-size="12" fill="#FBBF24">FlowingWater (予約・未実装)</text>
+        </g>
+
+        <g class="svg-mark">
+          <title>複合アクション・生活・機構モデル</title>
+          <rect x="334" y="218" width="200" height="76" fill="#111827" stroke="#38BDF8" stroke-width="1.5"/>
+          <text x="344" y="238" font-size="13" font-weight="700" fill="#7DD3FC">複合・機構 (Compound)</text>
+          <text x="344" y="257" font-size="12" fill="#CBD5E1">CompoundAction / Mechanism</text>
+          <text x="344" y="275" font-size="12" fill="#CBD5E1">PaperSheet / Spring / Sizzle</text>
+        </g>
+
+        <g class="svg-mark">
+          <title>AtomicRecipeSynthesizer: 3,333行・15プリミティブ・Phase E物理</title>
+          <rect x="334" y="304" width="200" height="122" fill="#0F1F2E" stroke="#38BDF8" stroke-width="2"/>
+          <text x="344" y="325" font-size="13" font-weight="700" fill="#7DD3FC">AtomicRecipeSynthesizer</text>
+          <text x="344" y="345" font-size="12" fill="#CBD5E1">基本音響 8 (HardClick 等)</text>
+          <text x="344" y="363" font-size="12" fill="#5EEAD4">実物理ブリッジ 2 (Modal/Fric)</text>
+          <text x="344" y="381" font-size="12" fill="#5EEAD4">精密機構 5 (+RotorHousing)</text>
+          <text x="344" y="399" font-size="11" fill="#94A3B8">接触分散・低域反動・予圧ランプ</text>
+          <text x="344" y="415" font-size="11" fill="#94A3B8">3,333 行 (Core 最大中核)</text>
+        </g>
+
+        <line x1="312" y1="172" x2="332" y2="82" stroke="#94A3B8" stroke-width="1.5" marker-end="url(#arr)"/>
+        <line x1="312" y1="200" x2="332" y2="170" stroke="#94A3B8" stroke-width="1.5" marker-end="url(#arr)"/>
+        <line x1="312" y1="230" x2="332" y2="256" stroke="#94A3B8" stroke-width="1.5" marker-end="url(#arr)"/>
+        <line x1="312" y1="262" x2="332" y2="362" stroke="#38BDF8" stroke-width="2" marker-end="url(#arr)"/>
+
+        <!-- Col 4: Post Stage -->
+        <g class="svg-mark">
+          <title>1D音響導波管共鳴フィルタ（長さ正規化ゲイン）</title>
+          <rect x="558" y="48" width="148" height="74" fill="#161B22" stroke="#2DD4BF" stroke-width="1.5"/>
+          <text x="568" y="70" font-size="13" font-weight="700" fill="#5EEAD4">CavityResonator</text>
+          <text x="568" y="90" font-size="12" fill="#CBD5E1">1D導波管 + 開口放射</text>
+          <text x="568" y="108" font-size="11" fill="#94A3B8">長さ正規化ゲイン (284行)</text>
+        </g>
+
+        <g class="svg-mark">
+          <title>部屋反響・初期反射ブリッジ・3D移動マイク</title>
+          <rect x="558" y="144" width="148" height="94" fill="#161B22" stroke="#2DD4BF" stroke-width="1.5"/>
+          <text x="568" y="166" font-size="13" font-weight="700" fill="#5EEAD4">空間・残響・マイク</text>
+          <text x="568" y="186" font-size="12" fill="#CBD5E1">RoomAcoustics / FDN</text>
+          <text x="568" y="204" font-size="12" fill="#7DD3FC">初期反射ブリッジ (Phase E)</text>
+          <text x="568" y="222" font-size="11" fill="#94A3B8">DynamicMic / 空気吸収LPF</text>
+        </g>
+
+        <g class="svg-mark">
+          <title>正規化・トリム・WAV出力・複素STFT 5パネル診断</title>
+          <rect x="558" y="262" width="148" height="148" fill="#111827" stroke="#38BDF8" stroke-width="1.5"/>
+          <text x="568" y="284" font-size="13" font-weight="700" fill="#F8FAFC">出力・定量解析</text>
+          <text x="568" y="304" font-size="12" fill="#CBD5E1">AudioPostProcessor</text>
+          <text x="568" y="322" font-size="12" fill="#CBD5E1">WavEncoder / Decoder</text>
+          <line x1="568" y1="334" x2="696" y2="334" stroke="#334155"/>
+          <text x="568" y="352" font-size="12" font-weight="700" fill="#5EEAD4">AudioAnalyzer</text>
+          <text x="568" y="370" font-size="11" fill="#CBD5E1">複素STFT位相コヒーレンス</text>
+          <text x="568" y="386" font-size="11" fill="#CBD5E1">離散オンセット / 4帯域T20</text>
+          <text x="568" y="402" font-size="11" fill="#7DD3FC">PngWriter 5-Panel PNG</text>
+        </g>
+
+        <line x1="534" y1="80" x2="556" y2="85" stroke="#94A3B8" stroke-width="1.5" marker-end="url(#arr)"/>
+        <line x1="534" y1="168" x2="556" y2="178" stroke="#94A3B8" stroke-width="1.5" marker-end="url(#arr)"/>
+        <line x1="534" y1="256" x2="556" y2="195" stroke="#94A3B8" stroke-width="1.5" marker-end="url(#arr)"/>
+        <line x1="534" y1="358" x2="556" y2="336" stroke="#38BDF8" stroke-width="2" marker-end="url(#arr)"/>
+        <line x1="632" y1="122" x2="632" y2="142" stroke="#94A3B8" stroke-width="1.5" marker-end="url(#arr)"/>
+        <line x1="632" y1="238" x2="632" y2="260" stroke="#94A3B8" stroke-width="1.5" marker-end="url(#arr)"/>
+      </svg>
+      <figcaption>既存 9 現象（<code>FlowingWater</code> は予約）はモノラル <code>dryMono[]</code> から共通の共鳴・空間段へ合流し、<code>AtomicRecipeSynthesizer</code> はステレオ多層ミキシングおよび初期反射ブリッジを経て出力・複素 STFT 解析段へ接続する。</figcaption>
+    </figure>
+  </section>
+
+  <!-- Section 2: 3-Axis Engine & 15-Primitive Hybrid Architecture -->
+  <section class="sec">
+    <h2>「素材・現象・プリミティブ」の 3 軸設計と 15 プリミティブがゼロバイアス普遍物理を貫く</h2>
+    <p class="measure">
+      PhysSE は特定の効果音名に依存した専用ハックやハードコードを排し（<strong>Zero-Bias 原則</strong>）、<strong>20 素材（何でできているか）</strong>・<strong>10 現象（何が起きるか）</strong>・<strong>15 レシピプリミティブ（どう組み立てるか）</strong>の 3 軸から音色と過渡応答を導出します。v5 では <code>AtomicRecipeSynthesizer</code>（3,333 行）に第 15 プリミティブ <code>RotorHousing</code> を追加し、基本音響 8 種・実物理ブリッジ 2 種・精密機構 5 種の 3 層体制へ拡張しました。
+    </p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>層（件数）</th>
+            <th>プリミティブ名</th>
+            <th>役割・代表用途</th>
+            <th>v5 / Phase E 物理モデル・安全制約仕様</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>基本音響層</strong><br><span class="num">8 種</span></td>
+            <td><code>HardClick</code> / <code>ModalBody</code><br><code>FrictionSlide</code> / <code>VortexTone</code><br><code>ShockPulse</code> / <code>BubbleChirp</code><br><code>GrainBurst</code> / <code>TonalOsc</code></td>
+            <td>スイッチ衝撃・減衰共鳴・刀剣／布擦れ・風切り・Friedlander 衝撃波・気泡・粒子列・トーン</td>
+            <td>共通 SVF・OnePole を使用。<code>FrictionSlide</code> は非物理的発振を排除し、鋼鉄 10 モード（<code>inharmonicity &ge; 0.65</code>）と低 Q 布擦れ（<code>Q &le; 2.6</code>）の 2 系統に制限。</td>
+          </tr>
+          <tr>
+            <td><strong>実物理ブリッジ</strong><br><span class="num">2 種</span></td>
+            <td><code>MaterialImpact</code><br><code>MaterialFriction</code></td>
+            <td>20 素材の剛体衝突、重い固体擦れ・軋み・引きずり</td>
+            <td><code>MaterialLibrary</code>（20 素材）と <code>ModalSynthesizer</code> / <code>FrictionSynthesizer</code> を直結。Phase E で薄肉シェル質量スケーリング・大型薄板拡散音場・Stick-Slip 変調を統合。</td>
+          </tr>
+          <tr>
+            <td><strong>精密機構層</strong><br><span class="tag-new">Phase E</span></td>
+            <td><code>MechLatch</code><br><code>RailSlide</code></td>
+            <td>ラッチ係合・カム衝撃・精密金属レール摺動・ボルト前後動</td>
+            <td><code>MechLatch</code> は接触分散・低域フレーム反動結合・明示的な<strong>予圧ランプ（preload ramp）</strong>を搭載。<code>RailSlide</code> は <span class="num">12–180 ms</span> クランプと疎な金属アスペリティ微細衝撃でノイズ感を除去。</td>
+          </tr>
+          <tr>
+            <td><strong>精密機構層</strong><br><span class="num">2 種</span></td>
+            <td><code>RatchetTrain</code><br><code>CoilSpring</code></td>
+            <td>歯車ラチェット連打・ゼンマイ巻き・金庫ダイヤル・コイルバネ解放</td>
+            <td><code>RatchetTrain</code> は実物理 <code>Modal</code> 歯車列を最大 125 Hz（上限 360 イベント）で連打。<code>CoilSpring</code> は高次モード先行の分散チャープ金属バネ共鳴を生成。</td>
+          </tr>
+          <tr>
+            <td><strong>精密機構層</strong><br><span class="tag-new">v5 新設</span></td>
+            <td><code>RotorHousing</code></td>
+            <td>回転体・往復機構と固定筐体シェルが結合する機械音</td>
+            <td>回転・往復の同期多次数励振を、材質 B・実寸 B で定まる固定筐体シェルのフォルマント共鳴を通して放射する第 15 プリミティブ。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="col-strip" aria-label="20素材と摩擦3系統の整理">
+      <div class="col-item">
+        <h3>20 素材（<code>MaterialId</code>）</h3>
+        <p><strong>石・土 (4)</strong>: Granite, Sandstone, Pebble, SoilSand / <strong>金属 (6)</strong>: Steel, Aluminum, BrassBell, Gold, Silver, Copper / <strong>木・ガラス・樹脂・布・葉 (9)</strong>: Oak, Cedar, HollowWoodBox, Glass, TemperedGlass, HardPlastic, Rubber, ClothFabric, FoliageLeaf / <strong>流体 (1)</strong>: Water。</p>
+      </div>
+      <div class="col-item">
+        <h3>摩擦 3 系統の役割分担</h3>
+        <p>重い固体擦れは <code>MaterialFriction</code>（4,096 点粗面走査＋Stick-Slip）、短尺の精密摺動は <code>RailSlide</code>（12–180 ms）、刀剣・布擦れは <code>FrictionSlide</code> が担い、破綻音を構造的に防ぎます。</p>
+      </div>
+      <div class="col-item">
+        <h3>Phase E 普遍物理強化（Step 1–3）</h3>
+        <p>① 接触分散・低域反動結合・高域モーダルバランス、② 初期反射リバーブブリッジ・大型薄肉シェル拡散音場、③ 薄肉シェル等価質量・Stick-Slip 変調・<code>MechLatch</code> 予圧ランプを全素材共通で実装。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Section 3: Full-Bleed Band (3-Mode & Synthesis Routing) -->
+  <section class="full-band">
+    <h2>3 モード接続と AtomicRecipe が単発衝突から精密連鎖・環境音までを一貫制御する</h2>
+    <div class="split">
+      <div class="split-left">
+        <p>
+          <code>PhysSEEngine.ResolveEffectiveMode()</code> は、用途に応じて <code>Single</code> / <code>Compound</code> / <code>Ambient</code> の 3 モードへ自動ルーティングします。
+        </p>
+        <p>
+          単一素材の衝突・擦れは <code>generate_material</code> から、複数の物理機構がミリ秒単位で連鎖する音は <code>PhenomenonId.AtomicRecipe</code>（MCP の <code>synthesize_recipe</code>）から 15 プリミティブ × 20 素材を組み合わせて合成します。
+        </p>
+      </div>
+      <div class="split-right">
+        <div class="table-wrap" style="margin-top:0;">
+          <table>
+            <thead>
+              <tr>
+                <th>合成モード / 経路</th>
+                <th>接続先 Core 現象・機能</th>
+                <th>v0.5.0 ステータス</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>単音モード</strong><br><code>Single</code></td>
+                <td><code>ContactFluid</code>（単発衝突）<br><code>BalloonBurst</code> / <code>FlameCombustion</code>（Rate=0）<br><code>SpringRatchet</code>（バネ単体）</td>
+                <td><span class="tag-ok">接続済・自動トリム</span><br>無音トリム有効で最短出力。単発バネは <code>TeethRate=0</code> で自動判定。</td>
+              </tr>
+              <tr>
+                <td><strong>複合アクション</strong><br><code>Compound</code></td>
+                <td><code>CompoundAction</code> / <code>Mechanism</code><br><code>PaperSheet</code> / <code>ContactFluid</code>（Slide）<br><code>AtomicRecipe</code>（15 プリミティブ多層レシピ）</td>
+                <td><span class="tag-ok">接続済</span> / <span class="tag-new">Phase E 強化済</span><br>接触分散・予圧ランプ・薄肉シェル拡散・初期反射ブリッジを搭載。</td>
+              </tr>
+              <tr>
+                <td><strong>自然音・環境音</strong><br><code>Ambient</code></td>
+                <td><code>EnableAmbientScatter</code>（粒子散布）<br><code>AirWind</code> / <code>FlameCombustion</code>（連続）<br><code>SizzleCut</code> / <code>FlowingWater</code>（予約）</td>
+                <td><span class="tag-ok">並列統合済</span> / <span class="tag-gap">流水のみ予約</span><br>指定長固定・トリム無効で統一出力。<code>FlowingWater</code> は次期実装対象。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Section 4: Core Physics Models, .NET 10 MCP & AudioAnalyzer -->
+  <section class="sec">
+    <h2>物理シミュレータ群と .NET 10 MCP 6 ツールが「合成・加工・複素 STFT 診断」の閉ループを作る</h2>
+    <p class="measure">
+      各物理エンジンは標準ライブラリのみで実装され、<code>.NET 10</code> MCP サーバー（7 ファイル・4,122 行）の 6 ツールから呼び出せます。v5 では <code>AudioAnalyzer.cs</code>（1,462 行）と <code>PngWriter.cs</code>（306 行）を大幅に拡張し、聴感に頼らず位相コヒーレンス・離散オンセット・帯域別 T20 減衰を数値と 5 パネル PNG で直接検証できる環境を整えました。
+    </p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>モジュール / ツール</th>
+            <th>対象領域</th>
+            <th>アルゴリズムと支配的な物理則・計測仕様</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>ModalSynthesizer</code><br><code>FrictionSynthesizer</code></td>
+            <td>剛体衝突・擦れ・転がり（20 素材）</td>
+            <td>非調和固有振動モード＋Hertz 有限幅接触 <span class="num">&tau;<sub>c</sub> &prop; (R / E<sub>eff</sub>)<sup>2/5</sup> v<sup>-1/5</sup></span>、薄肉シェル質量＆拡散板音場。摩擦は 4,096 点粗面走査＋Stick-Slip 変調。</td>
+          </tr>
+          <tr>
+            <td><code>WaterSynthesizer</code><br><code>FluidAcousticsSimulator</code></td>
+            <td>着水・飛沫・水滴</td>
+            <td>Minnaert 気泡基本周波数 <span class="num">f<sub>b</sub> &approx; 3.26 / r<sub>m</sub></span> の非線形上昇チャープ＋液塊スロッシュ＋2 次水滴タイムライン。</td>
+          </tr>
+          <tr>
+            <td><code>AirWindSynthesizer</code><br><code>CombustionSynthesizer</code></td>
+            <td>強風・隙間風・焚き火・爆風・破裂</td>
+            <td>Strouhal 渦 <span class="num">f<sub>s</sub> = St &middot; v<sub>eff</sub> / D</span>（<span class="num">St = 0.20</span>）3 要素合成、Friedlander 衝撃波 <span class="num">p(t) = (1 - t/t<sup>+</sup>) exp(-b &middot; t/t<sup>+</sup>)</span>。</td>
+          </tr>
+          <tr>
+            <td><code>PaperSheet</code> / <code>SpringRatchet</code><br><code>SizzleCut</code> / <code>Mechanism</code></td>
+            <td>紙・バネ・焼き・切断・複合機構</td>
+            <td>6 段ピンクノイズ傾斜スイープ、非調和コイル分散チャープ、Poisson 間隔 <span class="num">&Delta;t = -ln(1 - U) / &lambda;</span> 破裂、多重バウンス遅延列。</td>
+          </tr>
+          <tr>
+            <td><code>CavityResonator</code><br><code>RoomAcoustics</code> / <code>DynamicMic</code></td>
+            <td>空洞共鳴・部屋残響・3D 移動録音</td>
+            <td>長さ正規化 1D 導波管 <span class="num">&tau; = 2L / c</span>、初期反射＋FDN 空間リバーブ、距離減衰・空気吸収 LPF、3 次ラグランジュ補間ドップラー。</td>
+          </tr>
+          <tr>
+            <td><code>AudioAnalyzer</code> <span class="tag-new">v5 拡張</span><br><code>PngWriter</code> / <code>WavDecoder</code></td>
+            <td>客観的物理音響計測・診断画像生成</td>
+            <td>7 帯域エネルギー比、<strong>512 点複素 STFT（hop 128）位相コヒーレンス</strong>（時間・周波数・2–10 kHz）、離散オンセット検出（最大 16 点）、4 帯域 T20 減衰、アクティブクレスト係数／尖度／立上り時間、<strong>5 パネル・マルチ解像度 PNG（1200×960）</strong>。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>.NET 10 MCP サーバー公開ツール（7 ファイル・4,122 行・外部依存ゼロ）</h3>
+    <div class="col-strip" style="margin-top:12px;">
+      <div class="col-item">
+        <h3><code>inspect_capabilities</code> / <code>generate_material</code></h3>
+        <p>20 素材・10 現象・15 プリミティブ・プリセット一覧を照会し、<code>PhysSESceneState</code> から単発・複合・環境音 WAV（バリエーション／速度バッチ対応）を生成します。</p>
+      </div>
+      <div class="col-item">
+        <h3><code>synthesize_recipe</code> / <code>mix_timeline</code></h3>
+        <p>15 プリミティブをタイムライン上に多層配置して合成し、<code>mix_timeline</code> で複数音源の 3D 定位・ポアソン散布・ミキシングを行います。</p>
+      </div>
+      <div class="col-item">
+        <h3><code>process_audio</code> / <code>analyze_audio</code></h3>
+        <p>トリム・フェード・空間リバーブ・正規化等の非音色加工と、複素 STFT 位相コヒーレンス＋5 パネル診断 PNG 生成を実行します。<code>PathGuard</code> によりワークスペース外アクセスを遮断します。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Section 5: File Scale Chart & OSS Distribution -->
+  <section class="sec">
+    <h2>Core は 34 ファイル・22,716 行へ拡張し、AtomicRecipe と AudioAnalyzer が中核を担う</h2>
+    <p class="measure">
+      v4（18,958 行）から Phase D–E の普遍物理拡張と複素 STFT 診断実装により +3,758 行増加し、<code>AtomicRecipeSynthesizer.cs</code>（3,333 行）が <code>FluidAcousticsSimulator.cs</code>（2,200 行）を抜いて Core 最大モジュールとなりました。<code>AudioAnalyzer.cs</code> も 779 行から 1,462 行へ倍増し、<code>DspPrimitives.cs</code>（160 行）を軸とした外部依存ゼロ構造を維持しています。
+    </p>
+
+    <figure>
+      <div class="fig-title">AtomicRecipeSynthesizer（3,333 行）と AudioAnalyzer（1,462 行）が v5 拡張を牽引</div>
+      <svg viewBox="0 0 720 464" width="100%" role="img" aria-label="PhysSE Core 主要ファイル行数比較（v5 / v0.5.0）">
+        <line x1="215" y1="30" x2="215" y2="430" stroke="#334155"/>
+        <line x1="315" y1="30" x2="315" y2="430" stroke="#1E293B" stroke-dasharray="3,3"/>
+        <line x1="415" y1="30" x2="415" y2="430" stroke="#1E293B" stroke-dasharray="3,3"/>
+        <line x1="515" y1="30" x2="515" y2="430" stroke="#1E293B" stroke-dasharray="3,3"/>
+        <line x1="615" y1="30" x2="615" y2="430" stroke="#1E293B" stroke-dasharray="3,3"/>
+
+        <text x="215" y="20" font-size="13" fill="#94A3B8" text-anchor="middle">0</text>
+        <text x="315" y="20" font-size="13" fill="#94A3B8" text-anchor="middle">850行</text>
+        <text x="415" y="20" font-size="13" fill="#94A3B8" text-anchor="middle">1700行</text>
+        <text x="515" y="20" font-size="13" fill="#94A3B8" text-anchor="middle">2550行</text>
+        <text x="615" y="20" font-size="13" fill="#94A3B8" text-anchor="middle">3400行</text>
+
+        <g class="svg-mark"><title>AtomicRecipeSynthesizer.cs: 3,333行（v4比 +1,884行・15プリミティブ＋Phase E）</title>
+          <text x="205" y="54" font-size="13" font-weight="700" fill="#5EEAD4" text-anchor="end">AtomicRecipeSynthesizer</text>
+          <rect x="215" y="38" width="392" height="22" fill="#2DD4BF"/>
+          <text x="615" y="54" font-size="13" font-weight="700" fill="#5EEAD4">3,333 (+1,884)</text>
+        </g>
+
+        <g class="svg-mark"><title>FluidAcousticsSimulator.cs: 2,200行</title>
+          <text x="205" y="88" font-size="13" fill="#F8FAFC" text-anchor="end">FluidAcousticsSimulator</text>
+          <rect x="215" y="72" width="259" height="22" fill="#38BDF8"/>
+          <text x="482" y="88" font-size="13" font-weight="600" fill="#F8FAFC">2,200</text>
+        </g>
+
+        <g class="svg-mark"><title>AudioAnalyzer.cs: 1,462行（v4比 +683行・複素STFT＆5パネル診断）</title>
+          <text x="205" y="122" font-size="13" font-weight="700" fill="#5EEAD4" text-anchor="end">AudioAnalyzer</text>
+          <rect x="215" y="106" width="172" height="22" fill="#2DD4BF"/>
+          <text x="395" y="122" font-size="13" font-weight="700" fill="#5EEAD4">1,462 (+683)</text>
+        </g>
+
+        <g class="svg-mark"><title>TimelineMixer.cs: 1,361行</title>
+          <text x="205" y="156" font-size="13" fill="#F8FAFC" text-anchor="end">TimelineMixer</text>
+          <rect x="215" y="140" width="160" height="22" fill="#38BDF8"/>
+          <text x="383" y="156" font-size="13" font-weight="600" fill="#F8FAFC">1,361</text>
+        </g>
+
+        <g class="svg-mark"><title>PhysicsTrajectoryEvaluator.cs: 1,349行</title>
+          <text x="205" y="190" font-size="13" fill="#F8FAFC" text-anchor="end">PhysicsTrajectoryEvaluator</text>
+          <rect x="215" y="174" width="159" height="22" fill="#38BDF8"/>
+          <text x="382" y="190" font-size="13" font-weight="600" fill="#F8FAFC">1,349</text>
+        </g>
+
+        <g class="svg-mark"><title>AudioProcessor.cs: 1,090行（v4比 +272行・初期反射＋FDN空間リバーブ）</title>
+          <text x="205" y="224" font-size="13" fill="#5EEAD4" text-anchor="end">AudioProcessor</text>
+          <rect x="215" y="208" width="128" height="22" fill="#2DD4BF"/>
+          <text x="351" y="224" font-size="13" fill="#5EEAD4">1,090 (+272)</text>
+        </g>
+
+        <g class="svg-mark"><title>PhysSEEngine.cs: 930行（10現象・3モードルーター）</title>
+          <text x="205" y="258" font-size="13" fill="#F8FAFC" text-anchor="end">PhysSEEngine</text>
+          <rect x="215" y="242" width="109" height="22" fill="#38BDF8"/>
+          <text x="332" y="258" font-size="13" fill="#CBD5E1">930</text>
+        </g>
+
+        <g class="svg-mark"><title>RealtimeGranularStreamer.cs: 888行</title>
+          <text x="205" y="292" font-size="13" fill="#F8FAFC" text-anchor="end">RealtimeGranularStreamer</text>
+          <rect x="215" y="276" width="104" height="22" fill="#64748B"/>
+          <text x="327" y="292" font-size="13" fill="#CBD5E1">888</text>
+        </g>
+
+        <g class="svg-mark"><title>ModalSynthesizer / FrictionSynthesizer: 799 / 745行（薄肉シェル・Stick-Slip強化）</title>
+          <text x="205" y="326" font-size="13" fill="#5EEAD4" text-anchor="end">Modal / Friction Synth</text>
+          <rect x="215" y="310" width="94" height="22" fill="#2DD4BF"/>
+          <text x="317" y="326" font-size="13" fill="#5EEAD4">799 / 745</text>
+        </g>
+
+        <g class="svg-mark"><title>MaterialLibrary / PhysSESceneState: 757 / 752行</title>
+          <text x="205" y="360" font-size="13" fill="#F8FAFC" text-anchor="end">MaterialLib / SceneState</text>
+          <rect x="215" y="344" width="89" height="22" fill="#64748B"/>
+          <text x="312" y="360" font-size="13" fill="#CBD5E1">757 / 752</text>
+        </g>
+
+        <g class="svg-mark"><title>AtomicRecipeRuntime / AtomicRecipe: 492 / 228行</title>
+          <text x="205" y="394" font-size="13" fill="#F8FAFC" text-anchor="end">AtomicRuntime / DTO</text>
+          <rect x="215" y="378" width="58" height="22" fill="#64748B"/>
+          <text x="281" y="394" font-size="13" fill="#CBD5E1">492 / 228</text>
+        </g>
+
+        <g class="svg-mark"><title>DspPrimitives.cs: 160行（全シンセ共有DSP基盤）</title>
+          <text x="205" y="426" font-size="13" fill="#F8FAFC" text-anchor="end">DspPrimitives (共通基盤)</text>
+          <rect x="215" y="410" width="19" height="22" fill="#38BDF8"/>
+          <text x="242" y="426" font-size="13" font-weight="600" fill="#7DD3FC">160 (重複ゼロ)</text>
+        </g>
+      </svg>
+      <figcaption>単位：ソースコード行数（<code>src/PhysSE.Core/*.cs</code> 全 34 ファイル・計 22,716 行、2026-12-12 / v0.5.0 時点の実測。別途 <code>src/PhysSE.McpServer/*.cs</code> 7 ファイル・計 4,122 行）。ティール色は v5 で大幅拡張した中核層。</figcaption>
+    </figure>
+
+    <h3>OSS 公開構成・自動化パイプラインと次期ロードマップ</h3>
+    <ul>
+      <li><strong>Public MIT OSS ＆自動リリース稼働済（<code>v0.5.0</code>）</strong>：<code>gureno-n/PhysSE_Core</code> を MIT License（Author: <code>ぐえんまる</code>）で一般公開。<code>.github/workflows/ci.yml</code>（.NET 10 ビルド検証）と <code>release.yml</code>（タグ連動で <code>win-x64</code> / <code>osx-arm64</code> / <code>linux-x64</code> 単一バイナリ＋<code>PhysSE.Core-upm-v0.5.0.zip</code> を自動生成）が稼働しています。</li>
+      <li><strong>Unity UPM ＆ 回帰検証ハーネス</strong>：<code>src/PhysSE.Core</code> は <code>package.json</code> と <code>noEngineReferences: true</code> の <code>.asmdef</code> を同梱し Git URL / ZIP の双方から Unity へ導入可能。開発側では <code>tools/bench_loop.py</code>＋<code>benchmark_suite.json</code>（6 ケース横断ベンチマーク）によりベースライン比較と退行検知を自動化しています。</li>
+      <li><strong>次期優先課題</strong>：① 予約状態の <code>FlowingWater</code>（流水：連続細流＋Minnaert 気泡＋乱流シート）の物理実装、② Unity 側（<code>PhysSE_3D</code>）の UPM 参照切替と EditMode テスト統合、③ 実音比較に基づく普遍物理パラメータのさらなる精緻化。</li>
+    </ul>
+
+    <blockquote class="pull-quote">
+      20 素材・10 現象・15 プリミティブの 3 軸設計と複素 STFT 定量検証ループが揃い、外部依存ゼロのまま GitHub Releases と Unity UPM で配布可能な v0.5.0 へ到達した。
+    </blockquote>
+  </section>
+
+  <footer class="spec-foot">
+    <span>PhysSE_Core Architecture Specification v5 (v0.5.0 · 2026-12-12) · Copyright (c) 2026 ぐえんまる (MIT License)</span>
+    <span>Notice: コーディングは全て Gemini により実施。開発中のため仕様変更・不安定な挙動があり、全種の効果音生成を保証するものではありません。</span>
+  </footer>
+
+</main>
+</body>
+</html>
