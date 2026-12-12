@@ -4,6 +4,12 @@
 
 **PhysSE（正式名：PhysSoundEngine）** は、剛体衝突・表面摩擦・流体気泡・気流渦・燃焼衝撃波・精密機構などの効果音を数式と物理モデルから直接合成する Pure C# エンジン（外部 NuGet / UnityEngine 非依存）と、AI エージェントから WAV 生成・ミキシング・音響解析まで実行できる `.NET 10` MCP サーバーの統合リポジトリです。
 
+## 注意事項 / Notice
+
+- **AI による開発**: 本リポジトリのコーディングはすべて Gemini によって行われています。(All code in this repository is written by Gemini.)
+- **開発中・動作不安定**: 現在も積極的に開発・実験中のプロジェクトであり、動作が不安定な場合や、事前の予告なく仕様・API が変更される場合があります。(Under active development; behavior may be unstable and APIs may change without notice.)
+- **表現範囲の制約**: 実装されている物理モデルおよびプリミティブの範囲で音を合成するため、あらゆる効果音を作れるわけではありません。(Synthesizes sounds within the scope of its implemented physical models and primitives; it cannot generate every type of sound effect.)
+
 ## エンジン構成（3つの軸） / Engine Architecture
 
 PhysSE は **「素材（何でできているか）」「現象（何が起きるか）」「レシピ用プリミティブ（どう組み立てるか）」** の 3 軸で音を合成します。
