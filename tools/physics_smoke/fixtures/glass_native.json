@@ -1,0 +1,77 @@
+{
+  "name": "generate_material",
+  "arguments": {
+    "phenomenon": "contact_fluid",
+    "includeDetails": true,
+    "scene": {
+      "aimAtBodyB": true,
+      "bodyA": {
+        "material": "Glass",
+        "shape": "Plate",
+        "sizeMm3": [
+          380,
+          3.7,
+          245
+        ],
+        "position": [
+          0,
+          0.01585,
+          0
+        ],
+        "velocity": [
+          0,
+          -6.4,
+          0
+        ],
+        "hardness": 0.96,
+        "resonance": 0.68,
+        "isStatic": false
+      },
+      "bodyB": {
+        "material": "Granite",
+        "shape": "Box",
+        "sizeMm3": [
+          670,
+          39,
+          510
+        ],
+        "position": [
+          0,
+          -0.0195,
+          0
+        ],
+        "isStatic": true,
+        "resonance": 0.21
+      },
+      "microphone": {
+        "position": [
+          0,
+          0.5,
+          -0.65
+        ]
+      },
+      "room": {
+        "enableFloor": true,
+        "enableReverb": false
+      },
+      "simulation": {
+        "mode": "Impact",
+        "enableImpact": true,
+        "enableFriction": false,
+        "enableDebrisOrSplash": true,
+        "debrisAmount": 0.99,
+        "durationSec": 1.6,
+        "seed": 712
+      },
+      "export": {
+        "usagePreset": "VRChatSpatialMonoDry",
+        "sampleRate": 48000,
+        "bitDepth": 16,
+        "trimSilence": true,
+        "autoNormalize": true,
+        "targetPeakDb": -2
+      }
+    },
+    "outputPath": "Glass_Native.wav"
+  }
+}

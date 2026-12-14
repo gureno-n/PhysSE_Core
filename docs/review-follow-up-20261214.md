@@ -29,3 +29,15 @@ python3 -B tools/physics_smoke/mcp_smoke.py src/PhysSE.McpServer/bin/Release/net
 ```
 
 CIは上記のビルド、Pythonの回帰テスト、C#の数値テスト、MCP経由の生成・解析を実行する。これらは試聴・Unityアプリの実機テストとは別。
+
+### ガラス破断の再現テスト
+
+ガラスが割れて破片が落ちる音は、まず `generate_material` の `contact_fluid` で、素材 `Glass` と `enableDebrisOrSplash: true` を指定する。`strictContacts: true` は最初の接触だけの検証用で、破片の生成には使わない。汎用の `synthesize_recipe` で短い音を重ねた結果を、素材固有の破断モデルの回帰判定に使わない。
+
+小さな再現入力は [glass_native.json](../tools/physics_smoke/fixtures/glass_native.json)。同じ入力で破片のオン／オフだけを切り替え、MCPがガラスの接触を報告すること、両方とも無音・クリップでないこと、波形が変わることを確認できる。
+
+```sh
+python -B tools/physics_smoke/glass_native.py src/PhysSE.McpServer/bin/Release/net10.0/PhysSE.McpServer.dll
+```
+
+同じ実行環境で旧版とバイト一致を確かめたい場合は `--baseline-dll` に旧版の DLL を渡す。固定のハッシュは合格条件ではない。このテストは実録にどれだけ似ているかを判定しない。以前に配布した WAV と、その後に保存した生成 JSON が別の版だったため、今後の比較では **出力した WAV と、その時の完全な入力 JSON を同じ版として保存する**。
