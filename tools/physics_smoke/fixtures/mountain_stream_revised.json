@@ -1,0 +1,56 @@
+{
+  "name": "generate_material",
+  "arguments": {
+    "outputPath": "Mountain_Stream_Revised.wav",
+    "phenomenon": "flowing_water",
+    "scene": {
+      "continuousDurationSec": 15,
+      "flowingWater": {
+        "flowSpeedMs": 1.04,
+        "waterDepthM": 0.071,
+        "slopeDeg": 5.8,
+        "bedRoughnessM": 0.044,
+        "aeration": 0.58
+      },
+      "simulation": {
+        "seed": 362219,
+        "durationSec": 15
+      },
+      "bodyA": {
+        "position": [
+          0.08,
+          0.2,
+          1.35
+        ]
+      },
+      "microphone": {
+        "position": [
+          0,
+          0.86,
+          -0.3
+        ],
+        "stereoWidth": 1.0,
+        "yawDeg": 0
+      },
+      "room": {
+        "dimensions": [
+          12,
+          7,
+          22
+        ],
+        "absorption": 0.71,
+        "enableReverb": true,
+        "enableFloor": false
+      },
+      "export": {
+        "usagePreset": "StandaloneStereoWet",
+        "sampleRate": 48000,
+        "bitDepth": 16,
+        "autoNormalize": true,
+        "targetPeakDb": -2.0,
+        "trimSilence": false
+      }
+    },
+    "overwrite": true
+  }
+}

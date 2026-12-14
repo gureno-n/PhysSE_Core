@@ -49,3 +49,9 @@ python -B tools/physics_smoke/glass_fracture.py src/PhysSE.McpServer/bin/Release
 ```
 
 固定入力で短い衝撃と破断後の音が残り、長い無傷物体の余韻がないことを検査する。実録全編と同じ長さや音色であることを判定するテストではない。
+
+## 試聴フィードバック：森の強風と流水
+
+- 森の強風の再現入力は `tools/physics_smoke/fixtures/forest_wind_revised.json`。元のシーンに枝や金属はなく、葉の周期的なばたつきと近接風圧が別々に合成されていた。葉音を外し、近接風圧だけを約58 dB下げた。ゼロにすると乱数経路が変わるため、突風・渦音を維持するよう微小な値を残している。風速・部屋・乱数シードは従来通り。
+- 流水の再現入力は `tools/physics_smoke/fixtures/mountain_stream_revised.json`。水深・流速などは変更せず、`FlowingWaterSynthesizer.cs` の気泡だけを変更。音程が固定された長い共鳴を、短い減衰・小さな周波数変化・巻き込み時の広帯域成分で置き換えた。気泡の発生時刻、サイズ分布、背景の表面乱流には新しい乱数を混ぜない。気泡なしの条件は変更前と同じ波形。
+- 両ファイルは MCP の `tools/call` の `params` として再生できる。これは既存シーンの狙いを保つ修正で、録音のブラインド再生成や聴感評価ではない。

@@ -1,0 +1,63 @@
+{
+  "name": "generate_material",
+  "arguments": {
+    "outputPath": "Forest_Wind_Revised.wav",
+    "phenomenon": "air_wind",
+    "scene": {
+      "continuousDurationSec": 15,
+      "airWind": {
+        "windSpeedStartMs": 14.4,
+        "windSpeedEndMs": 12.7,
+        "obstacleSizeMm": 16.5,
+        "turbulence": 0.72,
+        "gustIntensity": 0.57,
+        "gustBodyMix": 0.94,
+        "vortexMix": 0.115,
+        "buffetingMix": 0.00011,
+        "leafRustleMix": 0,
+        "leafSizeMm": 98,
+        "leafDensity": 0.79,
+        "smoothVortex": true
+      },
+      "simulation": {
+        "seed": 792811,
+        "durationSec": 15
+      },
+      "bodyA": {
+        "position": [
+          -0.1,
+          3.8,
+          3.1
+        ]
+      },
+      "microphone": {
+        "position": [
+          0,
+          1.6,
+          -0.4
+        ],
+        "stereoWidth": 1.0,
+        "yawDeg": 0
+      },
+      "room": {
+        "dimensions": [
+          18,
+          9,
+          23
+        ],
+        "absorption": 0.77,
+        "enableReverb": true,
+        "enableFloor": false
+      },
+      "export": {
+        "usagePreset": "StandaloneStereoWet",
+        "sampleRate": 48000,
+        "bitDepth": 16,
+        "autoNormalize": true,
+        "targetPeakDb": -2.0,
+        "trimSilence": false
+      }
+    },
+    "overwrite": true
+  }
+}
