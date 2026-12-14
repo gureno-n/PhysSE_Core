@@ -267,6 +267,48 @@ namespace PhysSE.Core
                 Array.Clear(dry, start, stop - start);
             }
 
+            // A two-tap delay is a moving average at a half sample (−3 dB at
+            // one quarter the sample rate). Use a 4-tap Lagrange interpolation
+            // here so positions do not act as different high-frequency filters.
+            // The legacy single-source renderer retains its existing behavior.
+            private readonly struct EmissionDelay
+            {
+                private readonly int _offset;
+                private readonly float _w0, _w1, _w2, _w3;
+
+                public EmissionDelay(float samples)
+                {
+                    int whole = (int)samples;
+                    float t = samples - whole;
+                    if (t == 0f || whole == 0)
+                    {
+                        // At distances below one sample avoid a tap before emission time.
+                        _offset = whole;
+                        _w0 = 1f - t;
+                        _w1 = t;
+                        _w2 = 0f;
+                        _w3 = 0f;
+                    }
+                    else
+                    {
+                        _offset = whole - 1;
+                        _w0 = -t * (t - 1f) * (t - 2f) / 6f;
+                        _w1 = (t + 1f) * (t - 1f) * (t - 2f) * 0.5f;
+                        _w2 = -(t + 1f) * t * (t - 2f) * 0.5f;
+                        _w3 = (t + 1f) * t * (t - 1f) / 6f;
+                    }
+                }
+
+                public void Add(float[] target, int frame, float value)
+                {
+                    int index = frame + _offset;
+                    if (index < target.Length) target[index] += value * _w0;
+                    if (_w1 != 0f && index + 1 < target.Length) target[index + 1] += value * _w1;
+                    if (_w2 != 0f && index + 2 < target.Length) target[index + 2] += value * _w2;
+                    if (_w3 != 0f && index + 3 < target.Length) target[index + 3] += value * _w3;
+                }
+            }
+
             private void MixPath(float[] dry, int start, int stop, Vec3 fromMic, float gain, float alpha, float panLimit, bool direct)
             {
                 float pathDelay = MathEx.Sanitize(fromMic.Length * (_sampleRate / SpeedOfSound), _left.Length);
@@ -277,6 +319,9 @@ namespace PhysSE.Core
                 float itd = direct && _wet ? ItdSamples(pan, _sampleRate) : 0f;
                 float delayL = pathDelay + Math.Max(0f, itd);
                 float delayR = pathDelay + Math.Max(0f, -itd);
+                var leftDelay = new EmissionDelay(delayL);
+                var rightDelay = new EmissionDelay(delayR);
+                var sendDelay = new EmissionDelay(pathDelay);
                 float lp = 0f;
                 int filterTail = Math.Min((int)(0.02f * _sampleRate), 160);
                 int end = Math.Min(stop + filterTail, _left.Length - (int)pathDelay);
@@ -284,15 +329,15 @@ namespace PhysSE.Core
                 {
                     float input = i < stop ? dry[i] : 0f;
                     lp += alpha * (input - lp);
-                    AddFractionallyDelayed(_left, i, delayL, lp * gainL);
+                    leftDelay.Add(_left, i, lp * gainL);
                     if (_right != null)
-                        AddFractionallyDelayed(_right, i, delayR, lp * gainR);
+                        rightDelay.Add(_right, i, lp * gainR);
                     if (direct && _wet && i < stop)
-                        AddFractionallyDelayed(_send, i, pathDelay, input);
+                        sendDelay.Add(_send, i, input);
                 }
 
                 _lastArrivalFrame = Math.Max(_lastArrivalFrame,
-                    Math.Min(_left.Length, end + (int)Math.Ceiling(Math.Max(delayL, delayR))));
+                    Math.Min(_left.Length, end + (int)Math.Ceiling(Math.Max(delayL, delayR)) + 1));
             }
 
             internal float[] Finish(out int channels)

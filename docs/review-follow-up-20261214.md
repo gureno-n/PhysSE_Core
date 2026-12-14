@@ -41,3 +41,11 @@ python -B tools/physics_smoke/glass_native.py src/PhysSE.McpServer/bin/Release/n
 ```
 
 同じ実行環境で旧版とバイト一致を確かめたい場合は `--baseline-dll` に旧版の DLL を渡す。固定のハッシュは合格条件ではない。このテストは実録にどれだけ似ているかを判定しない。以前に配布した WAV と、その後に保存した生成 JSON が別の版だったため、今後の比較では **出力した WAV と、その時の完全な入力 JSON を同じ版として保存する**。
+
+配布した再テスト音源の入力を回収できたため、[glass_fracture_regression.json](../tools/physics_smoke/fixtures/glass_fracture_regression.json) に別途固定した。この音源も汎用レシピではなく素材固有の破断経路だった。破断が成立した後まで無傷のガラス全体を鳴らし、再接触でも励振していたため、破片より特定の共振が目立っていた。現在は破断側の共振をクラック発生時間に応じて減衰させ、強く破断した物体の旧輪郭による再接触を発音させない。初撃の相手側の共振や破片の着地音は残る。空間処理の分数遅延では、到着位置による過剰な高域の変化も減らした。
+
+```sh
+python -B tools/physics_smoke/glass_fracture.py src/PhysSE.McpServer/bin/Release/net10.0/PhysSE.McpServer.dll
+```
+
+固定入力で短い衝撃と破断後の音が残り、長い無傷物体の余韻がないことを検査する。実録全編と同じ長さや音色であることを判定するテストではない。

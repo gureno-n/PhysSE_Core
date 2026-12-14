@@ -1,0 +1,88 @@
+{
+  "name": "generate_material",
+  "arguments": {
+    "outputPath": "Glass_Fracture_Regression.wav",
+    "overwrite": true,
+    "scene": {
+      "bodyA": {
+        "material": "Glass",
+        "shape": "Box",
+        "sizeMm3": [
+          294,
+          6,
+          216
+        ],
+        "position": [
+          0,
+          0.16,
+          0
+        ],
+        "velocity": [
+          0.4,
+          -6.8,
+          0.13
+        ],
+        "hardness": 0.98,
+        "resonance": 0.85,
+        "isStatic": false
+      },
+      "bodyB": {
+        "material": "Granite",
+        "shape": "Plate",
+        "sizeMm3": [
+          2280,
+          64,
+          2130
+        ],
+        "position": [
+          0,
+          -0.032,
+          0
+        ],
+        "velocity": [
+          0,
+          0,
+          0
+        ],
+        "isStatic": true
+      },
+      "microphone": {
+        "position": [
+          0,
+          0.61,
+          -0.8
+        ],
+        "stereoWidth": 0.86
+      },
+      "room": {
+        "dimensions": [
+          6.2,
+          3.1,
+          5.2
+        ],
+        "enableFloor": true,
+        "enableReverb": true,
+        "absorption": 0.61
+      },
+      "simulation": {
+        "seed": 4681,
+        "durationSec": 2.64,
+        "mode": "Impact",
+        "enableImpact": true,
+        "enableFriction": false,
+        "enableDebrisOrSplash": true,
+        "debrisAmount": 0.92,
+        "spatializeEmissions": true
+      },
+      "export": {
+        "usagePreset": "StandaloneStereoWet",
+        "sampleRate": 48000,
+        "bitDepth": 24,
+        "autoNormalize": true,
+        "targetPeakDb": -1.25,
+        "trimSilence": true
+      }
+    },
+    "includeDetails": true
+  }
+}

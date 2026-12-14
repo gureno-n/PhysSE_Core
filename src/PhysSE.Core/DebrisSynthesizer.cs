@@ -39,6 +39,9 @@ namespace PhysSE.Core
             }
         }
 
+        internal static float FractureWindowSec(MaterialId id) =>
+            id == MaterialId.TemperedGlass ? 0.085f : (id == MaterialId.Glass ? 0.055f : 0.045f);
+
         /// <summary>
         /// 層1：衝突瞬間の脆性クラック・破断連鎖（0〜55ms）。物理破壊が発生した脆性材のみ発音。
         /// </summary>
@@ -71,7 +74,7 @@ namespace PhysSE.Core
             int crackCount = isTemperedGlass
                 ? MathEx.Clamp((int)Math.Round(MathEx.Lerp(10f, 24f, strength)), 8, 26)
                 : MathEx.Clamp((int)Math.Round(MathEx.Lerp(5f, 16f, strength)), 4, 18);
-            float windowSec = isTemperedGlass ? 0.085f : (isPlainGlass ? 0.055f : 0.045f);
+            float windowSec = FractureWindowSec(crackMat.Id);
             float speedScale = MathEx.Clamp((float)Math.Pow(Math.Min(ev.NormalSpeed, 30f) / 3.5f, 0.72), 0.25f, 2.2f);
 
             for (int c = 0; c < crackCount; c++)

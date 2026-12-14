@@ -333,6 +333,13 @@ namespace PhysSE.Core
             float resonanceSuppression,
             float jointDamping)
         {
+            SynthesizeImpactPair(buffer, sampleRate, ev, bodyA, bodyB, seed, resonanceSuppression, jointDamping, 0f, 0f);
+        }
+
+        internal static void SynthesizeImpactPair(
+            float[] buffer, int sampleRate, ImpactEvent ev, BodyParams bodyA, BodyParams bodyB,
+            int seed, float resonanceSuppression, float jointDamping, float fractureDampingA, float fractureDampingB)
+        {
             var defA = MaterialLibrary.Get(bodyA.Material);
             var defB = MaterialLibrary.Get(bodyB.Material);
             PlateResonanceSettings plateA = bodyA.PlateResonance;
@@ -462,6 +469,8 @@ namespace PhysSE.Core
                     dampA *= MathEx.Lerp(1.0f, 1.45f, elastomerA);
                     gainA *= MathEx.Lerp(1.0f, 0.55f, elastomerA);
                 }
+                // Loss of the intact plate's coherence is not a loss in the other body, or in its fragments.
+                dampAddA += fractureDampingA;
                 if (plateA == null)
                 {
                     SynthesizeBodyModes(buffer, sampleRate, startSample, bodyA, defA, vn, contactTime, speedGain * shareA * 0.72f * gainA, 1.0f, seed + 11, dampA, dampAddA, lowAttenA);
@@ -494,6 +503,8 @@ namespace PhysSE.Core
                     dampB *= MathEx.Lerp(1.0f, 1.45f, elastomerB);
                     gainB *= MathEx.Lerp(1.0f, 0.55f, elastomerB);
                 }
+                // Loss of the intact plate's coherence is not a loss in the other body, or in its fragments.
+                dampAddB += fractureDampingB;
                 if (plateB == null)
                 {
                     SynthesizeBodyModes(buffer, sampleRate, startSample, bodyB, defB, vn, contactTime, speedGain * shareB * 0.72f * gainB, 1.0f, seed + 29, dampB, dampAddB, lowAttenB);
