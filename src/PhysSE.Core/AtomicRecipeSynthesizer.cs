@@ -44,6 +44,8 @@ namespace PhysSE.Core
             if (recipe == null) return 0.5f;
             float tempo = MathEx.Clamp(MathEx.Sanitize(recipe.TempoScale, 1.0f), 0.25f, 4.0f);
 
+            var motion = recipe.SliderMotion;
+            var timeline = motion?.Compile();
             if (recipe.DurationSec > 0.02f)
                 return MathEx.Clamp(MathEx.Sanitize(recipe.DurationSec, 1.0f), 0.05f, 30.0f);
 
@@ -60,9 +62,9 @@ namespace PhysSE.Core
                     if (layer.Kind == AtomicPrimitiveKind.RailSlide)
                         dur = MathEx.Clamp(dur, RailSlideMinDurationSec, RailSlideMaxDurationSec);
                     float tail = layer.Kind == AtomicPrimitiveKind.ModalBody
-                        ? MathEx.Clamp(ResolvePositive(layer.DecayMs, 180f) * 0.0045f, 0.03f, 2.5f)
+                        ? MathEx.Clamp(ResolveModalDecayMs(layer) * 0.0045f, 0.03f, 2.5f)
                         : (layer.Kind == AtomicPrimitiveKind.MaterialImpact
-                            ? (layer.WallThicknessMm > 0f ? Math.Max(0.45f, EstimateMechLatchTailSec(layer)) : 0.65f)
+                            ? (layer.EffectiveWallThicknessB > 0f ? Math.Max(0.45f, EstimateMechLatchTailSec(layer)) : 0.65f)
                             : (layer.Kind == AtomicPrimitiveKind.MaterialFriction
                                 ? 0.35f
                                 : (layer.Kind == AtomicPrimitiveKind.CoilSpring
@@ -78,6 +80,22 @@ namespace PhysSE.Core
                                                     : 0.06f)))))));
                     float end = t0 + dur + tail;
                     if (end > maxEnd) maxEnd = end;
+                }
+            }
+
+            if (timeline != null)
+            {
+                maxEnd = Math.Max(maxEnd, timeline.DurationSec / tempo);
+                if (timeline.HasMotion && motion.Friction != null && motion.Friction.Gain > 1e-4f)
+                    maxEnd = Math.Max(maxEnd, timeline.Segments[timeline.LastMoving].End / tempo + 0.032f);
+                var stop = motion.EndContact;
+                if (stop != null && stop.Gain > 1e-4f)
+                {
+                    float tail = stop.Kind == AtomicPrimitiveKind.MechLatch ? EstimateMechLatchTailSec(stop) : 0.65f;
+                    float duration = Math.Max(0.005f, MathEx.Sanitize(stop.DurationSec, 0.12f)) / tempo;
+                    foreach (var segment in timeline.Segments)
+                        if (segment.ArrivesAtStop && segment.SpeedMs * tempo >= motion.MinImpactSpeedMs)
+                            maxEnd = Math.Max(maxEnd, segment.End / tempo + duration + tail);
                 }
             }
 
@@ -187,6 +205,9 @@ namespace PhysSE.Core
                 }
             }
 
+            if (recipe.SliderMotion != null)
+                RenderSliderMotion(interleavedBuffer, ch, totalFrames, sr, recipe.SliderMotion, tempo, pitchScale, baseSeed);
+
             // 1D 空洞共鳴（指定時のみ）
             if (recipe.Cavity != null && recipe.Cavity.LengthM > CavityResonator.BypassLengthThresholdM)
             {
@@ -241,6 +262,62 @@ namespace PhysSE.Core
                     interleavedBuffer[idx + 1] = MathEx.IsFinite(oR) ? oR : 0f;
                 }
             }
+        }
+
+        private static void RenderSliderMotion(
+            float[] buf, int ch, int totalFrames, int sr, MechanismMotionRecipe motion,
+            float tempo, float pitchScale, int baseSeed)
+        {
+            var timeline = motion.Compile();
+            if (!timeline.HasMotion) return;
+
+            var slide = motion.Friction;
+            if (slide != null)
+            {
+                float gain = MathEx.Clamp(MathEx.Sanitize(slide.Gain, 0.8f), 0f, 3f);
+                int start = (int)Math.Floor(timeline.Segments[timeline.FirstMoving].Start / (double)tempo * sr);
+                int end = (int)Math.Ceiling(timeline.Segments[timeline.LastMoving].End / (double)tempo * sr);
+                if (gain > 1e-4f && start < totalFrames && end > start)
+                {
+                    GetMotionPan(slide, ch, out float panL, out float panR);
+                    var rng = new FastDeterministicRng(baseSeed ^ 0x547B76B);
+                    RenderRailSlide(buf, ch, totalFrames, sr, start, end - start, slide, gain,
+                        panL, panR, pitchScale, ref rng, timeline, tempo);
+                }
+            }
+
+            var stop = motion.EndContact?.Clone();
+            if (stop == null) return;
+            float stopGain = MathEx.Clamp(MathEx.Sanitize(stop.Gain, 0.8f), 0f, 3f);
+            if (stopGain <= 1e-4f) return;
+            GetMotionPan(stop, ch, out float stopL, out float stopR);
+            int stopFrames = (int)Math.Ceiling(MathEx.Clamp(MathEx.Sanitize(stop.DurationSec, 0.12f) / tempo, 0.005f, 30f) * sr);
+            var stopRng = new FastDeterministicRng(baseSeed ^ 0x625B19C);
+            for (int i = 0; i < timeline.Segments.Length; i++)
+            {
+                var segment = timeline.Segments[i];
+                float speed = segment.SpeedMs * tempo;
+                if (!segment.ArrivesAtStop || speed < motion.MinImpactSpeedMs) continue;
+                int frame = (int)Math.Ceiling(segment.End / (double)tempo * sr);
+                if (frame >= totalFrames) break;
+                stop.SpeedMs = speed;
+                // Avoid an audible floor when a user opts into impacts below the legacy speed floor.
+                float legacyMin = stop.Kind == AtomicPrimitiveKind.MaterialImpact ? 0.1f : 0.05f;
+                float gain = stopGain * MathEx.Clamp01(speed / legacyMin);
+                if (stop.Kind == AtomicPrimitiveKind.MaterialImpact)
+                    RenderMaterialImpact(buf, ch, totalFrames, sr, frame, stopFrames, stop, gain,
+                        stopL, stopR, pitchScale, baseSeed ^ unchecked(0x114FE27 + i * 9187));
+                else
+                    RenderMechLatch(buf, ch, totalFrames, sr, frame, stopFrames, stop, gain,
+                        stopL, stopR, pitchScale, ref stopRng);
+            }
+        }
+
+        private static void GetMotionPan(AtomicLayer layer, int channels, out float left, out float right)
+        {
+            float angle = (MathEx.Clamp(MathEx.Sanitize(layer.Pan, 0f), -1f, 1f) + 1f) * 0.25f * (float)Math.PI;
+            left = channels == 2 ? (float)Math.Cos(angle) : 1f;
+            right = channels == 2 ? (float)Math.Sin(angle) : 1f;
         }
 
         // =====================================================================
@@ -362,6 +439,8 @@ namespace PhysSE.Core
             float loadMul = (float)Math.Pow(2.0f, (load - 0.5f) * 1.3f);
             float speedSharp = MathEx.Clamp((float)Math.Pow(3.0f / speed, 0.35), 0.38f, 1.65f);
             float loadSharp = MathEx.Lerp(1.18f, 0.76f, load);
+            // HardClick has a single contact transient, not a separate decay envelope.
+            // DecayMs supplies its contact time only when AttackMs is absent.
             float defaultContactMs = decayMs * 0.45f;
             float contactMs = MathEx.Clamp(ResolvePositive(p.AttackMs, defaultContactMs) * speedSharp * loadSharp, 0.05f, 3.8f);
 
@@ -375,13 +454,23 @@ namespace PhysSE.Core
         // =====================================================================
         // 2. ModalBody: 6 モード減衰共鳴体（金属・木・ガラス・結晶・鐘）
         // =====================================================================
+        private static float ResolveModalDecayMs(AtomicLayer p)
+        {
+            float decayMs = ResolvePositive(p.DecayMs, 180f);
+            // A modal resonator's linewidth decreases as its decay time increases.
+            // Q is a relative sharpness control; 1.4 and omission retain the legacy decay.
+            if (MathEx.IsFinite(p.Q) && p.Q > 0f)
+                decayMs *= (float)Math.Sqrt(MathEx.Clamp(p.Q, 0.4f, 32f) / 1.4f);
+            return decayMs;
+        }
+
         private static void RenderModalBody(
             float[] buf, int ch, int totalFrames, int sr, int startFrame, int durFrames,
             AtomicLayer p, float gain, float panL, float panR, float pitchScale, ref FastDeterministicRng rng)
         {
             float fStart = ClampFreq(ResolvePositive(p.FreqStartHz, 440f) * pitchScale, sr);
             float fEnd = p.FreqEndHz > 1f ? ClampFreq(MathEx.Sanitize(p.FreqEndHz, fStart) * pitchScale, sr) : fStart;
-            float decayMs = MathEx.Clamp(ResolvePositive(p.DecayMs, 180f), 6.0f, 4000f);
+            float decayMs = MathEx.Clamp(ResolveModalDecayMs(p), 6.0f, 4000f);
             float attackMs = MathEx.Clamp(ResolvePositive(p.AttackMs, 2.0f), 0.3f, 200f);
             float inharm = MathEx.Clamp01(ResolveNonNegative(p.Inharmonicity, 0.35f));
             float rough = MathEx.Clamp01(ResolveNonNegative(p.Roughness, 0.25f));
@@ -1027,17 +1116,24 @@ namespace PhysSE.Core
                 : 0f;
 
             // WallThicknessMm 明示時の薄肉シェル連続遷移（省略時は thinShellBlend = 0 で従来の無垢ソリッド挙動を完全保持）
-            bool hasExplicitWall = MathEx.IsFinite(p.WallThicknessMm) && p.WallThicknessMm > 0f && !defB.IsLiquid;
-            float wallM = hasExplicitWall ? EstimateWallThicknessM(p.ShapeB, sizeBM, p.WallThicknessMm) : 0f;
+            bool hasExplicitWall = MathEx.IsFinite(p.EffectiveWallThicknessB) && p.EffectiveWallThicknessB > 0f && !defB.IsLiquid;
+            float wallM = hasExplicitWall ? EstimateWallThicknessM(p.ShapeB, sizeBM, p.EffectiveWallThicknessB) : 0f;
             float thinRatio = hasExplicitWall ? (wallM / Math.Max(0.002f, sizeBM)) : 1.0f;
             float thinShellBlend = hasExplicitWall ? MathEx.Clamp01((0.18f - thinRatio) / 0.14f) : 0f;
             float effJointDamp = MathEx.Clamp01(jointDamp + decayJointAdd + thinShellBlend * 0.42f);
 
-            // 大径薄肉中空の移動体 A ではモーダル衝突ペア側の換算質量・ヘルツ接触時間も薄肉シェル質量へ整合
-            if (hasExplicitWall && (p.ShapeA == ShapeKind.Box || p.ShapeA == ShapeKind.Cylinder) && (wallM / Math.Max(0.002f, sizeAM)) < 0.12f)
-            {
-                bodyA.WallThicknessM = wallM;
-            }
+            // New A/B thickness inputs are independent. Keep the old A inference only for
+            // recipes using the old unsuffixed field, so existing files keep their waveform.
+            bool shellShapeA = p.ShapeA == ShapeKind.Box || p.ShapeA == ShapeKind.Cylinder;
+            bool legacyInferA = !p.HasExplicitWallA && !p.HasExplicitWallB && hasExplicitWall && shellShapeA;
+            bool explicitShellA = p.HasExplicitWallA && shellShapeA && !defA.IsLiquid;
+            float wallAM = explicitShellA ? EstimateWallThicknessM(p.ShapeA, sizeAM, p.WallThicknessAMm)
+                : (legacyInferA ? wallM : 0f);
+            float thinRatioA = wallAM > 0f ? wallAM / Math.Max(0.002f, sizeAM) : 1.0f;
+            if (explicitShellA || (legacyInferA && thinRatioA < 0.12f))
+                bodyA.WallThicknessM = wallAM;
+            if (p.HasExplicitWallB && hasExplicitWall)
+                bodyB.WallThicknessM = wallM;
 
             float[] local = new float[maxLen];
             var ev = new ImpactEvent(0f, Vec3.Zero, Vec3.UnitY, speed, 0f, 1.0f);
@@ -1076,12 +1172,7 @@ namespace PhysSE.Core
                 var rng = new FastDeterministicRng(layerSeed ^ 0x2F6E2B1);
                 float volA = ModalSynthesizer.ComputeShapeVolumeFactor(p.ShapeA);
                 float volB = ModalSynthesizer.ComputeShapeVolumeFactor(p.ShapeB);
-                float thinRatioA = (hasExplicitWall && (p.ShapeA == ShapeKind.Box || p.ShapeA == ShapeKind.Cylinder))
-                    ? (wallM / Math.Max(0.002f, sizeAM))
-                    : 1.0f;
-                float thinBlendA = (hasExplicitWall && (p.ShapeA == ShapeKind.Box || p.ShapeA == ShapeKind.Cylinder))
-                    ? MathEx.Clamp01((0.18f - thinRatioA) / 0.14f)
-                    : 0f;
+                float thinBlendA = MathEx.Clamp01((0.18f - thinRatioA) / 0.14f);
                 float shellVolA = thinBlendA > 0.01f ? Math.Min(volA, 6.0f * thinRatioA) : volA;
                 float effVolA = MathEx.Lerp(volA, shellVolA, thinBlendA);
                 float shellVolB = hasExplicitWall ? Math.Min(volB, 6.0f * thinRatio) : volB;
@@ -1275,7 +1366,7 @@ namespace PhysSE.Core
             // 面接触・組付け状態における界面摩擦ダンピングを連続算出（resonance 省略時の自由振動・弓弾き金属鳴りを防止）
             bool hasExplicitRes = p.Resonance >= 0f;
             float resRelease = hasExplicitRes ? MathEx.Clamp01((res - 0.55f) / 0.45f) * 0.55f : 0f;
-            float thinConstraint = (MathEx.IsFinite(p.WallThicknessMm) && p.WallThicknessMm > 0f) ? 0.18f : 0f;
+            float thinConstraint = (MathEx.IsFinite(p.EffectiveWallThicknessB) && p.EffectiveWallThicknessB > 0f) ? 0.18f : 0f;
             float contactDamp = MathEx.Clamp01((0.38f + 0.44f * load + thinConstraint) * (1.0f - resRelease));
 
             float[] local = new float[maxLen];
@@ -1408,7 +1499,7 @@ namespace PhysSE.Core
         {
             var defB = MaterialLibrary.Get(layer.MaterialB);
             float sizeBM = MathEx.Clamp(ResolvePositive(layer.SizeBMm, 120f) * 0.001f, 0.005f, 3.0f);
-            float wallM = EstimateWallThicknessM(layer.ShapeB, sizeBM, layer.WallThicknessMm);
+            float wallM = EstimateWallThicknessM(layer.ShapeB, sizeBM, layer.EffectiveWallThicknessB);
             float cB = ComputeMaterialSoundSpeed(defB);
             float lossB = ComputeMaterialInternalLoss(defB);
             float effRes = layer.Resonance >= 0f ? MathEx.Clamp01(layer.Resonance) : defB.DefaultResonance;
@@ -1438,7 +1529,7 @@ namespace PhysSE.Core
             var defB = MaterialLibrary.Get(p.MaterialB);
             float sizeAM = MathEx.Clamp(ResolvePositive(p.SizeAMm, 25f) * 0.001f, 0.002f, 3.0f);
             float sizeBM = MathEx.Clamp(ResolvePositive(p.SizeBMm, 120f) * 0.001f, 0.005f, 3.0f);
-            float wallM = EstimateWallThicknessM(p.ShapeB, sizeBM, p.WallThicknessMm);
+            float wallM = EstimateWallThicknessM(p.ShapeB, sizeBM, p.EffectiveWallThicknessB);
 
             float stiffA = ComputeMaterialStiffnessNorm(defA);
             float lossA = ComputeMaterialInternalLoss(defA);
@@ -2418,12 +2509,15 @@ namespace PhysSE.Core
         // =====================================================================
         private static void RenderRailSlide(
             float[] buf, int ch, int totalFrames, int sr, int startFrame, int durFrames,
-            AtomicLayer p, float gain, float panL, float panR, float pitchScale, ref FastDeterministicRng rng)
+            AtomicLayer p, float gain, float panL, float panR, float pitchScale, ref FastDeterministicRng rng,
+            SliderTimeline timeline = null, float motionTempo = 1f)
         {
+            bool hasMotion = timeline != null;
             int minStroke = Math.Max(16, (int)(RailSlideMinDurationSec * sr));
             int maxStroke = Math.Max(minStroke, (int)(RailSlideMaxDurationSec * sr));
-            int activeLen = Math.Min(totalFrames - startFrame, MathEx.Clamp(durFrames, minStroke, maxStroke));
+            int activeLen = Math.Min(totalFrames - startFrame, hasMotion ? durFrames : MathEx.Clamp(durFrames, minStroke, maxStroke));
             if (activeLen <= 8) return;
+            int motionSegmentIndex = hasMotion ? timeline.FirstMoving : 0;
             int tailFrames = Math.Min(totalFrames - startFrame - activeLen, (int)(0.032f * sr));
             int totalLen = activeLen + tailFrames;
 
@@ -2431,8 +2525,8 @@ namespace PhysSE.Core
             var defB = MaterialLibrary.Get(p.MaterialB);
             float sizeAM = MathEx.Clamp(ResolvePositive(p.SizeAMm, 60f) * 0.001f, 0.004f, 3.0f);
             float sizeBM = MathEx.Clamp(ResolvePositive(p.SizeBMm, 150f) * 0.001f, 0.008f, 3.0f);
-            float wallM = EstimateWallThicknessM(p.ShapeB, sizeBM, p.WallThicknessMm);
-            bool hasExplicitWall = MathEx.IsFinite(p.WallThicknessMm) && p.WallThicknessMm > 0f;
+            float wallM = EstimateWallThicknessM(p.ShapeB, sizeBM, p.EffectiveWallThicknessB);
+            bool hasExplicitWall = MathEx.IsFinite(p.EffectiveWallThicknessB) && p.EffectiveWallThicknessB > 0f;
 
             float stiffA = ComputeMaterialStiffnessNorm(defA);
             float lossA = ComputeMaterialInternalLoss(defA);
@@ -2448,8 +2542,9 @@ namespace PhysSE.Core
             float drive = MathEx.Clamp01(ResolveNonNegative(p.Drive, 0.0f));
             float detentMix = MathEx.Clamp01(MathEx.Sanitize(p.ModDepth, 0.0f));
 
-            float v0 = MathEx.Clamp(ResolvePositive(p.SpeedMs, 1.5f), 0.05f, 80.0f);
-            bool hasSpeedRamp = p.SpeedEndMs >= 0f && Math.Abs(p.SpeedEndMs - v0) > 0.02f;
+            float v0 = hasMotion ? MathEx.Clamp(timeline.Segments[motionSegmentIndex].SpeedMs * motionTempo, 0.001f, 80f)
+                : MathEx.Clamp(ResolvePositive(p.SpeedMs, 1.5f), 0.05f, 80.0f);
+            bool hasSpeedRamp = !hasMotion && p.SpeedEndMs >= 0f && Math.Abs(p.SpeedEndMs - v0) > 0.02f;
             float v1 = hasSpeedRamp ? MathEx.Clamp(MathEx.Sanitize(p.SpeedEndMs, v0), 0.05f, 80.0f) : v0;
             bool isAccelerating = hasSpeedRamp && v1 > v0;
             bool isDecelerating = hasSpeedRamp && v1 < v0;
@@ -2582,7 +2677,7 @@ namespace PhysSE.Core
 
             // --- 2) 始動静摩擦ブレイクアウェイ微小トランジェント（法線荷重が高いほど離脱衝撃が出る） ---
             float breakHz = ClampFreq(MathEx.Clamp(Math.Max(fBaseA * 1.45f, 1600f), 1100f, nyq * 0.72f), sr);
-            if (load > 0.32f && (rough + uneven) > 0.18f)
+            if (!hasMotion && load > 0.32f && (rough + uneven) > 0.18f)
             {
                 float v0Scale = MathEx.Clamp((float)Math.Pow(v0 / 1.5f, 0.55), 0.35f, 1.95f);
                 float breakawayAmp = (load - 0.28f) * (0.35f + 0.65f * uneven) * (0.50f + 0.50f * rough) * v0Scale * 0.72f * gain;
@@ -2642,20 +2737,44 @@ namespace PhysSE.Core
 
             float directEdgeWeight = MathEx.Lerp(0.24f, 0.58f, effStiff) * (0.48f + 0.52f * (rough * 0.4f + uneven * 0.6f));
             float masterScale = (0.75f + 0.25f * drive) * gain;
+            bool motionWasActive = false;
+            float motionVelocityGain = 0f;
 
             for (int i = 0; i < totalLen; i++)
             {
                 bool active = i < activeLen;
+                bool changedMotionSegment = false;
+                double motionTime = 0;
+                var motionSegment = default(SliderTimeline.Segment);
+                if (hasMotion && active)
+                {
+                    motionTime = (startFrame + i) / (double)sr * motionTempo;
+                    while (motionSegmentIndex < timeline.LastMoving && motionTime >= timeline.Segments[motionSegmentIndex].End)
+                    {
+                        motionSegmentIndex++;
+                        changedMotionSegment = true;
+                    }
+                    motionSegment = timeline.Segments[motionSegmentIndex];
+                    active = motionTime >= motionSegment.Start && motionTime < motionSegment.End && motionSegment.SpeedMs > 0f;
+                    changedMotionSegment |= active != motionWasActive;
+                    if (changedMotionSegment)
+                    {
+                        // Frictional power is proportional to speed. Supplement the
+                        // legacy speed floor for slow motion without altering manual RailSlide.
+                        motionVelocityGain = (float)Math.Sqrt(MathEx.Clamp01(motionSegment.SpeedMs * motionTempo / 0.25f));
+                    }
+                    motionWasActive = active;
+                }
                 float fExc = 0f;
                 float directRaw = 0f;
 
                 if (active)
                 {
                     float u = i * invActive;
-                    if ((i & 15) == 0)
+                    if (changedMotionSegment || (i & 15) == 0)
                     {
                         prevVCur = vCur;
-                        vCur = isAccelerating
+                        vCur = hasMotion ? MathEx.Clamp(motionSegment.SpeedMs * motionTempo, 0.001f, 80f) : isAccelerating
                             ? (v0 + (v1 - v0) * (float)Math.Pow(u, 1.35))
                             : (isDecelerating ? (v0 + (v1 - v0) * (float)Math.Pow(u, 0.72)) : v0);
                         accelFactor = MathEx.Clamp(Math.Abs(vCur - prevVCur) * (sr / 16.0f) * 0.045f, 0f, 1.2f);
@@ -2670,9 +2789,9 @@ namespace PhysSE.Core
                     }
 
                     distAccum += vCur * invActive;
-                    if ((i & 31) == 0)
+                    if (changedMotionSegment || (i & 31) == 0)
                     {
-                        float uPos = MathEx.Clamp01(distAccum / totalDistNorm);
+                        float uPos = hasMotion ? motionSegment.GetPosition01(motionTime) : MathEx.Clamp01(distAccum / totalDistNorm);
                         // ストローク位置 uPos に応じた構造モード形状結合 φ_k(uPos) の連続遷移（移動感の物理的手がかり）
                         for (int m = 0; m < modeCount; m++)
                         {
@@ -2685,7 +2804,11 @@ namespace PhysSE.Core
                         }
                     }
 
-                    float env = isAccelerating
+                    float env = hasMotion
+                        ? MathEx.Clamp01((float)((motionTime - motionSegment.RunStart) / motionTempo) * 220f)
+                          * MathEx.Clamp01((float)((motionSegment.RunEnd - motionTime) / motionTempo) * 220f)
+                          * motionVelocityGain
+                        : isAccelerating
                         ? (MathEx.Clamp01(u * 14.0f) * MathEx.Clamp01((1.0f - u) * 36.0f))
                         : (isDecelerating
                             ? (MathEx.Clamp01(u * 32.0f) * MathEx.Clamp01((1.0f - u) * 14.0f))
@@ -2786,7 +2909,7 @@ namespace PhysSE.Core
             }
 
             // 任意のデテント通過（ModDepth 指定時のみ）
-            if (detentMix > 0.08f && activeLen > sr * 0.02f)
+            if (!hasMotion && detentMix > 0.08f && activeLen > sr * 0.02f)
             {
                 int detentFrame = startFrame + (int)(activeLen * 0.48f);
                 float detentHz = ClampFreq(Math.Max(fBaseA * 1.5f, 1800f) * refSpeedBright, sr);

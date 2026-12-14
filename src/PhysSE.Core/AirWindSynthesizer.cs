@@ -5,10 +5,11 @@ namespace PhysSE.Core
 {
     /// <summary>
     /// 気流・風切り音 (AirWind) 用の物理ベース決定論的合成器。
-    /// 以下の 3 物理要素を周波数帯域・時間構造ともに明確に分離して合成し、単体でも組み合わせても生成可能：
+    /// 以下の要素を周波数帯域・時間構造ともに分離して合成し、単体でも組み合わせても生成可能：
     /// 1. 気流のうねり本体 (GustBodyMix): 中高域中心の広帯域エアリースイープ（「サァァ…フワァァ…」）
     /// 2. 間欠的マルチカルマン渦・エオルス音 (VortexMix): 高Q共振による笛のような風切り音（「ヒューーッ…フィィィ…」）
     /// 3. 低域風圧バフェッティング (BuffetingMix): 突風ピークで間欠的に叩く超低域の風圧パルス（「ボフッ…ドボボッ」）
+    /// 4. 葉擦れ (LeafRustleMix, opt-in): 同じ風速で駆動する葉のばたつき、擦れ、散発的な接触。
     /// </summary>
     public static class AirWindSynthesizer
     {
@@ -56,7 +57,13 @@ namespace PhysSE.Core
             float vortexMix = MathEx.Clamp01(MathEx.Sanitize(p.VortexMix, 1.0f));
             float buffetingMix = MathEx.Clamp01(MathEx.Sanitize(p.BuffetingMix, 1.0f));
 
-            if (gustBodyMix <= 1e-4f && vortexMix <= 1e-4f && buffetingMix <= 1e-4f) return;
+            float leafMix = MathEx.Clamp01(MathEx.Sanitize(p.LeafRustleMix, 0f));
+            float leafDensity = MathEx.Clamp01(MathEx.Sanitize(p.LeafDensity, 0.55f));
+            float leafSizeM = 0.001f * MathEx.Clamp(MathEx.Sanitize(p.LeafSizeMm, 65f), 8f, 250f);
+            bool hasLeaves = leafMix > 1e-4f && leafDensity > 1e-4f;
+            bool smoothVortex = p.SmoothVortex && vortexMix > 1e-4f;
+
+            if (gustBodyMix <= 1e-4f && vortexMix <= 1e-4f && buffetingMix <= 1e-4f && !hasLeaves) return;
 
             var rng = new DeterministicRng(seed ^ 0x4A1B2C3D);
             int n = monoBuffer.Length;
@@ -150,6 +157,11 @@ namespace PhysSE.Core
             var vortexSvf1b = new SvfFilter();
             var vortexSvf2b = new SvfFilter();
             float[] vortexAtten = { 1f, 1f, 1f };
+            float[] vortexWeights = { 0.72f, 0.48f, 0.36f };
+            SvfFilter[] harmonicSvf = smoothVortex ? new SvfFilter[3] : null;
+            SvfFilter[] harmonicSvf2 = smoothVortex ? new SvfFilter[3] : null;
+            float[] harmonicAtten = smoothVortex ? new float[3] : null;
+            var leaves = new LeafCanopy(sr, seed, leafSizeM, leafDensity, turbulence, hasLeaves);
 
             float vortexQBase = MathEx.Clamp(MathEx.Lerp(20.0f, 10.5f, turbulence) * MathEx.Lerp(1.0f, 0.45f, resSup), 4.0f, 24.0f);
             float vortexMasterScale = MathEx.Lerp(1.0f, 0.72f, turbulence) * MathEx.Lerp(1.0f, 0.35f, resSup);
@@ -232,14 +244,31 @@ namespace PhysSE.Core
                         {
                             float localV = vEffCtrl * (1.0f + vortexModState[k] * 0.14f);
                             float rawFs = (StrouhalNumber * localV) / (obstacleM * vortexSizeRatios[k]);
-                            // エッジトーン倍音シフト：甲高い高音を避け、自然な「ヒューーッ」帯域(360〜900Hz)へ収める
-                            float whistleFs = rawFs;
-                            if (whistleFs < 240f) whistleFs *= 2.0f;
-
-                            float clampedFs = MathEx.Clamp(whistleFs, 260.0f, Math.Min(1650f, nyquistSafeMax));
-                            vortexAtten[k] = ComputeNyquistRollOff(whistleFs, 260f, nyquistFadeStart, nyquistSafeMax);
-
+                            float clampedFs;
                             float qk = MathEx.Clamp(vortexQBase * (k == 0 ? 1.0f : (k == 1 ? 0.85f : 1.15f)), 4.0f, 32.0f);
+                            if (smoothVortex)
+                            {
+                                // Keep both real modes moving continuously with U/D. Between
+                                // 170 and 310 Hz, energy crosses from the second harmonic
+                                // to the fundamental; neither filter jumps an octave at 240 Hz.
+                                float blend = SmoothStep(170f, 310f, rawFs);
+                                float harmonicFs = 2f * rawFs;
+                                clampedFs = MathEx.Clamp(rawFs, 75f, nyquistSafeMax);
+                                vortexAtten[k] = blend * SmoothVortexBand(rawFs, nyquistSafeMax);
+                                harmonicAtten[k] = (1f - blend) * SmoothVortexBand(harmonicFs, nyquistSafeMax);
+                                float safeHarmonic = MathEx.Clamp(harmonicFs, 75f, nyquistSafeMax);
+                                harmonicSvf[k].SetCoefficients(safeHarmonic, qk, sr);
+                                harmonicSvf2[k].SetCoefficients(safeHarmonic, qk * 0.55f, sr);
+                            }
+                            else
+                            {
+                                // Legacy operation for existing scene/preset playback.
+                                float whistleFs = rawFs;
+                                if (whistleFs < 240f) whistleFs *= 2.0f;
+                                clampedFs = MathEx.Clamp(whistleFs, 260.0f, Math.Min(1650f, nyquistSafeMax));
+                                vortexAtten[k] = ComputeNyquistRollOff(whistleFs, 260f, nyquistFadeStart, nyquistSafeMax);
+                            }
+
                             if (k == 0)
                             {
                                 vortexSvf0.SetCoefficients(clampedFs, qk, sr);
@@ -257,6 +286,9 @@ namespace PhysSE.Core
                             }
                         }
                     }
+
+                    if (hasLeaves)
+                        leaves.Update(vEffCtrl);
 
                     if (buffetingMix > 1e-4f)
                     {
@@ -287,8 +319,6 @@ namespace PhysSE.Core
                     // 2段直列 BPF のノイズ入力ゲイン正規化（~Q^1.5）
                     float qNorm = 1.0f / (vortexQBase * (float)Math.Sqrt(vortexQBase) * 0.85f);
                     float vSum = 0f;
-                    float[] weights = { 0.72f, 0.48f, 0.36f };
-
                     for (int k = 0; k < 3; k++)
                     {
                         vortexModState[k] += vortexModAlpha[k] * (rng.NextGaussian() - vortexModState[k]);
@@ -306,7 +336,13 @@ namespace PhysSE.Core
                         else if (k == 1) bp = vortexSvf1b.ProcessBandPass(vortexSvf1.ProcessBandPass(nv));
                         else bp = vortexSvf2b.ProcessBandPass(vortexSvf2.ProcessBandPass(nv));
 
-                        vSum += bp * vortexAtten[k] * vortexEnv[k] * weights[k];
+                        if (smoothVortex)
+                        {
+                            float harmonic = harmonicSvf2[k].ProcessBandPass(harmonicSvf[k].ProcessBandPass(nv));
+                            vSum += (bp * vortexAtten[k] + harmonic * harmonicAtten[k]) * vortexEnv[k] * vortexWeights[k];
+                        }
+                        else
+                            vSum += bp * vortexAtten[k] * vortexEnv[k] * vortexWeights[k];
                     }
 
                     sample += vSum * qNorm * vortexMasterScale * 1.65f * speedPressure * vortexMix;
@@ -344,6 +380,9 @@ namespace PhysSE.Core
                     sample += (thumpSum * 0.62f + subRum * 0.72f) * speedPressure * buffetingMix;
                 }
 
+                if (hasLeaves)
+                    sample += leaves.Tick(vEff) * leafMix;
+
                 dcState += dcAlpha * (sample - dcState);
                 if (Math.Abs(dcState) < DenormalGuard) dcState = 0f;
                 sample -= dcState;
@@ -358,6 +397,115 @@ namespace PhysSE.Core
                 }
 
                 monoBuffer[i] += MathEx.IsFinite(sample) ? sample : 0f;
+            }
+        }
+
+        private static float SmoothStep(float low, float high, float x)
+        {
+            float u = MathEx.Clamp01((x - low) / (high - low));
+            return u * u * (3f - 2f * u);
+        }
+
+        private static float SmoothVortexBand(float hz, float nyquistSafeMax)
+        {
+            return SmoothStep(78f, 220f, hz) * (1f - SmoothStep(1350f, Math.Min(2950f, nyquistSafeMax), hz));
+        }
+
+        // A statistical canopy layer: aerodynamic drive scales with pressure (velocity squared);
+        // leaf length sets flutter rate (U/L), and smaller leaf edges excite brighter friction.
+        // Rustle and contact bursts are driven by the same effective wind as the air components,
+        // but have their own RNG so opting in cannot change the incumbent wind waveform.
+        private struct LeafCanopy
+        {
+            private readonly int sr;
+            private readonly float invSr, leafSizeM, density, turbulence, canopyGain, edgeScale;
+            private readonly DeterministicRng rng;
+            private readonly float pressureAtk, pressureRel, contactDec, contactAtk;
+            private float pressure, phaseA, phaseB, phaseC, flutterRate;
+            private float hazard, contact, contactEnv;
+            private SvfFilter body, edge;
+
+            public LeafCanopy(int sampleRate, int seed, float leafSize, float leafDensity,
+                float turbulenceIntensity, bool enabled)
+            {
+                this = default;
+                if (!enabled) return;
+                sr = sampleRate;
+                invSr = 1f / sr;
+                leafSizeM = leafSize;
+                density = leafDensity;
+                canopyGain = 0.16f * (float)Math.Sqrt(density);
+                edgeScale = (float)Math.Sqrt(0.065f / leafSizeM);
+                turbulence = turbulenceIntensity;
+                rng = new DeterministicRng(seed ^ 0x4AF568C1);
+                pressureAtk = DspPrimitives.ComputeOnePoleAlpha(8f, sr);
+                pressureRel = DspPrimitives.ComputeOnePoleAlpha(3.6f, sr);
+                contactAtk = DspPrimitives.ComputeOnePoleAlpha(200f, sr);
+                float decaySec = 0.010f + 0.15f * leafSize;
+                contactDec = (float)Math.Exp(-1.0 / (decaySec * sr));
+                phaseA = rng.NextFloat();
+                phaseB = rng.NextFloat();
+                phaseC = rng.NextFloat();
+                hazard = NextArrival(rng);
+            }
+
+            public void Update(float windVelocity)
+            {
+                flutterRate = MathEx.Clamp(0.065f * windVelocity / leafSizeM, 0.75f, 54f);
+                float bodyHz = MathEx.Clamp((680f + 85f * windVelocity) * edgeScale, 420f, 4200f);
+                float edgeHz = MathEx.Clamp((1800f + 150f * windVelocity) * edgeScale, 1050f, sr * 0.40f);
+                body.SetCoefficients(bodyHz, 0.72f, sr);
+                edge.SetCoefficients(edgeHz, 0.64f, sr);
+            }
+
+            public float Tick(float windVelocity)
+            {
+                // Pressure threshold is a lossy proxy for flexing leaves into contact,
+                // not an SPL prediction and not wind noise at the recording microphone.
+                float effective = Math.Max(0f, windVelocity - 1.6f);
+                float q = effective * effective;
+                float pressureTarget = q / (52f + q);
+                pressure += (pressureTarget - pressure) * (pressureTarget > pressure ? pressureAtk : pressureRel);
+                phaseA = Advance(phaseA, flutterRate * invSr);
+                phaseB = Advance(phaseB, flutterRate * 0.724f * invSr);
+                phaseC = Advance(phaseC, flutterRate * 1.283f * invSr);
+                float flutter = 0.49f * Pulse(phaseA) + 0.31f * Pulse(phaseB) + 0.20f * Pulse(phaseC);
+
+                float rate = density * pressure * (16f + 3.4f * flutterRate) * (0.66f + 0.9f * turbulence);
+                hazard -= rate * invSr;
+                while (hazard <= 0f)
+                {
+                    contact = Math.Min(2.5f, contact + rng.Range(0.58f, 1.22f));
+                    hazard += NextArrival(rng);
+                }
+
+                contact *= contactDec;
+                contactEnv += (contact - contactEnv) * contactAtk;
+                float motion = (0.26f + 0.74f * flutter) * pressure;
+                float friction = body.ProcessBandPassNoiseNorm(rng.Range(-1.7320508f, 1.7320508f));
+                float tick = edge.ProcessBandPassNoiseNorm(rng.Range(-1.7320508f, 1.7320508f));
+                return canopyGain * (
+                    motion * (0.75f * friction + 0.29f * tick)
+                    + (0.21f * friction + 0.24f * tick) * contactEnv * pressure);
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private static float Advance(float phase, float delta)
+            {
+                float next = phase + delta;
+                return next >= 1f ? next - 1f : next;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private static float Pulse(float phase)
+            {
+                float x = 1f - Math.Abs(2f * phase - 1f);
+                return x * x;
+            }
+
+            private static float NextArrival(DeterministicRng r)
+            {
+                return (float)-Math.Log(Math.Max(1e-7f, 1f - r.NextFloat()));
             }
         }
 

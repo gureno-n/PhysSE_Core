@@ -273,6 +273,7 @@ namespace PhysSE.McpServer
             state.Cavity ??= new CavityParams();
             state.Combustion ??= new CombustionParams();
             state.AirWind ??= new AirWindParams();
+            state.FlowingWater ??= new FlowingWaterParams();
             state.PaperSheet ??= new PaperSheetParams();
             state.SpringRatchet ??= new SpringRatchetParams();
             state.SizzleCut ??= new SizzleCutParams();
@@ -307,7 +308,7 @@ namespace PhysSE.McpServer
         {
             "presetName", "synthesisMode", "phenomenon", "continuousDurationSec", "aimAtBodyB",
             "bodyA", "bodyB", "microphone", "room", "simulation", "export",
-            "cavity", "combustion", "airWind", "paperSheet", "springRatchet", "sizzleCut", "compoundAction"
+            "cavity", "combustion", "airWind", "flowingWater", "paperSheet", "springRatchet", "sizzleCut", "compoundAction"
         };
 
         private static readonly HashSet<string> AllowedCavityKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -322,7 +323,18 @@ namespace PhysSE.McpServer
 
         private static readonly HashSet<string> AllowedAirWindKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "windSpeedStartMs", "windSpeedEndMs", "obstacleSizeMm", "turbulence", "gustIntensity", "gustBodyMix", "vortexMix", "buffetingMix"
+            "windSpeedStartMs", "windSpeedEndMs", "obstacleSizeMm", "turbulence", "gustIntensity", "gustBodyMix", "vortexMix", "buffetingMix",
+            "leafRustleMix", "leafSizeMm", "leafDensity", "smoothVortex"
+        };
+
+        private static readonly HashSet<string> AllowedFlowingWaterKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "flowSpeedMs", "waterDepthM", "slopeDeg", "bedRoughnessM", "aeration"
+        };
+
+        private static readonly HashSet<string> AllowedPlateResonanceKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "support", "poissonRatio", "dampingRatio"
         };
 
         private static readonly HashSet<string> AllowedPaperSheetKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -351,7 +363,7 @@ namespace PhysSE.McpServer
             "sizeMm", "sizeM", "size", "sizeMm3", "sizeM3",
             "sizeXMm", "sizeYMm", "sizeZMm", "sizeX", "sizeY", "sizeZ",
             "hardness", "resonance", "roughness", "unevenness",
-            "waterDepth", "isStatic", "slopeDeg", "aimAtBodyB"
+            "waterDepth", "isStatic", "slopeDeg", "aimAtBodyB", "plateResonance"
         };
 
         private static readonly HashSet<string> AllowedMicrophoneKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -366,7 +378,7 @@ namespace PhysSE.McpServer
 
         private static readonly HashSet<string> AllowedSimulationKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "mode", "enableImpact", "enableFriction", "enableDebrisOrSplash",
+            "mode", "enableImpact", "enableFriction", "enableDebrisOrSplash", "strictContacts", "spatializeEmissions",
             "debrisAmount", "slideDurationSec", "durationSec",
             "enableAmbientScatter", "denseBedMix", "scatterRatePerSec", "scatterDistanceMaxM",
             "spatialReverbMix", "spatialReverbRt60Sec", "seed"
@@ -455,6 +467,12 @@ namespace PhysSE.McpServer
                 ApplyAirWindPatch(state.AirWind, awEl, "scene.airWind", warnings);
             }
 
+            if (TryGetProp(patch, "flowingWater", out var fwEl))
+            {
+                state.FlowingWater ??= new FlowingWaterParams();
+                ApplyFlowingWaterPatch(state.FlowingWater, fwEl, "scene.flowingWater");
+            }
+
             if (TryGetProp(patch, "synthesisMode", out var smEl) && TryParseEnum(smEl, out SynthesisMode sm))
             {
                 state.SynthesisMode = sm;
@@ -494,13 +512,13 @@ namespace PhysSE.McpServer
                 ApplyExportPatch(state.Export, expEl, "scene.export", warnings);
             }
 
-            if (TryGetProp(patch, "aimAtBodyB", out var aimEl) && aimEl.ValueKind == JsonValueKind.True)
+            bool aimRequested = (TryGetProp(patch, "aimAtBodyB", out var aimEl) && aimEl.ValueKind == JsonValueKind.True)
+                || (TryGetProp(patch, "bodyA", out var bodyACheck)
+                    && TryGetProp(bodyACheck, "aimAtBodyB", out var aimAEl) && aimAEl.ValueKind == JsonValueKind.True);
+            if (aimRequested)
             {
-                AimBodyAToB(state);
-            }
-            if (TryGetProp(patch, "bodyA", out var bodyACheck) && bodyACheck.ValueKind == JsonValueKind.Object
-                && TryGetProp(bodyACheck, "aimAtBodyB", out var aimAEl) && aimAEl.ValueKind == JsonValueKind.True)
-            {
+                if (state.Simulation.StrictContacts)
+                    throw new ArgumentException("scene.aimAtBodyB cannot be combined with simulation.strictContacts; specify the velocity directly.");
                 AimBodyAToB(state);
             }
 
@@ -623,10 +641,26 @@ namespace PhysSE.McpServer
             if (TryGetProp(el, "isStatic", out var st) && (st.ValueKind == JsonValueKind.True || st.ValueKind == JsonValueKind.False))
                 body.IsStatic = st.GetBoolean();
 
+            if (TryGetProp(el, "plateResonance", out var plate))
+                body.PlateResonance = plate.ValueKind == JsonValueKind.Null
+                    ? null
+                    : ParsePlateResonance(plate, body.PlateResonance, $"scene.{role}.plateResonance");
+
             if (TryGetProp(el, "slopeDeg", out var sl) && TryGetFloat(sl, out float slopeDeg) && Math.Abs(slopeDeg) > 0.01f)
             {
-                warnings.Add($"{role}.slopeDeg={slopeDeg:F1} は将来の流れる水・斜面対応用予約フィールドのため、現行版では 0° 水平として扱われます。");
+                warnings.Add($"{role}.slopeDeg={slopeDeg:F1} は未対応です。流れる水の勾配は scene.flowingWater.slopeDeg を使用してください。");
             }
+        }
+
+        private static PlateResonanceSettings ParsePlateResonance(JsonElement el, PlateResonanceSettings? previous, string path)
+        {
+            ValidateObjectKeys(el, AllowedPlateResonanceKeys, path);
+            PlateSupport support = previous?.Support ?? PlateSupport.SimplySupported;
+            if (TryGetProp(el, "support", out var supportEl) && !TryParseEnumStrict(supportEl, out support))
+                throw new ArgumentException($"'{path}.support' must be SimplySupported or ClampedFundamental.");
+            float poisson = OptionalRange(el, "poissonRatio", path, previous?.PoissonRatio ?? 0.3f, -1f, 0.5f, exclusive: true);
+            float damping = OptionalRange(el, "dampingRatio", path, previous?.DampingRatio ?? 0.015f, 0.0001f, 0.25f);
+            return new PlateResonanceSettings(support, poisson, damping);
         }
 
         private static void ApplyMicrophonePatch(MicrophoneParams mic, JsonElement el, string contextPath, List<string>? warnings)
@@ -659,6 +693,8 @@ namespace PhysSE.McpServer
                 sim.EnableFriction = fri.GetBoolean();
             if (TryGetProp(el, "enableDebrisOrSplash", out var deb) && (deb.ValueKind == JsonValueKind.True || deb.ValueKind == JsonValueKind.False))
                 sim.EnableDebrisOrSplash = deb.GetBoolean();
+            if (TryGetProp(el, "strictContacts", out var strict)) sim.StrictContacts = RequireBool(strict, $"{contextPath}.strictContacts");
+            if (TryGetProp(el, "spatializeEmissions", out var spatial)) sim.SpatializeEmissions = RequireBool(spatial, $"{contextPath}.spatializeEmissions");
             if (TryGetProp(el, "debrisAmount", out var da) && TryGetFloat(da, out float dav)) sim.DebrisAmount = MathEx.Clamp01(dav);
             if (TryGetProp(el, "slideDurationSec", out var sd) && TryGetFloat(sd, out float sdv)) sim.SlideDurationSec = MathEx.Clamp(sdv, 0.05f, 20f);
             if (TryGetProp(el, "durationSec", out var dur) && TryGetFloat(dur, out float durv)) sim.DurationSec = MathEx.Clamp(durv, 0.3f, 120f);
@@ -746,6 +782,21 @@ namespace PhysSE.McpServer
                 airWind.VortexMix = MathEx.Clamp01(vmv);
             if (TryGetProp(el, "buffetingMix", out var bm) && TryGetFloat(bm, out float bmv))
                 airWind.BuffetingMix = MathEx.Clamp01(bmv);
+
+            airWind.LeafRustleMix = OptionalRange(el, "leafRustleMix", contextPath, airWind.LeafRustleMix, 0f, 1f);
+            airWind.LeafSizeMm = OptionalRange(el, "leafSizeMm", contextPath, airWind.LeafSizeMm, 8f, 250f);
+            airWind.LeafDensity = OptionalRange(el, "leafDensity", contextPath, airWind.LeafDensity, 0f, 1f);
+            if (TryGetProp(el, "smoothVortex", out var smooth)) airWind.SmoothVortex = RequireBool(smooth, $"{contextPath}.smoothVortex");
+        }
+
+        private static void ApplyFlowingWaterPatch(FlowingWaterParams water, JsonElement el, string path)
+        {
+            ValidateObjectKeys(el, AllowedFlowingWaterKeys, path);
+            water.FlowSpeedMs = OptionalRange(el, "flowSpeedMs", path, water.FlowSpeedMs, 0f, 8f);
+            water.WaterDepthM = OptionalRange(el, "waterDepthM", path, water.WaterDepthM, 0.002f, 3f);
+            water.SlopeDeg = OptionalRange(el, "slopeDeg", path, water.SlopeDeg, 0f, 45f);
+            water.BedRoughnessM = OptionalRange(el, "bedRoughnessM", path, water.BedRoughnessM, 0f, 0.5f);
+            water.Aeration = OptionalRange(el, "aeration", path, water.Aeration, 0f, 1f);
         }
 
         private static void ApplyPaperSheetPatch(PaperSheetParams p, JsonElement el, string contextPath, List<string> warnings)
@@ -918,6 +969,34 @@ namespace PhysSE.McpServer
             throw new ArgumentException($"'{fieldName}' には有限な数値を指定してください（受信値: '{el}'）。");
         }
 
+        private static void ValidateObjectKeys(JsonElement el, HashSet<string> allowed, string path)
+        {
+            if (el.ValueKind != JsonValueKind.Object)
+                throw new ArgumentException($"'{path}' must be an object.");
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var prop in el.EnumerateObject())
+            {
+                if (!allowed.Contains(prop.Name))
+                    throw new ArgumentException($"'{path}.{prop.Name}' is not supported.");
+                if (!seen.Add(prop.Name))
+                    throw new ArgumentException($"'{path}.{prop.Name}' is specified more than once.");
+            }
+        }
+
+        private static float RequireRange(JsonElement el, string path, float min, float max, bool exclusive = false)
+        {
+            if (el.ValueKind != JsonValueKind.Number || !el.TryGetSingle(out float value) || !float.IsFinite(value))
+                throw new ArgumentException($"'{path}' must be a finite JSON number.");
+            if (exclusive ? value <= min || value >= max : value < min || value > max)
+                throw new ArgumentException($"'{path}' must be in {(exclusive ? "(" : "[")}{min}, {max}{(exclusive ? ")" : "]")}.");
+            return value;
+        }
+
+        private static float OptionalRange(JsonElement el, string key, string path, float fallback, float min, float max, bool exclusive = false)
+        {
+            return TryGetProp(el, key, out var value) ? RequireRange(value, $"{path}.{key}", min, max, exclusive) : fallback;
+        }
+
         private static int RequireInt(JsonElement el, string fieldName)
         {
             if (TryGetInt(el, out int val))
@@ -983,13 +1062,22 @@ namespace PhysSE.McpServer
             if (el.ValueKind != JsonValueKind.Object)
                 throw new ArgumentException("'recipe' は JSON オブジェクトである必要があります。");
 
-            // 1. オブジェクト生成前に layers 配列長を 1..MaxLayers で厳格検査する
-            if (!TryGetProp(el, "layers", out var layersEl) || layersEl.ValueKind != JsonValueKind.Array)
-                throw new ArgumentException("'recipe.layers' 配列が指定されていません。");
-
-            int layerCount = layersEl.GetArrayLength();
-            if (layerCount < 1 || layerCount > AtomicRecipeSynthesizer.MaxLayers)
-                throw new ArgumentException($"'recipe.layers' の件数 ({layerCount}) は 1〜{AtomicRecipeSynthesizer.MaxLayers} の範囲で指定してください。");
+            bool hasMotion = TryGetProp(el, "sliderMotion", out var motionEl);
+            bool hasLayers = TryGetProp(el, "layers", out var layersEl);
+            int layerCount = 0;
+            if (hasLayers)
+            {
+                if (layersEl.ValueKind != JsonValueKind.Array)
+                    throw new ArgumentException("'recipe.layers' must be an array.");
+                layerCount = layersEl.GetArrayLength();
+                int minLayers = hasMotion ? 0 : 1;
+                if (layerCount < minLayers || layerCount > AtomicRecipeSynthesizer.MaxLayers)
+                    throw new ArgumentException($"'recipe.layers' の件数 ({layerCount}) は {minLayers}〜{AtomicRecipeSynthesizer.MaxLayers} の範囲で指定してください。");
+            }
+            else if (!hasMotion)
+            {
+                throw new ArgumentException("'recipe.layers' or 'recipe.sliderMotion' is required.");
+            }
 
             var r = new AtomicRecipe();
 
@@ -1036,108 +1124,196 @@ namespace PhysSE.McpServer
             }
 
             r.Layers = new List<AtomicLayer>(layerCount);
-            int idx = 0;
-            foreach (var item in layersEl.EnumerateArray())
+            if (hasLayers)
             {
-                string prefix = $"recipe.layers[{idx}]";
-                if (item.ValueKind != JsonValueKind.Object)
-                    throw new ArgumentException($"{prefix} は JSON オブジェクトである必要があります。");
-
-                if (!TryGetProp(item, "kind", out var kEl) || !TryParseEnumStrict(kEl, out AtomicPrimitiveKind kind))
-                {
-                    throw new ArgumentException(
-                        $"{prefix}.kind が欠落しているか、未定義の値です（受信値: '{(kEl.ValueKind == JsonValueKind.Undefined ? "missing" : kEl.ToString())}'）。");
-                }
-
-                var layer = new AtomicLayer { Kind = kind };
-                if (TryGetProp(item, "timeSec", out var v) && v.ValueKind != JsonValueKind.Null)
-                {
-                    float fv = RequireFiniteFloat(v, $"{prefix}.timeSec");
-                    if (fv < 0f || fv > 30.0f)
-                        throw new ArgumentException($"{prefix}.timeSec ({fv}) は 0.0〜30.0 秒の範囲で指定してください。");
-                    layer.TimeSec = fv;
-                }
-                if (TryGetProp(item, "durationSec", out v) && v.ValueKind != JsonValueKind.Null)
-                {
-                    float fv = RequireFiniteFloat(v, $"{prefix}.durationSec");
-                    if (fv < 0f || fv > 30.0f)
-                        throw new ArgumentException($"{prefix}.durationSec ({fv}) は 0.0〜30.0 秒の範囲で指定してください。");
-                    layer.DurationSec = fv;
-                }
-                if (TryGetProp(item, "gain", out v) && v.ValueKind != JsonValueKind.Null) layer.Gain = RequireFiniteFloat(v, $"{prefix}.gain");
-                if (TryGetProp(item, "pan", out v) && v.ValueKind != JsonValueKind.Null) layer.Pan = RequireFiniteFloat(v, $"{prefix}.pan");
-                if (TryGetProp(item, "freqStartHz", out v) && v.ValueKind != JsonValueKind.Null) layer.FreqStartHz = RequireFiniteFloat(v, $"{prefix}.freqStartHz");
-                if (TryGetProp(item, "freqEndHz", out v) && v.ValueKind != JsonValueKind.Null) layer.FreqEndHz = RequireFiniteFloat(v, $"{prefix}.freqEndHz");
-                if (TryGetProp(item, "attackMs", out v) && v.ValueKind != JsonValueKind.Null) layer.AttackMs = RequireFiniteFloat(v, $"{prefix}.attackMs");
-                if (TryGetProp(item, "decayMs", out v) && v.ValueKind != JsonValueKind.Null) layer.DecayMs = RequireFiniteFloat(v, $"{prefix}.decayMs");
-                if (TryGetProp(item, "q", out v) && v.ValueKind != JsonValueKind.Null) layer.Q = RequireFiniteFloat(v, $"{prefix}.q");
-                if (TryGetProp(item, "inharmonicity", out v) && v.ValueKind != JsonValueKind.Null) layer.Inharmonicity = RequireFiniteFloat(v, $"{prefix}.inharmonicity");
-                if (TryGetProp(item, "roughness", out v) && v.ValueKind != JsonValueKind.Null) layer.Roughness = RequireFiniteFloat(v, $"{prefix}.roughness");
-                if (TryGetProp(item, "unevenness", out v) && v.ValueKind != JsonValueKind.Null) layer.Unevenness = RequireFiniteFloat(v, $"{prefix}.unevenness");
-                if (TryGetProp(item, "drive", out v) && v.ValueKind != JsonValueKind.Null) layer.Drive = RequireFiniteFloat(v, $"{prefix}.drive");
-                if (TryGetProp(item, "rateStartHz", out v) && v.ValueKind != JsonValueKind.Null) layer.RateStartHz = RequireFiniteFloat(v, $"{prefix}.rateStartHz");
-                if (TryGetProp(item, "rateEndHz", out v) && v.ValueKind != JsonValueKind.Null) layer.RateEndHz = RequireFiniteFloat(v, $"{prefix}.rateEndHz");
-                if (TryGetProp(item, "regularity", out v) && v.ValueKind != JsonValueKind.Null) layer.Regularity = RequireFiniteFloat(v, $"{prefix}.regularity");
-                if (TryGetProp(item, "modRateHz", out v) && v.ValueKind != JsonValueKind.Null) layer.ModRateHz = RequireFiniteFloat(v, $"{prefix}.modRateHz");
-                if (TryGetProp(item, "modDepth", out v) && v.ValueKind != JsonValueKind.Null) layer.ModDepth = RequireFiniteFloat(v, $"{prefix}.modDepth");
-                if (TryGetProp(item, "materialA", out v) && v.ValueKind != JsonValueKind.Null)
-                {
-                    if (!TryParseEnumStrict(v, out MaterialId matA))
-                        throw new ArgumentException($"{prefix}.materialA の値が不正です: '{v}'");
-                    layer.MaterialA = matA;
-                }
-                if (TryGetProp(item, "materialB", out v) && v.ValueKind != JsonValueKind.Null)
-                {
-                    if (!TryParseEnumStrict(v, out MaterialId matB))
-                        throw new ArgumentException($"{prefix}.materialB の値が不正です: '{v}'");
-                    layer.MaterialB = matB;
-                }
-                if (TryGetProp(item, "shapeA", out v) && v.ValueKind != JsonValueKind.Null)
-                {
-                    if (!TryParseEnumStrict(v, out ShapeKind shpA))
-                        throw new ArgumentException($"{prefix}.shapeA の値が不正です: '{v}'");
-                    layer.ShapeA = shpA;
-                }
-                if (TryGetProp(item, "shapeB", out v) && v.ValueKind != JsonValueKind.Null)
-                {
-                    if (!TryParseEnumStrict(v, out ShapeKind shpB))
-                        throw new ArgumentException($"{prefix}.shapeB の値が不正です: '{v}'");
-                    layer.ShapeB = shpB;
-                }
-                if (TryGetProp(item, "sizeAMm", out v) && v.ValueKind != JsonValueKind.Null) layer.SizeAMm = RequireFiniteFloat(v, $"{prefix}.sizeAMm");
-                if (TryGetProp(item, "sizeBMm", out v) && v.ValueKind != JsonValueKind.Null) layer.SizeBMm = RequireFiniteFloat(v, $"{prefix}.sizeBMm");
-                if (TryGetProp(item, "wallThicknessMm", out v) && v.ValueKind != JsonValueKind.Null) layer.WallThicknessMm = RequireFiniteFloat(v, $"{prefix}.wallThicknessMm");
-                if (TryGetProp(item, "speedMs", out v) && v.ValueKind != JsonValueKind.Null) layer.SpeedMs = RequireFiniteFloat(v, $"{prefix}.speedMs");
-                if (TryGetProp(item, "speedEndMs", out v) && v.ValueKind != JsonValueKind.Null) layer.SpeedEndMs = RequireFiniteFloat(v, $"{prefix}.speedEndMs");
-                if (TryGetProp(item, "normalLoad", out v) && v.ValueKind != JsonValueKind.Null) layer.NormalLoad = RequireFiniteFloat(v, $"{prefix}.normalLoad");
-                if (TryGetProp(item, "hardness", out v) && v.ValueKind != JsonValueKind.Null) layer.Hardness = RequireFiniteFloat(v, $"{prefix}.hardness");
-                if (TryGetProp(item, "resonance", out v) && v.ValueKind != JsonValueKind.Null) layer.Resonance = RequireFiniteFloat(v, $"{prefix}.resonance");
-
-                if (kind == AtomicPrimitiveKind.RatchetTrain)
-                {
-                    float rStart = layer.RateStartHz > 0f ? layer.RateStartHz : 18.0f;
-                    float rEnd = layer.RateEndHz > 0.01f ? layer.RateEndHz : rStart;
-                    if (rStart > AtomicRecipeSynthesizer.RatchetMaxRateHz || rEnd > AtomicRecipeSynthesizer.RatchetMaxRateHz)
-                    {
-                        throw new ArgumentException(
-                            $"{prefix}: RatchetTrain の rateStartHz/rateEndHz は実効上限 {AtomicRecipeSynthesizer.RatchetMaxRateHz} Hz 以下で指定してください (start={rStart}, end={rEnd})。");
-                    }
-                    float tempo = MathEx.Clamp(MathEx.Sanitize(r.TempoScale, 1.0f), 0.25f, 4.0f);
-                    double effDur = Math.Max(0.005, layer.DurationSec) / tempo;
-                    double avgRate = 0.5 * (Math.Max(2.0, rStart) + Math.Max(2.0, rEnd));
-                    if (effDur * avgRate > AtomicRecipeSynthesizer.RatchetMaxEvents)
-                    {
-                        throw new ArgumentException(
-                            $"{prefix}: RatchetTrain の推定イベント数 ({effDur * avgRate:F0}) が実効上限 ({AtomicRecipeSynthesizer.RatchetMaxEvents}) を超過します。durationSec または rate を下げてください。");
-                    }
-                }
-
-                r.Layers.Add(layer);
-                idx++;
+                int idx = 0;
+                foreach (var item in layersEl.EnumerateArray())
+                    r.Layers.Add(ParseAtomicLayer(item, $"recipe.layers[{idx++}]", r.TempoScale));
             }
-
+            if (hasMotion)
+                r.SliderMotion = ParseSliderMotion(motionEl, r.TempoScale);
             return r;
         }
+
+        private static AtomicLayer ParseAtomicLayer(JsonElement item, string prefix, float tempoScale, AtomicLayer? defaults = null)
+        {
+            if (item.ValueKind != JsonValueKind.Object)
+                throw new ArgumentException($"{prefix} は JSON オブジェクトである必要があります。");
+
+            if (!TryGetProp(item, "kind", out var kEl) || !TryParseEnumStrict(kEl, out AtomicPrimitiveKind kind))
+            {
+                throw new ArgumentException(
+                    $"{prefix}.kind が欠落しているか、未定義の値です（受信値: '{(kEl.ValueKind == JsonValueKind.Undefined ? "missing" : kEl.ToString())}'）。");
+            }
+
+            var layer = defaults?.Clone() ?? new AtomicLayer();
+            layer.Kind = kind;
+            if (TryGetProp(item, "timeSec", out var v) && v.ValueKind != JsonValueKind.Null)
+            {
+                float fv = RequireFiniteFloat(v, $"{prefix}.timeSec");
+                if (fv < 0f || fv > 30.0f)
+                    throw new ArgumentException($"{prefix}.timeSec ({fv}) は 0.0〜30.0 秒の範囲で指定してください。");
+                layer.TimeSec = fv;
+            }
+            if (TryGetProp(item, "durationSec", out v) && v.ValueKind != JsonValueKind.Null)
+            {
+                float fv = RequireFiniteFloat(v, $"{prefix}.durationSec");
+                if (fv < 0f || fv > 30.0f)
+                    throw new ArgumentException($"{prefix}.durationSec ({fv}) は 0.0〜30.0 秒の範囲で指定してください。");
+                layer.DurationSec = fv;
+            }
+            if (TryGetProp(item, "gain", out v) && v.ValueKind != JsonValueKind.Null) layer.Gain = RequireFiniteFloat(v, $"{prefix}.gain");
+            if (TryGetProp(item, "pan", out v) && v.ValueKind != JsonValueKind.Null) layer.Pan = RequireFiniteFloat(v, $"{prefix}.pan");
+            if (TryGetProp(item, "freqStartHz", out v) && v.ValueKind != JsonValueKind.Null) layer.FreqStartHz = RequireFiniteFloat(v, $"{prefix}.freqStartHz");
+            if (TryGetProp(item, "freqEndHz", out v) && v.ValueKind != JsonValueKind.Null) layer.FreqEndHz = RequireFiniteFloat(v, $"{prefix}.freqEndHz");
+            if (TryGetProp(item, "attackMs", out v) && v.ValueKind != JsonValueKind.Null) layer.AttackMs = RequireFiniteFloat(v, $"{prefix}.attackMs");
+            if (TryGetProp(item, "decayMs", out v) && v.ValueKind != JsonValueKind.Null) layer.DecayMs = RequireFiniteFloat(v, $"{prefix}.decayMs");
+            if (TryGetProp(item, "q", out v) && v.ValueKind != JsonValueKind.Null) layer.Q = RequireFiniteFloat(v, $"{prefix}.q");
+            if (TryGetProp(item, "inharmonicity", out v) && v.ValueKind != JsonValueKind.Null) layer.Inharmonicity = RequireFiniteFloat(v, $"{prefix}.inharmonicity");
+            if (TryGetProp(item, "roughness", out v) && v.ValueKind != JsonValueKind.Null) layer.Roughness = RequireFiniteFloat(v, $"{prefix}.roughness");
+            if (TryGetProp(item, "unevenness", out v) && v.ValueKind != JsonValueKind.Null) layer.Unevenness = RequireFiniteFloat(v, $"{prefix}.unevenness");
+            if (TryGetProp(item, "drive", out v) && v.ValueKind != JsonValueKind.Null) layer.Drive = RequireFiniteFloat(v, $"{prefix}.drive");
+            if (TryGetProp(item, "rateStartHz", out v) && v.ValueKind != JsonValueKind.Null) layer.RateStartHz = RequireFiniteFloat(v, $"{prefix}.rateStartHz");
+            if (TryGetProp(item, "rateEndHz", out v) && v.ValueKind != JsonValueKind.Null) layer.RateEndHz = RequireFiniteFloat(v, $"{prefix}.rateEndHz");
+            if (TryGetProp(item, "regularity", out v) && v.ValueKind != JsonValueKind.Null) layer.Regularity = RequireFiniteFloat(v, $"{prefix}.regularity");
+            if (TryGetProp(item, "modRateHz", out v) && v.ValueKind != JsonValueKind.Null) layer.ModRateHz = RequireFiniteFloat(v, $"{prefix}.modRateHz");
+            if (TryGetProp(item, "modDepth", out v) && v.ValueKind != JsonValueKind.Null) layer.ModDepth = RequireFiniteFloat(v, $"{prefix}.modDepth");
+            if (TryGetProp(item, "materialA", out v) && v.ValueKind != JsonValueKind.Null)
+            {
+                if (!TryParseEnumStrict(v, out MaterialId matA))
+                    throw new ArgumentException($"{prefix}.materialA の値が不正です: '{v}'");
+                layer.MaterialA = matA;
+            }
+            if (TryGetProp(item, "materialB", out v) && v.ValueKind != JsonValueKind.Null)
+            {
+                if (!TryParseEnumStrict(v, out MaterialId matB))
+                    throw new ArgumentException($"{prefix}.materialB の値が不正です: '{v}'");
+                layer.MaterialB = matB;
+            }
+            if (TryGetProp(item, "shapeA", out v) && v.ValueKind != JsonValueKind.Null)
+            {
+                if (!TryParseEnumStrict(v, out ShapeKind shpA))
+                    throw new ArgumentException($"{prefix}.shapeA の値が不正です: '{v}'");
+                layer.ShapeA = shpA;
+            }
+            if (TryGetProp(item, "shapeB", out v) && v.ValueKind != JsonValueKind.Null)
+            {
+                if (!TryParseEnumStrict(v, out ShapeKind shpB))
+                    throw new ArgumentException($"{prefix}.shapeB の値が不正です: '{v}'");
+                layer.ShapeB = shpB;
+            }
+            if (TryGetProp(item, "sizeAMm", out v) && v.ValueKind != JsonValueKind.Null) layer.SizeAMm = RequireFiniteFloat(v, $"{prefix}.sizeAMm");
+            if (TryGetProp(item, "sizeBMm", out v) && v.ValueKind != JsonValueKind.Null) layer.SizeBMm = RequireFiniteFloat(v, $"{prefix}.sizeBMm");
+            if (TryGetProp(item, "wallThicknessMm", out v) && v.ValueKind != JsonValueKind.Null) layer.WallThicknessMm = RequireFiniteFloat(v, $"{prefix}.wallThicknessMm");
+            if (TryGetProp(item, "wallThicknessAMm", out v))
+            {
+                if (kind != AtomicPrimitiveKind.MaterialImpact || (layer.ShapeA != ShapeKind.Box && layer.ShapeA != ShapeKind.Cylinder))
+                    throw new ArgumentException($"{prefix}.wallThicknessAMm requires a MaterialImpact layer with shapeA Box or Cylinder.");
+                layer.WallThicknessAMm = RequireRange(v, $"{prefix}.wallThicknessAMm", 0.2f, 500f);
+            }
+            if (TryGetProp(item, "wallThicknessBMm", out v))
+            {
+                if (kind != AtomicPrimitiveKind.MaterialImpact && kind != AtomicPrimitiveKind.MaterialFriction
+                    && kind != AtomicPrimitiveKind.MechLatch && kind != AtomicPrimitiveKind.RailSlide)
+                    throw new ArgumentException($"{prefix}.wallThicknessBMm requires MaterialImpact, MaterialFriction, MechLatch or RailSlide.");
+                layer.WallThicknessBMm = RequireRange(v, $"{prefix}.wallThicknessBMm", 0.2f, 500f);
+            }
+            if (TryGetProp(item, "speedMs", out v) && v.ValueKind != JsonValueKind.Null) layer.SpeedMs = RequireFiniteFloat(v, $"{prefix}.speedMs");
+            if (TryGetProp(item, "speedEndMs", out v) && v.ValueKind != JsonValueKind.Null) layer.SpeedEndMs = RequireFiniteFloat(v, $"{prefix}.speedEndMs");
+            if (TryGetProp(item, "normalLoad", out v) && v.ValueKind != JsonValueKind.Null) layer.NormalLoad = RequireFiniteFloat(v, $"{prefix}.normalLoad");
+            if (TryGetProp(item, "hardness", out v) && v.ValueKind != JsonValueKind.Null) layer.Hardness = RequireFiniteFloat(v, $"{prefix}.hardness");
+            if (TryGetProp(item, "resonance", out v) && v.ValueKind != JsonValueKind.Null) layer.Resonance = RequireFiniteFloat(v, $"{prefix}.resonance");
+
+            if (kind == AtomicPrimitiveKind.RatchetTrain)
+            {
+                float rStart = layer.RateStartHz > 0f ? layer.RateStartHz : 18.0f;
+                float rEnd = layer.RateEndHz > 0.01f ? layer.RateEndHz : rStart;
+                if (rStart > AtomicRecipeSynthesizer.RatchetMaxRateHz || rEnd > AtomicRecipeSynthesizer.RatchetMaxRateHz)
+                {
+                    throw new ArgumentException(
+                        $"{prefix}: RatchetTrain の rateStartHz/rateEndHz は実効上限 {AtomicRecipeSynthesizer.RatchetMaxRateHz} Hz 以下で指定してください (start={rStart}, end={rEnd})。");
+                }
+                float tempo = MathEx.Clamp(MathEx.Sanitize(tempoScale, 1.0f), 0.25f, 4.0f);
+                double effDur = Math.Max(0.005, layer.DurationSec) / tempo;
+                double avgRate = 0.5 * (Math.Max(2.0, rStart) + Math.Max(2.0, rEnd));
+                if (effDur * avgRate > AtomicRecipeSynthesizer.RatchetMaxEvents)
+                {
+                    throw new ArgumentException(
+                        $"{prefix}: RatchetTrain の推定イベント数 ({effDur * avgRate:F0}) が実効上限 ({AtomicRecipeSynthesizer.RatchetMaxEvents}) を超過します。durationSec または rate を下げてください。");
+                }
+            }
+
+            return layer;
+        }
+
+        private static readonly HashSet<string> SliderMotionKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "minPositionM", "maxPositionM", "minImpactSpeedMs", "keyframes", "friction", "endContact"
+        };
+
+        private static readonly HashSet<string> SliderKeyframeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "timeSec", "positionM"
+        };
+
+        private static readonly HashSet<string> AtomicLayerKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "kind", "timeSec", "durationSec", "gain", "pan", "freqStartHz", "freqEndHz",
+            "attackMs", "decayMs", "q", "inharmonicity", "roughness", "unevenness", "drive",
+            "rateStartHz", "rateEndHz", "regularity", "modRateHz", "modDepth",
+            "materialA", "materialB", "shapeA", "shapeB", "sizeAMm", "sizeBMm",
+            "wallThicknessMm", "wallThicknessAMm", "wallThicknessBMm",
+            "speedMs", "speedEndMs", "normalLoad", "hardness", "resonance"
+        };
+
+        private static MechanismMotionRecipe ParseSliderMotion(JsonElement el, float tempoScale)
+        {
+            const string path = "recipe.sliderMotion";
+            ValidateObjectKeys(el, SliderMotionKeys, path);
+            var motion = new MechanismMotionRecipe();
+            motion.MinPositionM = OptionalRange(el, "minPositionM", path, motion.MinPositionM, -10f, 10f);
+            motion.MaxPositionM = OptionalRange(el, "maxPositionM", path, motion.MaxPositionM, -10f, 10f);
+            motion.MinImpactSpeedMs = OptionalRange(el, "minImpactSpeedMs", path, motion.MinImpactSpeedMs, 0f, 80f);
+            if (motion.MaxPositionM - motion.MinPositionM < MechanismMotionRecipe.MinStep)
+                throw new ArgumentException($"'{path}' must have at least 0.001 m between limits.");
+            if (!TryGetProp(el, "keyframes", out var frames) || frames.ValueKind != JsonValueKind.Array
+                || frames.GetArrayLength() < 2 || frames.GetArrayLength() > MechanismMotionRecipe.MaxKeyframes)
+                throw new ArgumentException($"'{path}.keyframes' must be an array with 2–{MechanismMotionRecipe.MaxKeyframes} entries.");
+
+            int index = 0;
+            float previousTime = 0f;
+            foreach (var item in frames.EnumerateArray())
+            {
+                string keyframePath = $"{path}.keyframes[{index}]";
+                ValidateObjectKeys(item, SliderKeyframeKeys, keyframePath);
+                if (!TryGetProp(item, "timeSec", out var timeEl) || !TryGetProp(item, "positionM", out var positionEl))
+                    throw new ArgumentException($"'{keyframePath}' requires timeSec and positionM.");
+                float time = RequireRange(timeEl, $"{keyframePath}.timeSec", 0f, 30f);
+                float position = RequireRange(positionEl, $"{keyframePath}.positionM", motion.MinPositionM, motion.MaxPositionM);
+                if (index > 0 && time - previousTime < MechanismMotionRecipe.MinStep - 0.000002f)
+                    throw new ArgumentException($"'{keyframePath}.timeSec' must be at least 0.001 s after the preceding keyframe.");
+                motion.Keyframes.Add(new SliderKeyframe(time, position));
+                previousTime = time;
+                index++;
+            }
+
+            if (TryGetProp(el, "friction", out var friction))
+            {
+                ValidateObjectKeys(friction, AtomicLayerKeys, $"{path}.friction");
+                motion.Friction = ParseAtomicLayer(friction, $"{path}.friction", tempoScale, motion.Friction);
+                if (motion.Friction.Kind != AtomicPrimitiveKind.RailSlide)
+                    throw new ArgumentException($"'{path}.friction.kind' must be RailSlide.");
+            }
+            if (TryGetProp(el, "endContact", out var endContact))
+            {
+                ValidateObjectKeys(endContact, AtomicLayerKeys, $"{path}.endContact");
+                motion.EndContact = ParseAtomicLayer(endContact, $"{path}.endContact", tempoScale, motion.EndContact);
+                if (motion.EndContact.Kind != AtomicPrimitiveKind.MaterialImpact && motion.EndContact.Kind != AtomicPrimitiveKind.MechLatch)
+                    throw new ArgumentException($"'{path}.endContact.kind' must be MaterialImpact or MechLatch.");
+            }
+            return motion;
+        }
+
 
     }
 }

@@ -335,6 +335,10 @@ namespace PhysSE.Core
         {
             var defA = MaterialLibrary.Get(bodyA.Material);
             var defB = MaterialLibrary.Get(bodyB.Material);
+            PlateResonanceSettings plateA = bodyA.PlateResonance;
+            PlateResonanceSettings plateB = bodyB.PlateResonance;
+            if (plateA != null) RectangularPlateResonator.Validate(bodyA, defA);
+            if (plateB != null) RectangularPlateResonator.Validate(bodyB, defB);
 
             int startSample = MathEx.Clamp((int)(ev.TimeSec * sampleRate), 0, Math.Max(0, buffer.Length - 1));
 
@@ -357,7 +361,8 @@ namespace PhysSE.Core
 
             float sizeA = Math.Max(0.001f, bodyA.GetEquivalentSize());
             float sizeB = Math.Max(0.001f, bodyB.GetEquivalentSize());
-            float vn = Math.Max(0.15f, ev.NormalSpeed);
+            // Legacy events keep the original creative speed floor; the strict event carries measured closing speed.
+            float vn = ev.UsesStrictContact ? ev.NormalSpeed : Math.Max(0.15f, ev.NormalSpeed);
 
             float volA = ComputeShapeVolumeFactor(bodyA.Shape);
             float volB = ComputeShapeVolumeFactor(bodyB.Shape);
@@ -378,8 +383,12 @@ namespace PhysSE.Core
                     volB = MathEx.Lerp(volB, Math.Min(volB, 6.0f * thinRatioB), blendB);
             }
 
-            float massA = Math.Max(1e-7f, defA.DensityKgM3 * sizeA * sizeA * sizeA * volA);
-            float massB = Math.Max(1e-7f, defB.DensityKgM3 * sizeB * sizeB * sizeB * volB);
+            float massA = Math.Max(1e-7f, plateA != null
+                ? defA.DensityKgM3 * bodyA.SizeX * bodyA.SizeY * bodyA.SizeZ
+                : defA.DensityKgM3 * sizeA * sizeA * sizeA * volA);
+            float massB = Math.Max(1e-7f, plateB != null
+                ? defB.DensityKgM3 * bodyB.SizeX * bodyB.SizeY * bodyB.SizeZ
+                : defB.DensityKgM3 * sizeB * sizeB * sizeB * volB);
             double mStar = (bodyB.IsStatic && !bodyA.IsStatic)
                 ? massA
                 : ((bodyA.IsStatic && !bodyB.IsStatic)
@@ -408,7 +417,7 @@ namespace PhysSE.Core
             float speedGain = vn <= 16f
                 ? (float)Math.Pow(vn / 3.8f, 1.05)
                 : 4.45f + 2.2f * (float)Math.Log10(1.0 + (vn - 16.0) / 14.0);
-            speedGain = MathEx.Clamp(speedGain * ev.ImpulseScale, 0.025f, 8.2f);
+            speedGain = MathEx.Clamp(speedGain * ev.ImpulseScale, ev.UsesStrictContact ? 0f : 0.025f, 8.2f);
 
             float shareA = bodyA.IsStatic ? 0.35f : 0.65f;
             float shareB = bodyB.IsStatic ? 0.35f : 0.65f;
@@ -453,7 +462,16 @@ namespace PhysSE.Core
                     dampA *= MathEx.Lerp(1.0f, 1.45f, elastomerA);
                     gainA *= MathEx.Lerp(1.0f, 0.55f, elastomerA);
                 }
-                SynthesizeBodyModes(buffer, sampleRate, startSample, bodyA, defA, vn, contactTime, speedGain * shareA * 0.72f * gainA, 1.0f, seed + 11, dampA, dampAddA, lowAttenA);
+                if (plateA == null)
+                {
+                    SynthesizeBodyModes(buffer, sampleRate, startSample, bodyA, defA, vn, contactTime, speedGain * shareA * 0.72f * gainA, 1.0f, seed + 11, dampA, dampAddA, lowAttenA);
+                }
+                else
+                {
+                    Vec3 center = ev.BodyCenterA ?? (bodyA.IsStatic ? bodyA.Position : bodyA.Position + bodyA.Velocity * ev.TimeSec);
+                    RectangularPlateResonator.Render(buffer, sampleRate, startSample, bodyA, plateA,
+                        ev.Position - center, contactTime, speedGain * shareA * 0.72f * gainA, dampA, dampAddA);
+                }
             }
             if (!defB.IsLiquid)
             {
@@ -476,7 +494,16 @@ namespace PhysSE.Core
                     dampB *= MathEx.Lerp(1.0f, 1.45f, elastomerB);
                     gainB *= MathEx.Lerp(1.0f, 0.55f, elastomerB);
                 }
-                SynthesizeBodyModes(buffer, sampleRate, startSample, bodyB, defB, vn, contactTime, speedGain * shareB * 0.72f * gainB, 1.0f, seed + 29, dampB, dampAddB, lowAttenB);
+                if (plateB == null)
+                {
+                    SynthesizeBodyModes(buffer, sampleRate, startSample, bodyB, defB, vn, contactTime, speedGain * shareB * 0.72f * gainB, 1.0f, seed + 29, dampB, dampAddB, lowAttenB);
+                }
+                else
+                {
+                    Vec3 center = ev.BodyCenterB ?? (bodyB.IsStatic ? bodyB.Position : bodyB.Position + bodyB.Velocity * ev.TimeSec);
+                    RectangularPlateResonator.Render(buffer, sampleRate, startSample, bodyB, plateB,
+                        ev.Position - center, contactTime, speedGain * shareB * 0.72f * gainB, dampB, dampAddB);
+                }
             }
 
             // 剛体同士なら接触瞬間の過渡ノイズ＋柔軟多孔質踏圧／粒状テクスチャ＋高速着弾時の衝撃波クラックを追加

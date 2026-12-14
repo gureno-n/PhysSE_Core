@@ -1,0 +1,31 @@
+# 2026-12-14 レビュー対応：物理音響と比較テスト
+
+既存の素材ライブラリ・発音器・手作業のレシピは維持した。以下の物理経路は既定で有効にせず、必要なシーンで指定する。
+
+| 入口 | 変更点 | 対象外・注意点 |
+|:--|:--|:--|
+| `generate_material` → `scene.simulation.strictContacts` | `StrictContactEvaluator.cs` が対応形状の最初の接触だけを計算。距離がある静止物体や、すれ違いから衝突音を作らない。 | 等速・軸に平行な箱／薄板／真球の接触検証用。床反発、重力、破片、継続摩擦は対象外。 |
+| `scene.bodyA.plateResonance` / `scene.bodyB.plateResonance` | `RectangularPlateResonator.cs` が材料の弾性・密度と板の寸法・支持、打点を別々に扱う。 | 薄い矩形板用。固定端は基本モードの近似。実機の音圧や複雑な固定構造は未校正。 |
+| `scene.simulation.spatializeEmissions` | `PhysSEEngine.cs`、`RoomAcousticsProcessor.cs` が接触などの音を発生位置ごとに処理し、後期残響は共有する。 | 連続移動の個別波面ではなく、イベント・区間単位。旧経路は未指定時に維持。 |
+| `synthesize_recipe` → `recipe.sliderMotion` | `MechanismMotionRecipe.cs` が位置キーフレームから摩擦と端への接触を決める。途中停止では端の衝突音を出さない。既存 `layers` と組み合わせ可能。 | 1次元の指定軌跡。力学計算で複数の部品を同期させるソルバーではない。 |
+| `generate_material` → `phenomenon: flowing_water`、`scene.flowingWater` | `FlowingWaterSynthesizer.cs` が流速・水深・勾配・川床の粗さ・気泡量から連続音を生成。 | CFDや現場で校正した音圧ではない。降雨による地面の含水量の連続変化や、水流に沿う複数発音点は未実装。 |
+| `scene.airWind.leafRustleMix` / `smoothVortex` | `AirWindSynthesizer.cs` で風に連動した葉擦れと滑らかな渦音遷移を選べる。 | 旧風音は既定値で保持。実録により近く聞こえるかの聴感評価は別に行う。 |
+
+## コードと評価の修正
+
+- `AudioPostProcessor.cs`、`PhysSEEngine.cs`：通常とレシピでピーク正規化の範囲をそろえ、シーンから呼ぶレシピにも手動出力ゲインを渡す。
+- `RoomAcousticsProcessor.cs`、`DynamicMicrophoneProcessor.cs`：左右の到達時間差を秒で指定し、サンプルレートに依存させない。移動マイクの床反射は、その時点の直接音と反射経路の距離から計算する。
+- `AtomicRecipeSynthesizer.cs`：`ModalBody.Q` の指定を有効にした。`HardClick.DecayMs` は `AttackMs` 未指定時の代替値であることを入力仕様に明示し、指定の意味を変えて旧クリック音を変えない。壁厚は A/B の個別指定を追加し、従来の `wallThicknessMm` は互換用として保持。
+- `tools/bench_loop.py`：`analyze_audio` の現行形式を読む。必須値を −120 dB や 0 に置き換えず、存在しない基準とは比較しない。元の基準は上書きしない。古い解析形式の基準を使っている場合、新しい名前で基準を保存し直す。意図的に削除された全区間平均 RMS は使わない。
+- 本変更は既存の `PhenomenaCatalog` とMCPの公開仕様を更新した。現象の処理・入力宣言をすべて単一レジストリに移すことや、録音条件をそろえた精度の校正は別の作業。
+
+## ローカル／CIでの確認方法
+
+```bash
+dotnet build PhysSE.sln -c Release
+python3 -B -m unittest discover -s tools/tests -v
+dotnet run --project tools/physics_smoke/PhysicsSmoke.csproj -c Release
+python3 -B tools/physics_smoke/mcp_smoke.py src/PhysSE.McpServer/bin/Release/net10.0/PhysSE.McpServer.dll
+```
+
+CIは上記のビルド、Pythonの回帰テスト、C#の数値テスト、MCP経由の生成・解析を実行する。これらは試聴・Unityアプリの実機テストとは別。

@@ -11,8 +11,17 @@ namespace PhysSE.Core
         public readonly float NormalSpeed;
         public readonly float TangentialSpeed;
         public readonly float ImpulseScale;
+        internal readonly bool UsesStrictContact;
+        internal readonly Vec3? BodyCenterA;
+        internal readonly Vec3? BodyCenterB;
 
         public ImpactEvent(float timeSec, Vec3 position, Vec3 normal, float normalSpeed, float tangentialSpeed, float impulseScale)
+            : this(timeSec, position, normal, normalSpeed, tangentialSpeed, impulseScale, false, null, null)
+        {
+        }
+
+        internal ImpactEvent(float timeSec, Vec3 position, Vec3 normal, float normalSpeed, float tangentialSpeed,
+            float impulseScale, bool usesStrictContact, Vec3? bodyCenterA, Vec3? bodyCenterB)
         {
             TimeSec = timeSec;
             Position = position;
@@ -20,6 +29,9 @@ namespace PhysSE.Core
             NormalSpeed = normalSpeed;
             TangentialSpeed = tangentialSpeed;
             ImpulseScale = impulseScale;
+            UsesStrictContact = usesStrictContact;
+            BodyCenterA = bodyCenterA;
+            BodyCenterB = bodyCenterB;
         }
     }
 
@@ -202,7 +214,7 @@ namespace PhysSE.Core
     /// 3D 空間の物体形状（球/箱/円柱/板/水面）に基づく厳密接触検出、反発・摩擦・水中減衰の軌道計算、
     /// ヘルツ接触応力に基づく脆性破壊判定（金属非破壊）を決定論的に評価する。
     /// </summary>
-    public static class PhysicsTrajectoryEvaluator
+    public static partial class PhysicsTrajectoryEvaluator
     {
         private const float Gravity = 9.81f;
 

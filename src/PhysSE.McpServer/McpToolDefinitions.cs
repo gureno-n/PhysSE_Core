@@ -61,10 +61,63 @@ namespace PhysSE.McpServer
             ""unevenness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Macroscopic surface bumps during sliding"" },
             ""waterDepth"": { ""type"": ""number"", ""minimum"": 0.001, ""maximum"": 5.0, ""description"": ""Water depth [m] for WaterPool/liquid (0.001-0.025m shallow film/puddle, 0.03m+ deep pool). Overrides WaterPool sizeY/sizeYMm."" },
             ""isStatic"": { ""type"": ""boolean"" },
-            ""slopeDeg"": { ""type"": ""number"" },
+            ""plateResonance"": {
+              ""type"": [""object"", ""null""],
+              ""additionalProperties"": false,
+              ""description"": ""Optional thin rectangular plate resonance. Requires shape Plate, nonliquid material, explicit X/Y/Z dimensions, and Y at most 10% of the smaller of X/Z. Null clears the setting."",
+              ""properties"": {
+                ""support"": { ""type"": ""string"", ""enum"": [""SimplySupported"", ""ClampedFundamental""], ""default"": ""SimplySupported"" },
+                ""poissonRatio"": { ""type"": ""number"", ""exclusiveMinimum"": -1, ""exclusiveMaximum"": 0.5, ""default"": 0.3 },
+                ""dampingRatio"": { ""type"": ""number"", ""minimum"": 0.0001, ""maximum"": 0.25, ""default"": 0.015 }
+              }
+            },
             ""aimAtBodyB"": { ""type"": ""boolean"", ""description"": ""Prefer root scene.aimAtBodyB; directs bodyA velocity toward bodyB"" }
           }
         }";
+
+        private const string AtomicLayerSchemaJson = @"
+      {
+        ""type"": ""object"",
+        ""required"": [""kind""],
+        ""properties"": {
+          ""kind"": {
+            ""type"": ""string"",
+            ""enum"": [""HardClick"", ""ModalBody"", ""FrictionSlide"", ""VortexTone"", ""ShockPulse"", ""BubbleChirp"", ""GrainBurst"", ""TonalOsc"", ""MaterialImpact"", ""MaterialFriction"", ""MechLatch"", ""RailSlide"", ""RatchetTrain"", ""CoilSpring"", ""RotorHousing""]
+          },
+          ""timeSec"": { ""type"": ""number"", ""minimum"": 0.0 },
+          ""durationSec"": { ""type"": ""number"", ""minimum"": 0.005 },
+          ""gain"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 3.0 },
+          ""pan"": { ""type"": ""number"", ""minimum"": -1.0, ""maximum"": 1.0 },
+          ""freqStartHz"": { ""type"": ""number"", ""minimum"": 20.0, ""maximum"": 20000.0 },
+          ""freqEndHz"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 20000.0 },
+          ""attackMs"": { ""type"": ""number"", ""minimum"": 0.05, ""maximum"": 2000.0 },
+          ""decayMs"": { ""type"": ""number"", ""minimum"": 0.35, ""maximum"": 4000.0 },
+          ""q"": { ""type"": ""number"", ""minimum"": 0.4, ""maximum"": 32.0 },
+          ""inharmonicity"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+          ""roughness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Micro surface roughness / friction texture (0.0-1.0); omit to use material default"" },
+          ""unevenness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Macroscopic surface unevenness / bumps (0.0-1.0) for MaterialImpact, MaterialFriction, and RailSlide; omit to use material default"" },
+          ""drive"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+          ""rateStartHz"": { ""type"": ""number"", ""minimum"": 2.0, ""maximum"": 800.0, ""description"": ""Event rate [Hz] (RatchetTrain effective max: 125 Hz, max 360 events)"" },
+          ""rateEndHz"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 800.0, ""description"": ""Ending event rate [Hz] (RatchetTrain effective max: 125 Hz)"" },
+          ""regularity"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+          ""modRateHz"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 600.0 },
+          ""modDepth"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+          ""materialA"": { ""type"": ""string"", ""description"": ""Primary physical MaterialLibrary ID (e.g. Steel, Aluminum, BrassBell, HardPlastic, HardwoodOak, HollowWoodBox, Granite, Glass) for MaterialImpact, MaterialFriction, MechLatch, RailSlide, RatchetTrain, and RotorHousing"" },
+          ""materialB"": { ""type"": ""string"", ""description"": ""Secondary / housing physical MaterialLibrary ID for MaterialImpact, MaterialFriction, MechLatch, RailSlide, RatchetTrain, and RotorHousing"" },
+          ""shapeA"": { ""type"": ""string"", ""enum"": [""Sphere"", ""Box"", ""Cylinder"", ""Plate"", ""WaterPool""] },
+          ""shapeB"": { ""type"": ""string"", ""enum"": [""Sphere"", ""Box"", ""Cylinder"", ""Plate"", ""WaterPool""] },
+          ""sizeAMm"": { ""type"": ""number"", ""minimum"": 1.0, ""maximum"": 3000.0, ""description"": ""Primary part / striker representative size [mm]; scales physical resonance and transient weight"" },
+          ""sizeBMm"": { ""type"": ""number"", ""minimum"": 1.0, ""maximum"": 3000.0, ""description"": ""Secondary body / housing / enclosure representative size [mm]; scales enclosure resonance and decay"" },
+          ""wallThicknessMm"": { ""type"": ""number"", ""minimum"": 0.2, ""maximum"": 500.0, ""description"": ""Optional wall or plate thickness [mm] of secondary body/enclosure B for thin-shell flexural modes; omit for automatic estimate from shapeB and sizeBMm"" },
+          ""wallThicknessAMm"": { ""type"": ""number"", ""minimum"": 0.2, ""maximum"": 500.0, ""description"": ""Explicit striker A wall thickness [mm]; MaterialImpact with Box or Cylinder shapeA."" },
+          ""wallThicknessBMm"": { ""type"": ""number"", ""minimum"": 0.2, ""maximum"": 500.0, ""description"": ""Explicit body B wall thickness [mm], superseding legacy wallThicknessMm; MaterialImpact, MaterialFriction, MechLatch or RailSlide."" },
+          ""speedMs"": { ""type"": ""number"", ""minimum"": 0.05, ""maximum"": 80.0, ""description"": ""Initial or contact relative speed [m/s]"" },
+          ""speedEndMs"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 80.0, ""description"": ""Terminal relative speed [m/s] at end of motion; omit for constant speedMs"" },
+          ""normalLoad"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Applied normal contact load / preload (0.0-1.0); omit for neutral default"" },
+          ""hardness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+          ""resonance"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 }
+        }
+      }";
 
         private const string AudioOperationItemSchemaJson = @"
         {
@@ -132,7 +185,7 @@ namespace PhysSE.McpServer
                 new
                 {
                     name = "generate_material",
-                    description = "Synthesize deterministic physical audio WAV file(s) from PhysSE.Core using a base preset and/or explicit physical scene parameters. For continuous 3D ambient soundscapes (e.g. rain on leaves + soil + puddle), set simulation.enableAmbientScatter=true (single material) or pass ambientLayers (multiple presets/materials blended with the built-in balanced DenseBed + 3D Poisson + SpatialReverb engine). Suppression parameters are fixed automatically per preset/material pair. Normal responses return only output path, duration, impact count, and failure flags (isSilent, clipped).",
+                    description = "Synthesize deterministic physical audio WAV file(s) from PhysSE.Core using a base preset and/or explicit physical scene parameters. For continuous 3D ambient soundscapes (e.g. rain on leaves + soil + puddle), set simulation.enableAmbientScatter=true (single material) or pass ambientLayers (multiple presets/materials blended with the built-in balanced DenseBed + 3D Poisson + SpatialReverb engine). For continuous running water, select phenomenon=flowing_water and set scene.flowingWater. Suppression parameters are fixed automatically per preset/material pair. Normal responses return only output path, duration, impact count, and failure flags (isSilent, clipped).",
                     inputSchema = ParseSchema(@"
                     {
                       ""type"": ""object"",
@@ -184,6 +237,8 @@ namespace PhysSE.McpServer
                                 ""enableImpact"": { ""type"": ""boolean"" },
                                 ""enableFriction"": { ""type"": ""boolean"" },
                                 ""enableDebrisOrSplash"": { ""type"": ""boolean"" },
+                                ""strictContacts"": { ""type"": ""boolean"", ""default"": false, ""description"": ""Use only the first linear swept contact between supported shapes, without approximate or forced impacts. Incompatible with aimAtBodyB."" },
+                                ""spatializeEmissions"": { ""type"": ""boolean"", ""default"": false, ""description"": ""Apply source-position-dependent spatial processing to contact emissions."" },
                                 ""debrisAmount"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
                                 ""slideDurationSec"": { ""type"": ""number"", ""minimum"": 0.05, ""maximum"": 20.0 },
                                 ""durationSec"": { ""type"": ""number"", ""minimum"": 0.3, ""maximum"": 120.0, ""description"": ""Output duration [sec] (up to 20s for single contact; up to 120s for enableAmbientScatter / ambientLayers)."" },
@@ -231,7 +286,9 @@ namespace PhysSE.McpServer
                                 ""pulseRateEndHz"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 300.0, ""description"": ""Final combustion pulse rate [Hz]"" },
                                 ""regularity"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Pulse regularity [0..1] (0=Poisson random, 1=quasi-periodic)"" },
                                 ""expansionMs"": { ""type"": ""number"", ""minimum"": 0.5, ""maximum"": 500.0, ""description"": ""Positive-pressure expansion duration [ms]"" },
-                                ""turbulenceMix"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Turbulent combustion noise mix [0..1]"" }
+                                ""turbulenceMix"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Turbulent combustion noise mix [0..1]"" },
+                                ""pulseMix"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+                                ""crackleMix"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 }
                               }
                             },
                             ""airWind"": {
@@ -241,56 +298,77 @@ namespace PhysSE.McpServer
                                 ""windSpeedStartMs"": { ""type"": ""number"", ""minimum"": 0.5, ""maximum"": 100.0, ""description"": ""Initial relative wind speed [m/s]"" },
                                 ""windSpeedEndMs"": { ""type"": ""number"", ""minimum"": 0.5, ""maximum"": 100.0, ""description"": ""Final relative wind speed [m/s]"" },
                                 ""obstacleSizeMm"": { ""type"": ""number"", ""minimum"": 1.0, ""maximum"": 5000.0, ""description"": ""Representative obstacle or gap size [mm]"" },
-                                ""turbulence"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Turbulence intensity [0..1]"" }
+                                ""turbulence"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Turbulence intensity [0..1]"" },
+                                ""gustIntensity"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1 },
+                                ""gustBodyMix"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1 },
+                                ""vortexMix"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1 },
+                                ""buffetingMix"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1 },
+                                ""leafRustleMix"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1, ""default"": 0, ""description"": ""Leaf rustle layer mix; 0 preserves legacy wind"" },
+                                ""leafSizeMm"": { ""type"": ""number"", ""minimum"": 8, ""maximum"": 250, ""default"": 65, ""description"": ""Representative leaf size [mm]"" },
+                                ""leafDensity"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1, ""default"": 0.55, ""description"": ""Leaf density"" },
+                                ""smoothVortex"": { ""type"": ""boolean"", ""default"": false, ""description"": ""Use a steadier vortex layer"" }
+                              }
+                            },
+                            ""flowingWater"": {
+                              ""type"": ""object"",
+                              ""additionalProperties"": false,
+                              ""description"": ""Parameters for the flowing_water phenomenon."",
+                              ""properties"": {
+                                ""flowSpeedMs"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 8, ""default"": 0.85, ""description"": ""Flow speed [m/s]"" },
+                                ""waterDepthM"": { ""type"": ""number"", ""minimum"": 0.002, ""maximum"": 3, ""default"": 0.12, ""description"": ""Water depth [m]"" },
+                                ""slopeDeg"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 45, ""default"": 4, ""description"": ""Channel slope [degrees]"" },
+                                ""bedRoughnessM"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 0.5, ""default"": 0.025, ""description"": ""Characteristic bed roughness [m]"" },
+                                ""aeration"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1, ""default"": 0.35, ""description"": ""Aeration fraction"" }
                               }
                             },
                             ""paperSheet"": {
                               ""type"": ""object"",
                               ""additionalProperties"": false,
                               ""properties"": {
-                                ""action"": { ""type"": ""string"", ""enum"": [""PageTurn"", ""Snap"", ""Crumple"", ""Tear""] },
-                                ""thicknessMm"": { ""type"": ""number"" },
-                                ""stiffness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
-                                ""speedMs"": { ""type"": ""number"" },
-                                ""sheetSizeMm"": { ""type"": ""number"" },
-                                ""fiberRoughness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 }
+                                ""thicknessMm"": { ""type"": ""number"", ""minimum"": 0.03, ""maximum"": 2 },
+                                ""stiffness"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1 },
+                                ""gestureSpeed"": { ""type"": ""number"", ""minimum"": 0.2, ""maximum"": 3 },
+                                ""eventCount"": { ""type"": ""integer"", ""minimum"": 1, ""maximum"": 16 },
+                                ""frictionMix"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1 },
+                                ""snapMix"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1 },
+                                ""flutterMix"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1 }
                               }
                             },
                             ""springRatchet"": {
                               ""type"": ""object"",
                               ""additionalProperties"": false,
                               ""properties"": {
-                                ""coilFrequencyHz"": { ""type"": ""number"" },
-                                ""wireThicknessMm"": { ""type"": ""number"" },
-                                ""tension"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
-                                ""damping"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
-                                ""teethRateStartHz"": { ""type"": ""number"" },
-                                ""teethRateEndHz"": { ""type"": ""number"" },
-                                ""ratchetMix"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
-                                ""springTwangMix"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 }
+                                ""coilSizeMm"": { ""type"": ""number"", ""minimum"": 4, ""maximum"": 250 },
+                                ""tension"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1 },
+                                ""teethRateStartHz"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 180 },
+                                ""teethRateEndHz"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 180 },
+                                ""ratchetMix"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1 },
+                                ""springMix"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1 },
+                                ""frictionMix"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1 }
                               }
                             },
                             ""sizzleCut"": {
                               ""type"": ""object"",
                               ""additionalProperties"": false,
                               ""properties"": {
-                                ""mode"": { ""type"": ""string"", ""enum"": [""Sizzle"", ""KnifeChop"", ""SizzleAndChop""] },
-                                ""oilTempC"": { ""type"": ""number"" },
-                                ""moisture"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
-                                ""bubbleRateHz"": { ""type"": ""number"" },
-                                ""crispness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
-                                ""chopRateHz"": { ""type"": ""number"" },
-                                ""boardHardness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 }
+                                ""intensity"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1 },
+                                ""crispness"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1 },
+                                ""popRateHz"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 350 },
+                                ""chopCount"": { ""type"": ""integer"", ""minimum"": 1, ""maximum"": 16 },
+                                ""sizzleMix"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1 },
+                                ""steamMix"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1 },
+                                ""cutMix"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1 },
+                                ""boardImpactMix"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1 }
                               }
                             },
                             ""compoundAction"": {
                               ""type"": ""object"",
                               ""additionalProperties"": false,
                               ""properties"": {
-                                ""actionType"": { ""type"": ""string"", ""enum"": [""Custom"", ""LockAndLatch"", ""ReloadCycle"", ""SafeDial"", ""CrossbowLoadFire"", ""SwordDrawSheath"", ""FishSizzle"", ""KnifeChopBoard"", ""PaperFlipCrumple"", ""ClockworkWind""] },
-                                ""tempoScale"": { ""type"": ""number"", ""minimum"": 0.25, ""maximum"": 4.0 },
-                                ""intensity"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 3.0 },
-                                ""metalBright"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+                                ""actionType"": { ""type"": ""string"", ""description"": ""Compound action preset (e.g. Custom, KeyUnlock, DoorOpenClose or PageFlip). Use Custom with explicit steps."" },
+                                ""tempoScale"": { ""type"": ""number"", ""minimum"": 0.35, ""maximum"": 3 },
+                                ""forceScale"": { ""type"": ""number"", ""minimum"": 0.2, ""maximum"": 2.2 },
+                                ""tightness"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1 },
                                 ""steps"": {
                                   ""type"": ""array"",
                                   ""maxItems"": 64,
@@ -491,7 +569,7 @@ namespace PhysSE.McpServer
                 new
                 {
                     name = "synthesize_recipe",
-                    description = "Synthesize a sound from a layered 15-primitive atomic recipe: Real-Material Physics (MaterialImpact, MaterialFriction), Mechanical Physics (MechLatch, RailSlide, RatchetTrain, CoilSpring, RotorHousing), and DSP/FX (HardClick, ModalBody, FrictionSlide, VortexTone, ShockPulse, BubbleChirp, GrainBurst, TonalOsc).",
+                    description = "Synthesize a sound from a layered atomic recipe, a bounded 1D slider-motion foley recipe, or both. The 15 available layer primitives are: Real-Material Physics (MaterialImpact, MaterialFriction), Mechanical Physics (MechLatch, RailSlide, RatchetTrain, CoilSpring, RotorHousing), and DSP/FX (HardClick, ModalBody, FrictionSlide, VortexTone, ShockPulse, BubbleChirp, GrainBurst, TonalOsc).",
                     inputSchema = ParseSchema(@"
                     {
                       ""type"": ""object"",
@@ -499,7 +577,10 @@ namespace PhysSE.McpServer
                       ""properties"": {
                         ""recipe"": {
                           ""type"": ""object"",
-                          ""required"": [""layers""],
+                          ""anyOf"": [
+                            { ""required"": [""layers""], ""properties"": { ""layers"": { ""minItems"": 1 } } },
+                            { ""required"": [""sliderMotion""] }
+                          ],
                           ""properties"": {
                             ""name"": { ""type"": ""string"" },
                             ""durationSec"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 30.0 },
@@ -512,7 +593,7 @@ namespace PhysSE.McpServer
                             ""reverbMix"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""default"": 0.0 },
                             ""reverbRt60Sec"": { ""type"": ""number"", ""minimum"": 0.15, ""maximum"": 4.0, ""default"": 0.8 },
                             ""autoNormalize"": { ""type"": ""boolean"", ""default"": true },
-                            ""targetPeakDb"": { ""type"": ""number"", ""default"": -1.0 },
+                            ""targetPeakDb"": { ""type"": ""number"", ""minimum"": -24.0, ""maximum"": -0.05, ""default"": -1.0 },
                             ""trimSilence"": { ""type"": ""boolean"", ""default"": true },
                             ""cavity"": {
                               ""type"": ""object"",
@@ -523,50 +604,48 @@ namespace PhysSE.McpServer
                                 ""wetMix"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 }
                               }
                             },
-                            ""layers"": {
-                              ""type"": ""array"",
-                              ""minItems"": 1,
-                              ""maxItems"": 64,
-                              ""items"": {
-                                ""type"": ""object"",
-                                ""required"": [""kind""],
-                                ""properties"": {
-                                  ""kind"": {
-                                    ""type"": ""string"",
-                                    ""enum"": [""HardClick"", ""ModalBody"", ""FrictionSlide"", ""VortexTone"", ""ShockPulse"", ""BubbleChirp"", ""GrainBurst"", ""TonalOsc"", ""MaterialImpact"", ""MaterialFriction"", ""MechLatch"", ""RailSlide"", ""RatchetTrain"", ""CoilSpring"", ""RotorHousing""]
-                                  },
-                                  ""timeSec"": { ""type"": ""number"", ""minimum"": 0.0 },
-                                  ""durationSec"": { ""type"": ""number"", ""minimum"": 0.005 },
-                                  ""gain"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 3.0 },
-                                  ""pan"": { ""type"": ""number"", ""minimum"": -1.0, ""maximum"": 1.0 },
-                                  ""freqStartHz"": { ""type"": ""number"", ""minimum"": 20.0, ""maximum"": 20000.0 },
-                                  ""freqEndHz"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 20000.0 },
-                                  ""attackMs"": { ""type"": ""number"", ""minimum"": 0.05, ""maximum"": 2000.0 },
-                                  ""decayMs"": { ""type"": ""number"", ""minimum"": 0.35, ""maximum"": 4000.0 },
-                                  ""q"": { ""type"": ""number"", ""minimum"": 0.4, ""maximum"": 32.0 },
-                                  ""inharmonicity"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
-                                  ""roughness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Micro surface roughness / friction texture (0.0-1.0); omit to use material default"" },
-                                  ""unevenness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Macroscopic surface unevenness / bumps (0.0-1.0) for MaterialImpact, MaterialFriction, and RailSlide; omit to use material default"" },
-                                  ""drive"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
-                                  ""rateStartHz"": { ""type"": ""number"", ""minimum"": 2.0, ""maximum"": 800.0, ""description"": ""Event rate [Hz] (RatchetTrain effective max: 125 Hz, max 360 events)"" },
-                                  ""rateEndHz"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 800.0, ""description"": ""Ending event rate [Hz] (RatchetTrain effective max: 125 Hz)"" },
-                                  ""regularity"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
-                                  ""modRateHz"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 600.0 },
-                                  ""modDepth"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
-                                  ""materialA"": { ""type"": ""string"", ""description"": ""Primary physical MaterialLibrary ID (e.g. Steel, Aluminum, BrassBell, HardPlastic, HardwoodOak, HollowWoodBox, Granite, Glass) for MaterialImpact, MaterialFriction, MechLatch, RailSlide, RatchetTrain, and RotorHousing"" },
-                                  ""materialB"": { ""type"": ""string"", ""description"": ""Secondary / housing physical MaterialLibrary ID for MaterialImpact, MaterialFriction, MechLatch, RailSlide, RatchetTrain, and RotorHousing"" },
-                                  ""shapeA"": { ""type"": ""string"", ""enum"": [""Sphere"", ""Box"", ""Cylinder"", ""Plate"", ""WaterPool""] },
-                                  ""shapeB"": { ""type"": ""string"", ""enum"": [""Sphere"", ""Box"", ""Cylinder"", ""Plate"", ""WaterPool""] },
-                                  ""sizeAMm"": { ""type"": ""number"", ""minimum"": 1.0, ""maximum"": 3000.0, ""description"": ""Primary part / striker representative size [mm]; scales physical resonance and transient weight"" },
-                                  ""sizeBMm"": { ""type"": ""number"", ""minimum"": 1.0, ""maximum"": 3000.0, ""description"": ""Secondary body / housing / enclosure representative size [mm]; scales enclosure resonance and decay"" },
-                                  ""wallThicknessMm"": { ""type"": ""number"", ""minimum"": 0.2, ""maximum"": 500.0, ""description"": ""Optional wall or plate thickness [mm] of secondary body/enclosure B for thin-shell flexural modes; omit for automatic estimate from shapeB and sizeBMm"" },
-                                  ""speedMs"": { ""type"": ""number"", ""minimum"": 0.05, ""maximum"": 80.0, ""description"": ""Initial or contact relative speed [m/s]"" },
-                                  ""speedEndMs"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 80.0, ""description"": ""Terminal relative speed [m/s] at end of motion; omit for constant speedMs"" },
-                                  ""normalLoad"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Applied normal contact load / preload (0.0-1.0); omit for neutral default"" },
-                                  ""hardness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
-                                  ""resonance"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 }
+                            ""sliderMotion"": {
+                              ""type"": ""object"",
+                              ""additionalProperties"": false,
+                              ""required"": [""keyframes""],
+                              ""description"": ""Bounded 1D motion for foley, not a force simulation. Linear keyframe motion drives friction and end-stop sounds. The position limits must differ by at least 0.001 m."",
+                              ""properties"": {
+                                ""minPositionM"": { ""type"": ""number"", ""minimum"": -10, ""maximum"": 10, ""default"": 0 },
+                                ""maxPositionM"": { ""type"": ""number"", ""minimum"": -10, ""maximum"": 10, ""default"": 0.3 },
+                                ""minImpactSpeedMs"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 80, ""default"": 0.05 },
+                                ""keyframes"": {
+                                  ""type"": ""array"",
+                                  ""minItems"": 2,
+                                  ""maxItems"": 64,
+                                  ""description"": ""Times are strictly increasing, at least 0.001 s apart. Positions must be inside the specified limits."",
+                                  ""items"": {
+                                    ""type"": ""object"",
+                                    ""additionalProperties"": false,
+                                    ""required"": [""timeSec"", ""positionM""],
+                                    ""properties"": {
+                                      ""timeSec"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 30 },
+                                      ""positionM"": { ""type"": ""number"", ""minimum"": -10, ""maximum"": 10 }
+                                    }
+                                  }
+                                },
+                                ""friction"": {
+                                  ""type"": ""object"",
+                                  ""description"": ""RailSlide template. Motion overrides timing, duration, speed and modulation depth. Set gain to 0 to mute."",
+                                  ""allOf"": [" + AtomicLayerSchemaJson + @", { ""properties"": { ""kind"": { ""const"": ""RailSlide"" } } }],
+                                  ""unevaluatedProperties"": false
+                                },
+                                ""endContact"": {
+                                  ""type"": ""object"",
+                                  ""description"": ""MaterialImpact or MechLatch template. Motion overrides timing and speeds. Set gain to 0 to mute."",
+                                  ""allOf"": [" + AtomicLayerSchemaJson + @", { ""properties"": { ""kind"": { ""enum"": [""MaterialImpact"", ""MechLatch""] } } }],
+                                  ""unevaluatedProperties"": false
                                 }
                               }
+                            },
+                            ""layers"": {
+                              ""type"": ""array"",
+                              ""maxItems"": 64,
+                              ""items"": " + AtomicLayerSchemaJson + @"
                             }
                           }
                         },

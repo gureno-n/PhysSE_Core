@@ -87,7 +87,7 @@ namespace PhysSE.Core
             new System.Collections.ObjectModel.ReadOnlyCollection<PhenomenonDescriptor>(new[]
             {
                 new PhenomenonDescriptor(PhenomenonId.ContactFluid, "contact_fluid", "supported", true, "2物体衝突・摩擦・転がり・脆性破壊・統一水流体音響"),
-                new PhenomenonDescriptor(PhenomenonId.FlowingWater, "flowing_water", "planned", false, "物体B傾斜角 (slopeDeg) に応じた連続流水モデル（予約枠・未実装）"),
+                new PhenomenonDescriptor(PhenomenonId.FlowingWater, "flowing_water", "supported", true, "流量・落差・乱流・巻き込まれた気泡による連続流水音モデル"),
                 new PhenomenonDescriptor(PhenomenonId.AirWind, "air_wind", "supported", true, "風切り音・気流乱流・カルマン渦放出モデル"),
                 new PhenomenonDescriptor(PhenomenonId.BalloonBurst, "balloon_burst", "supported", true, "膜破裂・急激膨張圧力波モデル"),
                 new PhenomenonDescriptor(PhenomenonId.FlameCombustion, "flame_combustion", "supported", true, "燃焼音・爆燃・連続パルス燃焼モデル"),
@@ -110,11 +110,6 @@ namespace PhysSE.Core
 
         public static void ValidateRenderablePhenomenon(PhenomenonId phenomenon)
         {
-            if (phenomenon == PhenomenonId.FlowingWater)
-            {
-                throw new NotSupportedException(
-                    "物理現象 'flowing_water' は将来の PhysSE.Core 拡張向け予約枠であり未実装です。");
-            }
             if (!Enum.IsDefined(typeof(PhenomenonId), phenomenon))
             {
                 throw new ArgumentOutOfRangeException(nameof(phenomenon), $"未定義の物理現象です: '{phenomenon}'");
@@ -134,7 +129,7 @@ namespace PhysSE.Core
             if (state.SynthesisMode == SynthesisMode.Ambient)
                 return SynthesisMode.Ambient;
 
-            if (state.Phenomenon == PhenomenonId.AirWind)
+            if (state.Phenomenon == PhenomenonId.AirWind || state.Phenomenon == PhenomenonId.FlowingWater)
                 return SynthesisMode.Ambient;
 
             if (state.Phenomenon == PhenomenonId.FlameCombustion
@@ -172,6 +167,11 @@ namespace PhysSE.Core
         /// リアルタイムゲーム内生成・NativeAOT/DLL 組み込み・MCP ツールから直接呼び出し可能。
         /// </summary>
         public static RenderResult RenderRecipe(AtomicRecipe recipe)
+        {
+            return RenderRecipe(recipe, 0f);
+        }
+
+        private static RenderResult RenderRecipe(AtomicRecipe recipe, float outputGainDb)
         {
             if (recipe == null) throw new ArgumentNullException(nameof(recipe));
 
@@ -220,8 +220,8 @@ namespace PhysSE.Core
                 BitDepth = WavBitDepth.Pcm16,
                 UsagePreset = requestedChannels == 1 ? ExportUsagePreset.VRChatSpatialMonoDry : ExportUsagePreset.StandaloneStereoWet,
                 AutoNormalize = recipe.AutoNormalize,
-                TargetPeakDb = MathEx.Clamp(MathEx.Sanitize(recipe.TargetPeakDb, -1.0f), -18f, -0.1f),
-                OutputGainDb = 0f,
+                TargetPeakDb = recipe.TargetPeakDb,
+                OutputGainDb = outputGainDb,
                 TrimSilence = recipe.TrimSilence
             };
 
@@ -277,7 +277,7 @@ namespace PhysSE.Core
                 {
                     recipe.Cavity = state.Cavity.Clone();
                 }
-                return RenderRecipe(recipe);
+                return RenderRecipe(recipe, state.Export.OutputGainDb);
             }
 
             if (state.Phenomenon != PhenomenonId.ContactFluid)
@@ -288,13 +288,13 @@ namespace PhysSE.Core
             int sampleRate = MathEx.Clamp(state.Export.SampleRate, 22050, 96000);
             float baseDurationSec = MathEx.Clamp(state.Simulation.DurationSec, 0.3f, 20.0f);
 
-            var timeline = PhysicsTrajectoryEvaluator.Evaluate(state);
+            var timeline = PhysicsTrajectoryEvaluator.Evaluate(state, state.Simulation.StrictContacts);
             var defA = MaterialLibrary.Get(state.BodyA.Material);
             var defB = MaterialLibrary.Get(state.BodyB.Material);
             bool hasWater = defA.IsLiquid || defB.IsLiquid;
 
             // 全物理イベント（破壊・飛沫・流体波揺れ・床バウンド・転がり・金属余韻・空洞共鳴）が完全に鎮まるまで録音長を自動拡張
-            float requiredTailSec = ComputeRequiredDryTailSec(state, timeline, defA, defB, hasWater);
+            float requiredTailSec = ComputeRequiredDryTailSec(state, timeline, defA, defB, hasWater, sampleRate);
             float durationSec = state.Export.TrimSilence
                 ? MathEx.Clamp(Math.Max(baseDurationSec, requiredTailSec), 0.3f, 20.0f)
                 : baseDurationSec;
@@ -307,6 +307,20 @@ namespace PhysSE.Core
                                        && timeline.FracturedBodyIndex >= 0;
             float resSup = MathEx.Clamp01(state.Simulation.ResonanceSuppression);
             float bubbleSup = MathEx.Clamp01(state.Simulation.BubbleToneSuppression);
+            bool forceMonoDry = state.Export.UsagePreset == ExportUsagePreset.VRChatSpatialMonoDry;
+
+            // Legacy renders retain a single point source. The optional emission mixer
+            // adds each contact at its own position, using one reusable dry work buffer.
+            RoomAcousticsProcessor.ContactEmissionMixer emissionMixer = null;
+            if (state.Simulation.SpatializeEmissions)
+            {
+                long eventCount = (long)timeline.Impacts.Count + timeline.FloorImpacts.Count + timeline.Frictions.Count
+                    + timeline.BodyRolls.Count + timeline.DebrisDrops.Count + 1;
+                if (totalSamples * eventCount > 120_000_000L)
+                    throw new InvalidOperationException("Per-emission spatialization exceeds its render budget. Reduce duration, sample rate, or debris amount.");
+                emissionMixer = new RoomAcousticsProcessor.ContactEmissionMixer(sampleRate, totalSamples, state.Microphone,
+                    state.Room, forceMonoDry, state.Cavity, resSup);
+            }
 
             // 1. 衝突イベント合成（剛体モーダル＋物理破壊クラック＋流体シミュレーション）
             for (int i = 0; i < timeline.Impacts.Count; i++)
@@ -323,6 +337,7 @@ namespace PhysSE.Core
                     DebrisSynthesizer.SynthesizeFractureCrack(dryMono, sampleRate, ev, state.BodyA, state.BodyB, state.Simulation.DebrisAmount, timeline.PhysicalFractureSeverity, timeline.FracturedBodyIndex, evSeed + 701);
                     DebrisSynthesizer.SynthesizeMicroDebrisCloud(dryMono, sampleRate, ev, state.BodyA, state.BodyB, state.Simulation.DebrisAmount, timeline.PhysicalFractureSeverity, timeline.FracturedBodyIndex, evSeed + 907);
                 }
+                emissionMixer?.MixAndClear(dryMono, ev.TimeSec, ev.Position);
             }
 
             // 衝突音OFFでも物理破壊が発生している場合はクラック＆微細破片雲を発生させる
@@ -332,6 +347,7 @@ namespace PhysSE.Core
                 var fracEv = new ImpactEvent(timeline.PredictedImpactTimeSec, timeline.PredictedImpactPoint, Vec3.UnitY, fracSpeed, 0f, 1.0f);
                 DebrisSynthesizer.SynthesizeFractureCrack(dryMono, sampleRate, fracEv, state.BodyA, state.BodyB, state.Simulation.DebrisAmount, timeline.PhysicalFractureSeverity, timeline.FracturedBodyIndex, state.Simulation.Seed + 701);
                 DebrisSynthesizer.SynthesizeMicroDebrisCloud(dryMono, sampleRate, fracEv, state.BodyA, state.BodyB, state.Simulation.DebrisAmount, timeline.PhysicalFractureSeverity, timeline.FracturedBodyIndex, state.Simulation.Seed + 907);
+                emissionMixer?.MixAndClear(dryMono, fracEv.TimeSec, fracEv.Position);
             }
 
             // 1b. 床面衝突イベント合成（物体Bと同期した物理床での落下・再バウンド）
@@ -351,6 +367,7 @@ namespace PhysSE.Core
                             ? new ImpactEvent(fev.TimeSec, fev.Position, fev.Normal, fev.NormalSpeed, fev.TangentialSpeed, fev.ImpulseScale * intactScale)
                             : fev;
                         ModalSynthesizer.SynthesizeImpactPair(dryMono, sampleRate, scaledFev, state.BodyA, floorBody, state.Simulation.Seed + 4100 + i * 173, resSup);
+                        emissionMixer?.MixAndClear(dryMono, scaledFev.TimeSec, scaledFev.Position);
                     }
                 }
             }
@@ -360,6 +377,7 @@ namespace PhysSE.Core
             {
                 var ev = timeline.Frictions[i];
                 FrictionSynthesizer.SynthesizeFriction(dryMono, sampleRate, ev, state.BodyA, state.BodyB, state.Simulation.Seed + i * 257 + 19, resSup);
+                emissionMixer?.MixAndClear(dryMono, ev.StartTimeSec, Vec3.Lerp(ev.StartPosition, ev.EndPosition, 0.5f));
             }
 
             // 2b. 床転がり・破片転がり収束合成
@@ -383,6 +401,7 @@ namespace PhysSE.Core
                     {
                         FrictionSynthesizer.SynthesizeRolling(dryMono, sampleRate, roll, state.BodyA, floorBody, roll.Seed, resSup);
                     }
+                    emissionMixer?.MixAndClear(dryMono, roll.StartTimeSec, Vec3.Lerp(roll.StartPosition, roll.EndPosition, 0.5f));
                 }
             }
 
@@ -412,24 +431,21 @@ namespace PhysSE.Core
                 {
                     DebrisSynthesizer.SynthesizeDebrisBounce(dryMono, sampleRate, drop, debrisMat, floorMat, debrisHardness, floorHardness, debrisRes, timeline.PhysicalFractureSeverity, resSup);
                 }
+                emissionMixer?.MixAndClear(dryMono, drop.FloorHitTimeSec, drop.HitPos);
             }
 
             // 3b. 汎用 1D 空洞共鳴（LengthM > 0.002m の場合のみ適用、それ以外は完全バイパス）
-            if (state.Cavity != null && state.Cavity.LengthM > CavityResonator.BypassLengthThresholdM)
+            if (emissionMixer == null && state.Cavity != null && state.Cavity.LengthM > CavityResonator.BypassLengthThresholdM)
             {
                 CavityResonator.ApplyInPlace(dryMono, sampleRate, state.Cavity, resSup);
             }
 
             // 4. 部屋反響・マイク定位処理（反響が十分小さくなるまで自動延長）
-            bool forceMonoDry = state.Export.UsagePreset == ExportUsagePreset.VRChatSpatialMonoDry;
-            float[] spatial = RoomAcousticsProcessor.ProcessToOutputChannels(
-                dryMono,
-                sampleRate,
-                timeline.PredictedImpactPoint,
-                state.Microphone,
-                state.Room,
-                forceMonoDry,
-                out int outChannels);
+            int outChannels;
+            float[] spatial = emissionMixer != null
+                ? emissionMixer.Finish(out outChannels)
+                : RoomAcousticsProcessor.ProcessToOutputChannels(
+                    dryMono, sampleRate, timeline.PredictedImpactPoint, state.Microphone, state.Room, forceMonoDry, out outChannels);
 
             // 5. ポストプロセス（リミッタ・ノーマライズ・無音トリム＋余韻フェード）
             float[] finalSamples = AudioPostProcessor.Process(
@@ -489,6 +505,10 @@ namespace PhysSE.Core
             if (state.Phenomenon == PhenomenonId.AirWind)
             {
                 AirWindSynthesizer.Synthesize(dryMono, sampleRate, state.AirWind, state.Simulation.Seed, resSup);
+            }
+            else if (state.Phenomenon == PhenomenonId.FlowingWater)
+            {
+                FlowingWaterSynthesizer.Synthesize(dryMono, sampleRate, state.FlowingWater, state.Simulation.Seed, resSup);
             }
             else if (state.Phenomenon == PhenomenonId.PaperSheet)
             {
@@ -886,7 +906,8 @@ namespace PhysSE.Core
             SimulationTimeline timeline,
             MaterialDefinition defA,
             MaterialDefinition defB,
-            bool hasWater)
+            bool hasWater,
+            int sampleRate)
         {
             float lastEnd = Math.Max(timeline.AudioActivityEndSec, timeline.PredictedImpactTimeSec + 0.15f);
 
@@ -905,8 +926,23 @@ namespace PhysSE.Core
             float maxImpactTime = timeline.PredictedImpactTimeSec;
             for (int i = 0; i < timeline.Impacts.Count; i++)
                 maxImpactTime = Math.Max(maxImpactTime, timeline.Impacts[i].TimeSec);
-            for (int i = 0; i < timeline.FloorImpacts.Count; i++)
-                maxImpactTime = Math.Max(maxImpactTime, timeline.FloorImpacts[i].TimeSec);
+            if (timeline.Impacts.Count > 0)
+            {
+                float plateTail = Math.Max(RectangularPlateResonator.EstimateTailSec(state.BodyA, sampleRate),
+                    RectangularPlateResonator.EstimateTailSec(state.BodyB, sampleRate));
+                lastEnd = Math.Max(lastEnd, maxImpactTime + plateTail);
+            }
+
+            if (timeline.FloorImpacts.Count > 0)
+            {
+                float lastFloorTime = timeline.FloorImpacts[0].TimeSec;
+                for (int i = 1; i < timeline.FloorImpacts.Count; i++)
+                    lastFloorTime = Math.Max(lastFloorTime, timeline.FloorImpacts[i].TimeSec);
+                maxImpactTime = Math.Max(maxImpactTime, lastFloorTime);
+                float floorPlateTail = RectangularPlateResonator.EstimateTailSec(state.BodyA, sampleRate);
+                lastEnd = Math.Max(lastEnd, lastFloorTime + floorPlateTail);
+            }
+
             lastEnd = Math.Max(lastEnd, maxImpactTime + modalRingTail);
 
             if (hasWater && timeline.Impacts.Count > 0)

@@ -7,7 +7,14 @@ namespace PhysSE.Core
     /// </summary>
     public static class RoomAcousticsProcessor
     {
-        private const float SpeedOfSound = 343.0f;
+        internal const float SpeedOfSound = 343.0f;
+
+        // Retain the legacy ITD width at 48 kHz (12 samples per unit pan), but
+        // represent it in seconds and maintain the fractional remainder.
+        internal static float ItdSamples(float pan, int sampleRate)
+        {
+            return pan * (0.00025f * sampleRate);
+        }
 
         public static float[] ProcessToOutputChannels(
             float[] monoDrySource,
@@ -85,14 +92,15 @@ namespace PhysSE.Core
             float[] right = new float[outLen];
 
             // 直接音書き込み（ITD わずかに付与）
-            int itdl = pan > 0 ? Math.Min(16, (int)(pan * 12)) : 0;
-            int itdr = pan < 0 ? Math.Min(16, (int)(-pan * 12)) : 0;
+            float signedItd = ItdSamples(pan, sampleRate);
+            float delayL = Math.Max(0f, signedItd);
+            float delayR = Math.Max(0f, -signedItd);
             float lpDir = 0f;
             for (int i = 0; i < n; i++)
             {
                 lpDir += airLpAlpha * (monoDrySource[i] - lpDir);
-                if (i + itdl < outLen) left[i + itdl] += lpDir * directGainL;
-                if (i + itdr < outLen) right[i + itdr] += lpDir * directGainR;
+                AddFractionallyDelayed(left, i, delayL, lpDir * directGainL);
+                AddFractionallyDelayed(right, i, delayR, lpDir * directGainR);
             }
 
             float wallReflect = MathEx.Clamp(1.0f - room.Absorption, 0.12f, 0.92f);
@@ -155,6 +163,178 @@ namespace PhysSE.Core
             return stereoOut;
         }
 
+        private static void AddFractionallyDelayed(float[] target, int sourceFrame, float delaySamples, float sample)
+        {
+            int delayFrames = (int)delaySamples;
+            float fraction = delaySamples - delayFrames;
+            int index = sourceFrame + delayFrames;
+            if (index < target.Length)
+                target[index] += sample * (1f - fraction);
+            if (fraction > 0f && index + 1 < target.Length)
+                target[index + 1] += sample * fraction;
+        }
+
+        /// <summary>
+        /// Opt-in contact renderer: independent direct/early paths for fixed emissions,
+        /// with one shared diffuse tail. The caller reuses its dry scratch buffer.
+        /// </summary>
+        internal sealed class ContactEmissionMixer
+        {
+            private readonly int _sampleRate;
+            private readonly int _dryFrames;
+            private readonly MicrophoneParams _mic;
+            private readonly RoomParams _room;
+            private readonly bool _stereo;
+            private readonly bool _wet;
+            private readonly Vec3 _micRight;
+            private readonly float[] _left;
+            private readonly float[] _right;
+            private readonly float[] _send;
+            private readonly CavityResonator _cavity;
+            private readonly int _cavityTailFrames;
+            private int _lastArrivalFrame;
+
+            internal ContactEmissionMixer(int sampleRate, int dryFrames, MicrophoneParams mic, RoomParams room,
+                bool forceMonoDry, CavityParams cavity, float resonanceSuppression)
+            {
+                _sampleRate = sampleRate;
+                _dryFrames = dryFrames;
+                _mic = mic;
+                _room = room;
+                _stereo = !forceMonoDry && mic.StereoWidth > 0.02f;
+                _wet = !forceMonoDry && room.EnableReverb;
+                float yaw = mic.YawDeg * (float)(Math.PI / 180.0);
+                _micRight = new Vec3((float)Math.Cos(yaw), 0f, -(float)Math.Sin(yaw));
+
+                int maxFrames = Math.Max(dryFrames, 20 * sampleRate);
+                AudioProcessor.ValidatePcmBufferBudget(maxFrames, 5, AudioProcessor.MaxPcmBudgetBytes, "Contact emission spatialization");
+                _left = new float[maxFrames];
+                _right = _stereo || _wet ? new float[maxFrames] : null;
+                _send = _wet ? new float[maxFrames] : null;
+                if (cavity != null && cavity.LengthM > CavityResonator.BypassLengthThresholdM)
+                {
+                    _cavity = new CavityResonator(cavity, sampleRate, resonanceSuppression);
+                    _cavityTailFrames = (int)Math.Ceiling(CavityResonator.EstimateTailSec(cavity, resonanceSuppression) * sampleRate);
+                }
+            }
+
+            internal void MixAndClear(float[] dry, float startSec, Vec3 position)
+            {
+                // Synthesizers preserve natural time and emit no samples before their event.
+                // Scan once and reuse the buffer instead of allocating a scene-sized WAV per event.
+                int start = MathEx.Clamp((int)(startSec * _sampleRate), 0, dry.Length - 1);
+                int stop = dry.Length;
+                while (stop > start && dry[stop - 1] == 0f)
+                    stop--;
+                if (stop == start) return;
+
+                if (_cavity != null && _cavity.IsActive)
+                {
+                    stop = Math.Min(dry.Length, stop + _cavityTailFrames);
+                    _cavity.Reset();
+                    _cavity.ProcessBuffer(dry.AsSpan(start, stop - start));
+                }
+
+                Vec3 toSource = position - _mic.Position;
+                float dist = Math.Max(0.25f, toSource.Length);
+                float gain = MathEx.Clamp(1.35f / (0.65f + dist), 0.12f, 1.6f);
+                float alpha = MathEx.Clamp(1f - dist * 0.03f, 0.35f, 0.98f);
+                MixPath(dry, start, stop, toSource, gain, alpha, 0.9f, direct: true);
+
+                if (_wet)
+                {
+                    float halfW = Math.Max(1f, _room.Dimensions.X * 0.5f);
+                    float ceilY = Math.Max(1.5f, _room.Dimensions.Y);
+                    float halfD = Math.Max(1f, _room.Dimensions.Z * 0.5f);
+                    float reflection = MathEx.Clamp(1f - _room.Absorption, 0.12f, 0.92f) * 0.52f;
+                    for (int wall = 0; wall < 6; wall++)
+                    {
+                        Vec3 image = wall switch
+                        {
+                            0 => new Vec3(-2f * halfW - position.X, position.Y, position.Z),
+                            1 => new Vec3(2f * halfW - position.X, position.Y, position.Z),
+                            2 => new Vec3(position.X, -position.Y, position.Z),
+                            3 => new Vec3(position.X, 2f * ceilY - position.Y, position.Z),
+                            4 => new Vec3(position.X, position.Y, -2f * halfD - position.Z),
+                            _ => new Vec3(position.X, position.Y, 2f * halfD - position.Z),
+                        };
+                        Vec3 fromMic = image - _mic.Position;
+                        float reflectedGain = reflection * MathEx.Clamp(1.1f / (0.8f + fromMic.Length), 0.03f, 0.55f);
+                        MixPath(dry, start, stop, fromMic, reflectedGain, 0.55f, 0.95f, direct: false);
+                    }
+                }
+
+                Array.Clear(dry, start, stop - start);
+            }
+
+            private void MixPath(float[] dry, int start, int stop, Vec3 fromMic, float gain, float alpha, float panLimit, bool direct)
+            {
+                float pathDelay = MathEx.Sanitize(fromMic.Length * (_sampleRate / SpeedOfSound), _left.Length);
+                if (pathDelay >= _left.Length - start) return;
+                float pan = _stereo ? MathEx.Clamp(Vec3.Dot(fromMic.Normalized, _micRight) * _mic.StereoWidth, -panLimit, panLimit) : 0f;
+                float gainL = _stereo ? gain * (float)Math.Sqrt(0.5f * (1f - pan)) : gain;
+                float gainR = _stereo ? gain * (float)Math.Sqrt(0.5f * (1f + pan)) : gain;
+                float itd = direct && _wet ? ItdSamples(pan, _sampleRate) : 0f;
+                float delayL = pathDelay + Math.Max(0f, itd);
+                float delayR = pathDelay + Math.Max(0f, -itd);
+                float lp = 0f;
+                int filterTail = Math.Min((int)(0.02f * _sampleRate), 160);
+                int end = Math.Min(stop + filterTail, _left.Length - (int)pathDelay);
+                for (int i = start; i < end; i++)
+                {
+                    float input = i < stop ? dry[i] : 0f;
+                    lp += alpha * (input - lp);
+                    AddFractionallyDelayed(_left, i, delayL, lp * gainL);
+                    if (_right != null)
+                        AddFractionallyDelayed(_right, i, delayR, lp * gainR);
+                    if (direct && _wet && i < stop)
+                        AddFractionallyDelayed(_send, i, pathDelay, input);
+                }
+
+                _lastArrivalFrame = Math.Max(_lastArrivalFrame,
+                    Math.Min(_left.Length, end + (int)Math.Ceiling(Math.Max(delayL, delayR))));
+            }
+
+            internal float[] Finish(out int channels)
+            {
+                int frames = Math.Max(_lastArrivalFrame, _dryFrames);
+                if (_wet)
+                {
+                    float w = Math.Max(1.5f, _room.Dimensions.X);
+                    float h = Math.Max(1.5f, _room.Dimensions.Y);
+                    float d = Math.Max(1.5f, _room.Dimensions.Z);
+                    float area = 2f * (w * h + h * d + w * d);
+                    float rt60 = MathEx.Clamp(0.161f * w * h * d / Math.Max(1f, area * Math.Max(0.06f, _room.Absorption)), 0.18f, 2.8f);
+                    int tailFrames = (int)((rt60 * 1.3f + 0.18f) * _sampleRate);
+                    frames = Math.Min(_left.Length, Math.Max(_dryFrames, _lastArrivalFrame + tailFrames));
+                    ApplyFdnReverb(_send, _left, _right, _sampleRate, rt60,
+                        MathEx.Clamp(1f - _room.Absorption, 0.12f, 0.92f) * 0.36f,
+                        (w + h + d) / 15f, _room.Absorption, frames);
+                }
+
+                channels = _stereo ? 2 : 1;
+                float[] output = new float[frames * channels];
+                if (_stereo)
+                {
+                    for (int i = 0; i < frames; i++)
+                    {
+                        output[i * 2] = _left[i];
+                        output[i * 2 + 1] = _right[i];
+                    }
+                }
+                else if (_wet)
+                {
+                    for (int i = 0; i < frames; i++)
+                        output[i] = (_left[i] + _right[i]) * 0.5f;
+                }
+                else
+                {
+                    Array.Copy(_left, output, frames);
+                }
+                return output;
+            }
+        }
+
         private static void ApplyFdnReverb(
             float[] dryInput,
             float[] leftOut,
@@ -163,7 +343,8 @@ namespace PhysSE.Core
             float rt60,
             float wetMix,
             float roomScale,
-            float absorption)
+            float absorption,
+            int frameCount = -1)
         {
             float scale = MathEx.Clamp(roomScale, 0.5f, 2.2f);
             int[] baseDelays =
@@ -188,7 +369,7 @@ namespace PhysSE.Core
             }
 
             int dryLen = dryInput.Length;
-            int outLen = leftOut.Length;
+            int outLen = frameCount >= 0 ? frameCount : leftOut.Length;
             const float norm = 0.5f; // 4x4 Hadamard 正規化係数 1/sqrt(4) = 0.5
 
             for (int i = 0; i < outLen; i++)

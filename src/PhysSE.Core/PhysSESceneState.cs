@@ -202,6 +202,12 @@ namespace PhysSE.Core
         public float VortexMix = 1.0f;
         /// <summary>低域風圧バフェッティング（突風ピーク時のボフッ/ゴォォ）の配合量 (0.0〜1.0)。他を0で単体生成可。</summary>
         public float BuffetingMix = 1.0f;
+        /// <summary>葉のざわめきを加える量。0 は従来の風音合成。</summary>
+        public float LeafRustleMix = 0f;
+        public float LeafSizeMm = 65f;
+        public float LeafDensity = 0.55f;
+        /// <summary>連続的な渦音を使用する。false は従来の間欠的な渦音。</summary>
+        public bool SmoothVortex = false;
 
         public AirWindParams Clone()
         {
@@ -214,7 +220,11 @@ namespace PhysSE.Core
                 GustIntensity = GustIntensity,
                 GustBodyMix = GustBodyMix,
                 VortexMix = VortexMix,
-                BuffetingMix = BuffetingMix
+                BuffetingMix = BuffetingMix,
+                LeafRustleMix = LeafRustleMix,
+                LeafSizeMm = LeafSizeMm,
+                LeafDensity = LeafDensity,
+                SmoothVortex = SmoothVortex
             };
         }
     }
@@ -383,6 +393,8 @@ namespace PhysSE.Core
         public float WaterDepth = 0.25f;
         /// <summary>薄肉中空構造の肉厚 (m)。0以下のときは中実ソリッドとして質量算出する。</summary>
         public float WallThicknessM = 0f;
+        /// <summary>薄い長方形板の共鳴モデル。null は従来の共鳴。</summary>
+        public PlateResonanceSettings PlateResonance = null;
         /// <summary>固定物（床・壁・水面など動かない側）。</summary>
         public bool IsStatic;
 
@@ -516,6 +528,7 @@ namespace PhysSE.Core
                 Roughness = Roughness,
                 Unevenness = Unevenness,
                 WaterDepth = WaterDepth,
+                PlateResonance = PlateResonance,
                 IsStatic = IsStatic
             };
         }
@@ -573,6 +586,10 @@ namespace PhysSE.Core
         public bool EnableImpact = true;
         public bool EnableFriction = false;
         public bool EnableDebrisOrSplash = true;
+        /// <summary>形状と軌道に基づく最初の接触のみを扱う。false は従来の音響用近似。</summary>
+        public bool StrictContacts = false;
+        /// <summary>各音源イベントの位置を使って立体音響を計算する。</summary>
+        public bool SpatializeEmissions = false;
         /// <summary>破片・水しぶきの量 (0.0〜1.0)。</summary>
         public float DebrisAmount = 0.6f;
         /// <summary>物体が擦れて移動する長さ [秒] (0.08〜3.0)。録音長とは独立。</summary>
@@ -605,6 +622,8 @@ namespace PhysSE.Core
                 EnableImpact = EnableImpact,
                 EnableFriction = EnableFriction,
                 EnableDebrisOrSplash = EnableDebrisOrSplash,
+                StrictContacts = StrictContacts,
+                SpatializeEmissions = SpatializeEmissions,
                 DebrisAmount = DebrisAmount,
                 SlideDurationSec = SlideDurationSec,
                 DurationSec = DurationSec,
@@ -674,6 +693,7 @@ namespace PhysSE.Core
         public CavityParams Cavity = new CavityParams();
         public CombustionParams Combustion = new CombustionParams();
         public AirWindParams AirWind = new AirWindParams();
+        public FlowingWaterParams FlowingWater = new FlowingWaterParams();
         public PaperSheetParams PaperSheet = new PaperSheetParams();
         public SpringRatchetParams SpringRatchet = new SpringRatchetParams();
         public SizzleCutParams SizzleCut = new SizzleCutParams();
@@ -698,6 +718,7 @@ namespace PhysSE.Core
                 Cavity = (Cavity ?? new CavityParams()).Clone(),
                 Combustion = (Combustion ?? new CombustionParams()).Clone(),
                 AirWind = (AirWind ?? new AirWindParams()).Clone(),
+                FlowingWater = (FlowingWater ?? new FlowingWaterParams()).Clone(),
                 PaperSheet = (PaperSheet ?? new PaperSheetParams()).Clone(),
                 SpringRatchet = (SpringRatchet ?? new SpringRatchetParams()).Clone(),
                 SizzleCut = (SizzleCut ?? new SizzleCutParams()).Clone(),

@@ -29,7 +29,7 @@ namespace PhysSE.Core
     /// </summary>
     public static class DynamicMicrophoneProcessor
     {
-        private const float SpeedOfSound = 343.0f;
+        private const float SpeedOfSound = RoomAcousticsProcessor.SpeedOfSound;
 
         public static float[] ProcessWithTrajectory(
             float[] dryMono,
@@ -86,7 +86,7 @@ namespace PhysSE.Core
 
             // 基準時刻 t=0 における音源-マイク間距離（絶対オフセットを相殺し相対遅延でドップラーを適用）
             SampleAtTime(samples, 0f, 0, out Vec3 initPos, out _, out _, out _);
-            float initialDist = Math.Max(0.25f, (sourcePosition - initPos).Length);
+            float initialDist = (sourcePosition - initPos).Length;
 
             bool enableReverb = safeRoom.EnableReverb && !forceMonoDry;
             if (!enableReverb)
@@ -114,7 +114,7 @@ namespace PhysSE.Core
                     float airLpAlpha = MathEx.Clamp(1.0f - dist * 0.03f, 0.35f, 0.98f);
 
                     // 移動速度に応じた微小ドップラー（相対伝播遅延の分数ディレイ補間）
-                    float delaySamples = ((dist - initialDist) / SpeedOfSound) * safeSampleRate;
+                    float delaySamples = ((toSource.Length - initialDist) / SpeedOfSound) * safeSampleRate;
                     float readPos = i - delaySamples;
                     float delayed = ReadCubicInterpolated(dryMono, readPos);
 
@@ -151,8 +151,32 @@ namespace PhysSE.Core
             }
 
             float rtTailSec = rt60 * (78.0f / 60.0f) + 0.18f;
+            float halfW = Math.Max(1.0f, safeRoom.Dimensions.X * 0.5f);
+            float ceilY = Math.Max(1.5f, safeRoom.Dimensions.Y);
+            float halfD = Math.Max(1.0f, safeRoom.Dimensions.Z * 0.5f);
+            Vec3[] images =
+            {
+                new Vec3(-2f * halfW - sourcePosition.X, sourcePosition.Y, sourcePosition.Z),
+                new Vec3( 2f * halfW - sourcePosition.X, sourcePosition.Y, sourcePosition.Z),
+                new Vec3(sourcePosition.X, -sourcePosition.Y, sourcePosition.Z),
+                new Vec3(sourcePosition.X, 2f * ceilY - sourcePosition.Y, sourcePosition.Z),
+                new Vec3(sourcePosition.X, sourcePosition.Y, -2f * halfD - sourcePosition.Z),
+                new Vec3(sourcePosition.X, sourcePosition.Y,  2f * halfD - sourcePosition.Z)
+            };
+
+            // The maximum distance from a fixed image source along a straight
+            // segment is at an endpoint. Budget for the actual longest path,
+            // including the floor in tall rooms, rather than a fixed 120 ms.
+            float longestImageDist = initialDist;
+            foreach (Vec3 image in images)
+            {
+                foreach (MicrophoneTrajectorySample sample in samples)
+                    longestImageDist = Math.Max(longestImageDist, (image - sample.Position).Length);
+            }
+            float longestDelaySec = MathEx.Clamp((longestImageDist - initialDist) / SpeedOfSound, 0f, 20f);
             int maxAllowedSamples = Math.Max(n, (int)(20.0f * safeSampleRate));
-            int outLen = Math.Min(maxAllowedSamples, Math.Max(n, lastDryActive + (int)(rtTailSec * safeSampleRate)));
+            int longestDelayFrames = (int)Math.Ceiling(longestDelaySec * safeSampleRate);
+            int outLen = Math.Min(maxAllowedSamples, longestDelayFrames + Math.Max(n, lastDryActive + (int)(rtTailSec * safeSampleRate)));
 
             float[] left = new float[outLen];
             float[] right = new float[outLen];
@@ -168,12 +192,8 @@ namespace PhysSE.Core
 
                 Vec3 toSource = sourcePosition - micPos;
                 float dist = Math.Max(0.25f, toSource.Length);
-                float delaySamples = ((dist - initialDist) / SpeedOfSound) * safeSampleRate;
+                float delaySamples = ((toSource.Length - initialDist) / SpeedOfSound) * safeSampleRate;
                 float baseReadPos = i - delaySamples;
-
-                // 音源終端を過ぎたら直接音ループを終了（距離拡大で遅延している分は追従）
-                if (baseReadPos >= n + 16f && i >= n)
-                    break;
 
                 float directGain = MathEx.Clamp(1.35f / (0.65f + dist), 0.12f, 1.6f);
                 float yawRad = (float)(yawDeg * Math.PI / 180.0);
@@ -186,11 +206,9 @@ namespace PhysSE.Core
 
                 if (useStereo)
                 {
-                    float itdL = pan > 0f ? Math.Min(16f, pan * 12f) : 0f;
-                    float itdR = pan < 0f ? Math.Min(16f, -pan * 12f) : 0f;
-
-                    float rawL = ReadCubicInterpolated(dryMono, baseReadPos - itdL);
-                    float rawR = ReadCubicInterpolated(dryMono, baseReadPos - itdR);
+                    float signedItd = RoomAcousticsProcessor.ItdSamples(pan, safeSampleRate);
+                    float rawL = ReadCubicInterpolated(dryMono, baseReadPos - Math.Max(0f, signedItd));
+                    float rawR = ReadCubicInterpolated(dryMono, baseReadPos - Math.Max(0f, -signedItd));
 
                     lpDir += airLpAlpha * (rawL - lpDir);
                     lpDirR += airLpAlpha * (rawR - lpDirR);
@@ -209,42 +227,30 @@ namespace PhysSE.Core
 
             // 2. 6面鏡像法 1次初期反射（軌跡追従）
             float wallReflect = MathEx.Clamp(1.0f - safeRoom.Absorption, 0.12f, 0.92f);
-            float halfW = Math.Max(1.0f, safeRoom.Dimensions.X * 0.5f);
-            float ceilY = Math.Max(1.5f, safeRoom.Dimensions.Y);
-            float halfD = Math.Max(1.0f, safeRoom.Dimensions.Z * 0.5f);
-
-            Vec3[] images =
-            {
-                new Vec3(-2f * halfW - sourcePosition.X, sourcePosition.Y, sourcePosition.Z), // 左壁
-                new Vec3( 2f * halfW - sourcePosition.X, sourcePosition.Y, sourcePosition.Z), // 右壁
-                new Vec3(sourcePosition.X, -sourcePosition.Y, sourcePosition.Z),               // 床 (y=0)
-                new Vec3(sourcePosition.X, 2f * ceilY - sourcePosition.Y, sourcePosition.Z),   // 天井
-                new Vec3(sourcePosition.X, sourcePosition.Y, -2f * halfD - sourcePosition.Z), // 手前壁
-                new Vec3(sourcePosition.X, sourcePosition.Y,  2f * halfD - sourcePosition.Z)  // 奥壁
-            };
 
             for (int k = 0; k < images.Length; k++)
             {
                 float refLp = 0f;
                 int refSegHint = 0;
-                int refEnd = Math.Min(outLen, n + (int)(0.12f * safeSampleRate));
+                int refEnd = Math.Min(outLen, n + longestDelayFrames + (int)(0.02f * safeSampleRate));
 
                 for (int i = 0; i < refEnd; i++)
                 {
                     float tSec = (float)i / safeSampleRate;
                     refSegHint = SampleAtTime(samples, tSec, refSegHint, out Vec3 micPos, out float yawDeg, out _, out _);
 
-                    float directDist = Math.Max(0.25f, (sourcePosition - micPos).Length);
                     Vec3 imgToMic = images[k] - micPos;
-                    float imgDist = Math.Max(directDist + 0.3f, imgToMic.Length);
+                    float imgDist = imgToMic.Length;
 
-                    float relDelaySamples = Math.Max(1f, ((imgDist - initialDist) / SpeedOfSound) * safeSampleRate);
-                    float readPos = i - relDelaySamples;
-                    if (readPos < -1f) continue;
-                    if (readPos >= n + 16f && i >= n) break;
-
+                    // Reference the same direct path at t=0 in both branches.
+                    // A moving receiver can shorten even the reflected path
+                    // below that reference; a signed offset must be retained.
+                    double delaySamples = ((double)imgDist - initialDist) / SpeedOfSound * safeSampleRate;
+                    float readPos = (float)(i - delaySamples);
                     float src = ReadCubicInterpolated(dryMono, readPos);
                     refLp += 0.55f * (src - refLp);
+                    if (src == 0f && Math.Abs(refLp) < 1e-12f)
+                        continue;
 
                     float refGain = wallReflect * MathEx.Clamp(1.1f / (0.8f + imgDist), 0.03f, 0.55f) * 0.52f;
                     float yawRad = (float)(yawDeg * Math.PI / 180.0);

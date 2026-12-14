@@ -25,3 +25,17 @@ jobs:
 
       - name: Build Solution (Release)
         run: dotnet build PhysSE.sln -c Release --nologo
+
+      - name: Setup Python for benchmark tests
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Verify benchmark parser and baseline behavior
+        run: python -B -m unittest discover -s tools/tests -v
+
+      - name: Run engine smoke checks
+        run: dotnet run --project tools/physics_smoke/PhysicsSmoke.csproj --configuration Release
+
+      - name: Exercise the MCP schema, renderer and analyzer
+        run: python -B tools/physics_smoke/mcp_smoke.py src/PhysSE.McpServer/bin/Release/net10.0/PhysSE.McpServer.dll

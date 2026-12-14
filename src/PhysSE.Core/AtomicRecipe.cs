@@ -66,9 +66,9 @@ namespace PhysSE.Core
 
         /// <summary>アタック／接触時間 [ms]（負値で各プリミティブ既定・物理自動算出）。</summary>
         public float AttackMs = -1f;
-        /// <summary>減衰時間定数 [ms]（GrainBurst では 1 粒の長さ [ms]、負値で各プリミティブ既定・物理自動算出）。</summary>
+        /// <summary>減衰時間定数 [ms]（GrainBurst では 1 粒の長さ、HardClick では AttackMs 省略時の接触時間の基準、負値で自動）。</summary>
         public float DecayMs = -1f;
-        /// <summary>フィルタ Q / 共鳴鋭さ (0.4〜32.0、負値で各プリミティブ既定)。</summary>
+        /// <summary>フィルタ Q / 共鳴鋭さ (0.4〜32.0、負値で既定)。ModalBody では減衰時間倍率（Q=1.4 が従来値）。</summary>
         public float Q = -1f;
 
         /// <summary>非調和度 (0.0=調和倍音, 0.5=板・木, 1.0=金属鐘・結晶 / TonalOsc では FM 比、負値で各プリミティブ既定)。</summary>
@@ -105,8 +105,16 @@ namespace PhysSE.Core
         public float SizeAMm = -1f;
         /// <summary>物体Bの代表サイズ [mm] (1〜3000、負値で各プリミティブ既定)。</summary>
         public float SizeBMm = -1f;
-        /// <summary>物体B（筐体・シェル・板）の実効壁厚・板厚 [mm] (0.2〜500、負値で形状とサイズから自動推定)。</summary>
+        /// <summary>従来の実効壁厚・板厚 [mm]。MaterialImpact での従来の A 側自動推定を含め互換性のため保持。</summary>
         public float WallThicknessMm = -1f;
+        /// <summary>MaterialImpact の移動体 A (Box/Cylinder) の実効壁厚 [mm] (0.2〜500)。</summary>
+        public float WallThicknessAMm = -1f;
+        /// <summary>固定側 B の実効壁厚 [mm] (0.2〜500)。明示時は従来の WallThicknessMm より優先。</summary>
+        public float WallThicknessBMm = -1f;
+
+        internal bool HasExplicitWallA => MathEx.IsFinite(WallThicknessAMm) && WallThicknessAMm > 0f;
+        internal bool HasExplicitWallB => MathEx.IsFinite(WallThicknessBMm) && WallThicknessBMm > 0f;
+        internal float EffectiveWallThicknessB => HasExplicitWallB ? WallThicknessBMm : WallThicknessMm;
         /// <summary>初速または衝突相対速度 [m/s]（負値で各プリミティブ既定）。</summary>
         public float SpeedMs = -1f;
         /// <summary>運動終了時の終端相対速度 [m/s]（負値で SpeedMs 一定）。</summary>
@@ -148,6 +156,8 @@ namespace PhysSE.Core
                 SizeAMm = SizeAMm,
                 SizeBMm = SizeBMm,
                 WallThicknessMm = WallThicknessMm,
+                WallThicknessAMm = WallThicknessAMm,
+                WallThicknessBMm = WallThicknessBMm,
                 SpeedMs = SpeedMs,
                 SpeedEndMs = SpeedEndMs,
                 NormalLoad = NormalLoad,
@@ -192,6 +202,8 @@ namespace PhysSE.Core
         public bool TrimSilence = true;
 
         public List<AtomicLayer> Layers = new List<AtomicLayer>();
+        /// <summary>Optional position-driven slider; independent from manually timed layers.</summary>
+        public MechanismMotionRecipe SliderMotion;
 
         public AtomicRecipe Clone()
         {
@@ -211,7 +223,8 @@ namespace PhysSE.Core
                 AutoNormalize = AutoNormalize,
                 TargetPeakDb = TargetPeakDb,
                 TrimSilence = TrimSilence,
-                Layers = new List<AtomicLayer>()
+                Layers = new List<AtomicLayer>(),
+                SliderMotion = SliderMotion?.Clone()
             };
 
             if (Layers != null)

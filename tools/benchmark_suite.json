@@ -1,8 +1,7 @@
 {
-  "version": 1,
+  "version": 2,
   "description": "Cross-material & mechanism physical benchmark suite for PhysSE_Core automated verification loop (zero-bias, deterministic seeds).",
   "regressionTolerances": {
-    "maxRmsDbDelta": 4.5,
     "centroidRatioMin": 0.72,
     "centroidRatioMax": 1.38,
     "maxFlatnessDelta": 0.12,

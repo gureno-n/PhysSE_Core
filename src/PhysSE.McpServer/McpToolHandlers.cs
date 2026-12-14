@@ -169,7 +169,19 @@ namespace PhysSE.McpServer
                         windSpeedStartMs = new { min = 0.5f, max = 100.0f, unit = "m/s" },
                         windSpeedEndMs = new { min = 0.5f, max = 100.0f, unit = "m/s" },
                         obstacleSizeMm = new { min = 1.0f, max = 5000.0f, unit = "mm" },
-                        turbulence = new { min = 0.0f, max = 1.0f }
+                        turbulence = new { min = 0.0f, max = 1.0f },
+                        leafRustleMix = new { min = 0.0f, max = 1.0f, defaultValue = 0f },
+                        leafSizeMm = new { min = 8.0f, max = 250.0f, defaultValue = 65f, unit = "mm" },
+                        leafDensity = new { min = 0.0f, max = 1.0f, defaultValue = 0.55f },
+                        smoothVortex = new { defaultValue = false }
+                    },
+                    flowingWaterRanges = new
+                    {
+                        flowSpeedMs = new { min = 0f, max = 8f, defaultValue = 0.85f, unit = "m/s" },
+                        waterDepthM = new { min = 0.002f, max = 3f, defaultValue = 0.12f, unit = "m" },
+                        slopeDeg = new { min = 0f, max = 45f, defaultValue = 4f, unit = "degrees" },
+                        bedRoughnessM = new { min = 0f, max = 0.5f, defaultValue = 0.025f, unit = "m" },
+                        aeration = new { min = 0f, max = 1f, defaultValue = 0.35f }
                     },
                     processAudioOperations = Enum.GetNames(typeof(AudioOpType)),
                     scatterModes = new[] { "Poisson", "GranularLoop" },
@@ -183,6 +195,9 @@ namespace PhysSE.McpServer
                         waterDepth = "waterDepth [m] は Water / WaterPool 用の水深（0.001-0.025m で浅水膜・浅水たまり、0.03m+ で深水）。",
                         floorSync = "room.enableFloor=true のとき y=0 に bodyB と同素材の物理床を配置。",
                         collisionAim = "scene.aimAtBodyB=true を指定すると bodyA の速度ベクトルを bodyB 方向へ向ける。",
+                        strictContacts = "simulation.strictContacts=true は形状に基づく最初の接触のみを計算します。aimAtBodyB は併用できません。",
+                        spatializeEmissions = "simulation.spatializeEmissions=true は接触音イベントの位置を立体音響処理に使用します。",
+                        plateResonance = "bodyA/bodyB.plateResonance は薄い長方形板の共鳴モデルです。shape=Plate、非液体素材、X/Y/Z 寸法の明示が必要です。",
                         usagePreset = "export.usagePreset=VRChatSpatialMonoDry は room.enableReverb=false / microphone.stereoWidth=0 を適用。ステレオ・リバーブ付き出力は StandaloneStereoWet または Custom。"
                     },
                     mcpLimits = new
@@ -1113,17 +1128,6 @@ namespace PhysSE.McpServer
                 throw new ArgumentException(
                     "物理現象 'atomic_recipe' は generate_material ではなく専用ツール 'synthesize_recipe' を使用してください。");
             }
-            if (phenomenon == PhenomenonId.FlowingWater)
-            {
-                var supported = new List<string>();
-                for (int i = 0; i < PhysSEEngine.PhenomenaCatalog.Count; i++)
-                {
-                    if (PhysSEEngine.PhenomenaCatalog[i].SupportsGenerateMaterial)
-                        supported.Add($"'{PhysSEEngine.PhenomenaCatalog[i].SnakeCaseId}'");
-                }
-                throw new NotSupportedException(
-                    $"物理現象 'flowing_water' は将来の PhysSE.Core 拡張向け予約枠であり未実装です。現在 generate_material で対応している phenomenon は {string.Join(", ", supported)} です。");
-            }
             PhysSEEngine.ValidateRenderablePhenomenon(phenomenon);
         }
 
@@ -1353,8 +1357,6 @@ namespace PhysSE.McpServer
                 throw new ArgumentException("必須パラメータ 'recipe' が指定されていません。");
 
             AtomicRecipe recipe = JsonCodec.ParseAtomicRecipe(recipeEl);
-            if (recipe.Layers == null || recipe.Layers.Count == 0)
-                throw new ArgumentException("'recipe.layers' には 1 つ以上の原子プリミティブレイヤーが必要です。");
 
             WavBitDepth bitDepth = WavBitDepth.Pcm16;
             if (JsonCodec.TryGetProp(args, "bitDepth", out var bdEl) && JsonCodec.TryGetInt(bdEl, out int bdv))

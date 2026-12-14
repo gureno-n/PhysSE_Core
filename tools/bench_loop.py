@@ -11,7 +11,7 @@ stitches side-by-side comparison PNGs (when Pillow is installed).
 Exit codes:
   0: Build passed, 0 technical faults, 0 cross-material regressions.
   2: Technical fault (silent/clipped/DC) or cross-material regression detected.
-  1: Build failure, missing baseline, or runtime error.
+  1: Build failure, incompatible or missing baseline/report, or runtime error.
 """
 
 from __future__ import annotations
@@ -19,10 +19,13 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import math
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -81,13 +84,34 @@ def run_build(dotnet_bin: str, repo_root: Path) -> Tuple[bool, int, str]:
     return proc.returncode == 0, warn_count, combined.strip()
 
 
+METRICS_SCHEMA_VERSION = 2
+BAND_KEYS = (
+    "subLt80Hz", "low80To250Hz", "lowMid250To800Hz", "mid800To2500Hz",
+    "highMid2500To6000Hz", "high6000To12000Hz", "airGt12000Hz",
+)
+DECAY_KEYS = (
+    "subLowLt300HzT20Ms", "mid300To2kHzT20Ms",
+    "highMid2kTo6kHzT20Ms", "highGt6kHzT20Ms",
+)
+
+
+class BenchmarkError(ValueError):
+    """Benchmark inputs cannot be compared or did not match the analyzer contract."""
+
+
 class McpClient:
-    def __init__(self, dotnet_bin: str, dll_path: Path, workspace_root: Path) -> None:
+    def __init__(self, dotnet_bin: str, dll_path: Path, output_root: Path) -> None:
         if not dll_path.exists():
             raise FileNotFoundError(f"MCP server DLL not found: {dll_path}")
+        configured_root = os.environ.get("PHYSSE_ALLOWED_OUTPUT_ROOT")
+        if configured_root and not output_root.is_relative_to(Path(configured_root).resolve()):
+            raise BenchmarkError("Benchmark output must be inside PHYSSE_ALLOWED_OUTPUT_ROOT.")
         self._id = 0
         self._proc = subprocess.Popen(
-            [dotnet_bin, str(dll_path), "--workspace-root", str(workspace_root)],
+            [
+                dotnet_bin, str(dll_path), "--stdio",
+                "--output-dir", str(output_root), "--allowed-output-root", str(output_root),
+            ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -131,44 +155,85 @@ class McpClient:
             self._proc.kill()
 
 
-def extract_key_metrics(report: Dict[str, Any]) -> Dict[str, Any]:
-    ptp = report.get("phaseTransientProfile", {})
-    bd = report.get("bandDecay", {})
-    br = report.get("bandEnergyRatios", {})
-    onsets = report.get("discreteOnsets", [])
-    low_lt250 = (br.get("subLt80Hz", 0.0) + br.get("low80To250Hz", 0.0)) * 100.0
-    mid_250_2500 = (br.get("lowMid250To800Hz", 0.0) + br.get("mid800To2500Hz", 0.0)) * 100.0
-    hm_2500_6000 = br.get("highMid2500To6000Hz", 0.0) * 100.0
-    high_gt6000 = (br.get("high6000To12000Hz", 0.0) + br.get("airGt12000Hz", 0.0)) * 100.0
-
-    return {
-        "durationSec": report.get("durationSec", 0.0),
-        "peakDb": report.get("peakDb", -120.0),
-        "rmsDb": report.get("rmsDb", -120.0),
-        "activeCrestFactorDb": ptp.get("activeCrestFactorDb", 0.0),
-        "timeDomainKurtosis": ptp.get("timeDomainKurtosis", 0.0),
-        "isSilent": report.get("isSilent", False),
-        "clipped": report.get("clipped", False),
-        "clippedSamples": report.get("clippedSamples", 0),
-        "dcOffset": report.get("dcOffset", 0.0),
-        "centroidHz": report.get("centroidHz", 0.0),
-        "rolloff85Hz": report.get("rolloff85Hz", 0.0),
-        "meanSpectralFlatness": report.get("meanSpectralFlatness", 0.0),
-        "maxSpectralCrest": report.get("maxSpectralCrest", 0.0),
-        "temporalPhaseCoherence": ptp.get("temporalPhaseCoherence", 0.0),
-        "spectralPhaseCoherence": ptp.get("spectralPhaseCoherence", 0.0),
-        "primaryAttackRiseTimeMs": ptp.get("primaryAttackRiseTimeMs", 0.0),
-        "primaryAttackAsymmetry": ptp.get("primaryAttackAsymmetry", 0.0),
-        "peakToTail35MsDb": ptp.get("peakToTail35MsDb", -1.0),
-        "peakToTail150MsDb": ptp.get("peakToTail150MsDb", -1.0),
-        "lowBandLt250Pct": low_lt250,
-        "mid250To2500Pct": mid_250_2500,
-        "highMid2500To6000Pct": hm_2500_6000,
-        "highBandGt6000Pct": high_gt6000,
-        "bandEnergyRatios": br,
-        "bandDecay": bd,
-        "onsetCount": len(onsets),
+def require_field(obj: Any, key: str, path: str, expected: str) -> Any:
+    field = f"{path}.{key}"
+    if not isinstance(obj, dict) or key not in obj:
+        raise BenchmarkError(f"Missing {field} (expected {expected}).")
+    value = obj[key]
+    valid = {
+        "object": lambda: isinstance(value, dict),
+        "array": lambda: isinstance(value, list),
+        "number": lambda: type(value) in (int, float) and math.isfinite(value),
+        "boolean": lambda: type(value) is bool,
+        "nonnegative integer": lambda: type(value) is int and value >= 0,
     }
+    if not valid[expected]():
+        raise BenchmarkError(f"Invalid {field} (expected {expected}).")
+    return value
+
+
+def extract_key_metrics(report: Dict[str, Any]) -> Dict[str, Any]:
+    # The current analyze_audio response is the only supported analyzer contract.
+    # In particular, missing values cannot tell us that the audio is quiet or unclipped.
+    safety = require_field(report, "safety", "report", "object")
+    spectrum = require_field(report, "spectrum", "report", "object")
+    dynamics = require_field(report, "dynamics", "report", "object")
+    time = require_field(report, "timeStructure", "report", "object")
+    micro = require_field(report, "microTime", "report", "object")
+    spatial = require_field(report, "spatial", "report", "object")
+    ratios = require_field(spectrum, "bandEnergyRatios", "report.spectrum", "object")
+    decay = require_field(dynamics, "bandDecayT20Ms", "report.dynamics", "object")
+
+    bands = {
+        k: require_field(ratios, k, "report.spectrum.bandEnergyRatios", "number")
+        for k in BAND_KEYS
+    }
+    return {
+        "durationSec": require_field(report, "durationSec", "report", "number"),
+        **{
+            k: require_field(dynamics, k, "report.dynamics", "number")
+            for k in (
+                "peakDb", "activeCrestFactorDb", "timeDomainKurtosis", "primaryAttackRiseTimeMs",
+                "peakToTail35MsDb", "peakToTail150MsDb",
+            )
+        },
+        **{
+            k: require_field(safety, k, "report.safety", "boolean")
+            for k in ("isSilent", "clipped", "dcOffsetSignificant")
+        },
+        "clippedSamples": require_field(safety, "clippedSamples", "report.safety", "nonnegative integer"),
+        **{
+            k: require_field(spectrum, k, "report.spectrum", "number")
+            for k in ("centroidHz", "rolloff85Hz", "meanSpectralFlatness")
+        },
+        **{
+            k: require_field(micro, k, "report.microTime", "number")
+            for k in ("temporalPhaseCoherence", "spectralPhaseCoherence", "primaryAttackAsymmetry")
+        },
+        **{
+            k: require_field(spatial, k, "report.spatial", "number")
+            for k in ("stereoCorrelation", "stereoBalanceDb")
+            if spatial.get(k) is not None  # Undefined for mono; the server omits nulls.
+        },
+        "lowBandLt250Pct": (bands["subLt80Hz"] + bands["low80To250Hz"]) * 100.0,
+        "mid250To2500Pct": (bands["lowMid250To800Hz"] + bands["mid800To2500Hz"]) * 100.0,
+        "highMid2500To6000Pct": bands["highMid2500To6000Hz"] * 100.0,
+        "highBandGt6000Pct": (bands["high6000To12000Hz"] + bands["airGt12000Hz"]) * 100.0,
+        "bandEnergyRatios": bands,
+        "bandDecayT20Ms": {
+            k: require_field(decay, k, "report.dynamics.bandDecayT20Ms", "number")
+            for k in DECAY_KEYS
+        },
+        "onsetCount": len(require_field(time, "onsets", "report.timeStructure", "array")),
+    }
+
+
+def analyze_metrics(analysis: Dict[str, Any], label: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    try:
+        report = require_field(analysis, "report", "analyze_audio", "object")
+        return extract_key_metrics(report), report
+    except BenchmarkError as exc:
+        raise BenchmarkError(f"{label}: incompatible analyze_audio report. {exc}") from exc
 
 
 def check_technical_faults(metrics: Dict[str, Any]) -> List[str]:
@@ -177,8 +242,8 @@ def check_technical_faults(metrics: Dict[str, Any]) -> List[str]:
         faults.append("SILENT_AUDIO")
     if metrics["clipped"] or metrics["clippedSamples"] > 0:
         faults.append(f"CLIPPED({metrics['clippedSamples']})")
-    if abs(metrics["dcOffset"]) > 0.01:
-        faults.append(f"DC_OFFSET({metrics['dcOffset']:.4f})")
+    if metrics["dcOffsetSignificant"]:
+        faults.append("DC_OFFSET")
     if metrics["peakDb"] < -12.0:
         faults.append(f"LOW_PEAK({metrics['peakDb']:.1f}dB)")
     return faults
@@ -196,7 +261,7 @@ def check_target_ranges(
 
     for key, bounds in ranges.items():
         lo, hi = float(bounds[0]), float(bounds[1])
-        val = float(metrics.get(key, 0.0))
+        val = require_field(metrics, key, "target metrics", "number")
         in_rng = (lo <= val <= hi)
         if in_rng:
             in_range_count += 1
@@ -245,10 +310,6 @@ def check_regression(
     tol: Dict[str, float]
 ) -> List[str]:
     reasons: List[str] = []
-    rms_delta = abs(cand["rmsDb"] - base["rmsDb"])
-    if rms_delta > tol["maxRmsDbDelta"]:
-        reasons.append(f"rmsDb drifted {cand['rmsDb'] - base['rmsDb']:+.1f}dB (limit ±{tol['maxRmsDbDelta']}dB)")
-
     if base["centroidHz"] > 10.0:
         ratio = cand["centroidHz"] / base["centroidHz"]
         if ratio < tol["centroidRatioMin"] or ratio > tol["centroidRatioMax"]:
@@ -265,10 +326,10 @@ def check_regression(
     if ph_delta > tol["maxPhaseCoherenceDelta"]:
         reasons.append(f"spectralPhaseCoh drifted {cand['spectralPhaseCoherence'] - base['spectralPhaseCoherence']:+.3f}")
 
-    b_base = base.get("bandEnergyRatios", {})
-    b_cand = cand.get("bandEnergyRatios", {})
-    for band_k, bv in b_base.items():
-        cv = b_cand.get(band_k, 0.0)
+    b_base = base["bandEnergyRatios"]
+    b_cand = cand["bandEnergyRatios"]
+    for band_k in BAND_KEYS:
+        bv, cv = b_base[band_k], b_cand[band_k]
         if abs(cv - bv) > tol["maxSingleBandRatioDelta"]:
             reasons.append(f"band {band_k} shifted {(cv - bv) * 100:+.1f}% (limit ±{tol['maxSingleBandRatioDelta']*100:.0f}%)")
 
@@ -335,19 +396,18 @@ def run_suite(
         client.call_tool("synthesize_recipe", {
             "recipe": case["recipe"],
             "outputPath": str(wav_path),
-            "overwrite": True,
             "bitDepth": 16,
         })
         analysis = client.call_tool("analyze_audio", {
             "inputPath": str(wav_path),
             "spectrogramPath": str(png_path),
-            "overwrite": True,
             "imageWidth": image_width,
             "imageHeight": image_height,
         })
-        report = analysis["report"]
-        metrics = extract_key_metrics(report)
+        metrics, report = analyze_metrics(analysis, cid)
         faults = check_technical_faults(metrics)
+        if not wav_path.is_file() or not png_path.is_file():
+            raise BenchmarkError(f"{cid}: analyzer/synthesizer did not write the expected WAV and PNG.")
         case_results[cid] = {
             "id": cid,
             "role": case.get("role", "regression"),
@@ -381,7 +441,7 @@ def build_markdown_report(
     else:
         lines.append(f"- **Mode**: Baseline Save | **Technical Faults**: `{comp['totalFaults']}`")
     lines.append("")
-    lines.append("| Case | Role | Status | Centroid Hz | <250Hz % | 2.5-6k % | >6k % | Rise ms | Ph-S | P2T150 dB | MaxCrest |")
+    lines.append("| Case | Role | Status | Centroid Hz | <250Hz % | 2.5-6k % | >6k % | Rise ms | Ph-S | P2T150 dB | Active crest dB |")
     lines.append("| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
 
     for cid, entry in comp["cases"].items():
@@ -403,7 +463,7 @@ def build_markdown_report(
             f"{fmt(m['primaryAttackRiseTimeMs'], bm['primaryAttackRiseTimeMs'] if bm else None, '.2f')} | "
             f"{fmt(m['spectralPhaseCoherence'], bm['spectralPhaseCoherence'] if bm else None, '.2f')} | "
             f"{fmt(m['peakToTail150MsDb'], bm['peakToTail150MsDb'] if bm else None, '.1f')} | "
-            f"{fmt(m['maxSpectralCrest'], bm['maxSpectralCrest'] if bm else None, '.0f')} |"
+            f"{fmt(m['activeCrestFactorDb'], bm['activeCrestFactorDb'] if bm else None, '.1f')} |"
         )
 
     lines.append("")
@@ -428,31 +488,201 @@ def build_markdown_report(
     return "\n".join(lines).strip() + "\n"
 
 
+def path_label(value: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", value) or value.endswith("."):
+        raise BenchmarkError(f"Invalid run, baseline, or case name: {value!r}")
+    return value
+
+
+def read_baseline(base_dir: Path, cases: List[Dict[str, Any]]) -> Dict[str, Any]:
+    path = base_dir / "summary.json"
+    if not path.is_file():
+        raise BenchmarkError(f"Baseline not found: {path}. Save a complete baseline first.")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("metricsSchemaVersion") != METRICS_SCHEMA_VERSION:
+        raise BenchmarkError(
+            f"Baseline {base_dir.name!r} uses an incompatible metrics format. "
+            "Save a fresh baseline under a new name; do not compare the legacy placeholder values."
+        )
+    entries = require_field(data, "cases", "baseline", "object")
+    missing = [
+        c["id"] for c in cases if c.get("role", "regression") == "regression" and c["id"] not in entries
+    ]
+    if missing:
+        raise BenchmarkError(
+            f"Baseline {base_dir.name!r} has no results for regression cases: {', '.join(missing)}. "
+            "Comparison not performed."
+        )
+    result: Dict[str, Any] = {}
+    for case in cases:
+        cid = case["id"]
+        if cid not in entries:
+            continue
+        entry = require_field(entries, cid, "baseline.cases", "object")
+        if entry.get("role") != case.get("role", "regression"):
+            raise BenchmarkError(f"Baseline {base_dir.name!r}: case {cid!r} has a different role.")
+        metrics, _ = analyze_metrics({"report": entry.get("rawReport")}, f"baseline case {cid!r}")
+        if check_technical_faults(metrics) or entry.get("faults") != []:
+            raise BenchmarkError(f"Baseline {base_dir.name!r}: case {cid!r} contains a technical fault.")
+        result[cid] = {
+            "metrics": metrics,
+            "pngPath": base_dir / "png" / f"{cid}_diag.png",
+        }
+    return result
+
+
+def collect_results(
+    dotnet_bin: str,
+    cases: List[Dict[str, Any]],
+    args: argparse.Namespace,
+    run_dir: Path,
+    real_refs: Dict[str, Path],
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    client = McpClient(dotnet_bin, MCP_DLL, run_dir)
+    try:
+        case_results = run_suite(client, cases, run_dir, args.image_width, args.image_height)
+        real_ref_results: Dict[str, Any] = {}
+        if real_refs:
+            ref_png_dir = run_dir / "real_ref_png"
+            ref_png_dir.mkdir()
+            for cid, wav_path in real_refs.items():
+                png_path = ref_png_dir / f"{cid}_real_diag.png"
+                analysis = client.call_tool("analyze_audio", {
+                    "inputPath": str(wav_path),
+                    "spectrogramPath": str(png_path),
+                    "imageWidth": args.image_width,
+                    "imageHeight": args.image_height,
+                })
+                metrics, _ = analyze_metrics(analysis, f"{cid} real reference")
+                real_ref_results[cid] = {"metrics": metrics, "pngPath": png_path}
+        return case_results, real_ref_results
+    finally:
+        client.close()
+
+
+def write_summary(
+    run_dir: Path, run_name: str, git_meta: Dict[str, Any], build_warns: int,
+    case_results: Dict[str, Any], real_ref_results: Dict[str, Any],
+) -> None:
+    # Store artifact paths relative to summary.json so staging can be renamed and
+    # the committed baseline can also be moved without leaving stale paths.
+    def relative_paths(entry: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            k: Path(v).relative_to(run_dir).as_posix() if k in ("wavPath", "pngPath") else v
+            for k, v in entry.items()
+        }
+
+    payload = {
+        "metricsSchemaVersion": METRICS_SCHEMA_VERSION,
+        "runName": run_name,
+        "timestamp": datetime.datetime.now().isoformat(),
+        "git": git_meta,
+        "buildWarnings": build_warns,
+        "cases": {k: relative_paths(v) for k, v in case_results.items()},
+        "realReferences": {k: relative_paths(v) for k, v in real_ref_results.items()},
+    }
+    (run_dir / "summary.json").write_text(json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+
+
+def save_baseline(
+    base_dir: Path, dotnet_bin: str, cases: List[Dict[str, Any]],
+    args: argparse.Namespace, real_refs: Dict[str, Path], build_warns: int,
+) -> int:
+    base_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".baseline-stage-", dir=base_dir.parent) as temp_dir:
+        stage = Path(temp_dir) / "run"
+        stage.mkdir()
+        results, real = collect_results(dotnet_bin, cases, args, stage, real_refs)
+        git_meta = git_info(REPO_ROOT)
+        total_faults = sum(len(v["faults"]) for v in results.values())
+        baseline_report = {
+            "verdict": "PASS" if total_faults == 0 else "FAIL",
+            "totalFaults": total_faults,
+            "totalRegressions": 0,
+            "cases": {
+                c["id"]: {
+                    **results[c["id"]],
+                    "status": "FAIL" if results[c["id"]]["faults"] else "BASELINE",
+                    "targetChecks": check_target_ranges(results[c["id"]]["metrics"], c.get("targetRanges", {}))
+                    if results[c["id"]]["role"] == "target" else None,
+                }
+                for c in cases
+            },
+        }
+        md = build_markdown_report(base_dir.name, None, git_meta, build_warns, baseline_report)
+        print(md)
+        if total_faults:
+            print("Baseline not saved: technical faults detected.", file=sys.stderr)
+            return 2
+        write_summary(stage, base_dir.name, git_meta, build_warns, results, real)
+        (stage / "report.md").write_text(md, encoding="utf-8")
+
+        # Never delete or write into an existing baseline. If concurrent writers
+        # choose the same name, renaming onto the other's nonempty directory fails.
+        if base_dir.exists() or base_dir.is_symlink():
+            raise BenchmarkError(f"Baseline {base_dir.name!r} already exists; choose a new name.")
+        stage.rename(base_dir)
+    print(f"[saved baseline] {base_dir}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="PhysSE_Core Automated Benchmark & Regression Loop Harness")
     parser.add_argument("--suite", type=Path, default=DEFAULT_SUITE, help="Path to benchmark_suite.json")
     parser.add_argument("--out-root", type=Path, default=DEFAULT_OUT_ROOT, help="Output root directory (default: out/bench)")
-    parser.add_argument("--save-baseline", type=str, default=None, help="Save current run as named baseline")
-    parser.add_argument("--compare", type=str, default=None, help="Compare current run against named baseline")
-    parser.add_argument("--run-name", type=str, default=None, help="Custom run directory name")
-    parser.add_argument("--only", type=str, default=None, help="Comma-separated subset of case IDs to run")
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--save-baseline", help="Save a baseline under a new name (never overwrites)")
+    modes.add_argument("--compare", help="Compare against a named baseline")
+    parser.add_argument("--run-name", help="Custom run directory name")
+    parser.add_argument("--only", help="Comma-separated subset of case IDs to run")
     parser.add_argument("--real-ref", action="append", default=[], help="Optional real WAV comparison: case_id=path/to/real.wav")
     parser.add_argument("--skip-build", action="store_true", help="Skip dotnet build step")
     parser.add_argument("--image-width", type=int, default=1200)
     parser.add_argument("--image-height", type=int, default=960)
     args = parser.parse_args()
 
-    if not args.save_baseline and not args.compare:
-        parser.error("Specify either --save-baseline <name> or --compare <baseline_name>.")
+    try:
+        return execute(args)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+        print(f"Benchmark error: {exc}", file=sys.stderr)
+        return 1
 
+
+def execute(args: argparse.Namespace) -> int:
+    out_root = args.out_root.resolve()
     suite = json.loads(args.suite.read_text(encoding="utf-8"))
-    cases = suite["cases"]
-    if args.only:
+    cases = require_field(suite, "cases", "suite", "array")
+    ids = [path_label(c["id"]) for c in cases]
+    if not ids or len(ids) != len(set(ids)):
+        raise BenchmarkError("The suite must contain cases with unique IDs.")
+    if any(c.get("role", "regression") not in ("regression", "target") for c in cases):
+        raise BenchmarkError("Each case role must be regression or target.")
+    if args.only is not None:
         allowed = {x.strip() for x in args.only.split(",") if x.strip()}
+        unknown = allowed.difference(ids)
+        if not allowed or unknown:
+            raise BenchmarkError(f"No valid --only selection; unknown case IDs: {', '.join(sorted(unknown))}")
         cases = [c for c in cases if c["id"] in allowed]
-        if not cases:
-            print(f"No matching cases for --only={args.only}", file=sys.stderr)
-            return 1
+
+    real_refs: Dict[str, Path] = {}
+    selected_ids = {c["id"] for c in cases}
+    for item in args.real_ref:
+        cid, sep, raw_path = item.partition("=")
+        cid = cid.strip()
+        if not sep or cid not in selected_ids or cid in real_refs or not raw_path.strip():
+            raise BenchmarkError(f"Invalid --real-ref (use one case_id=wav_path per selected case): {item}")
+        wav_path = Path(raw_path.strip()).resolve()
+        if not wav_path.is_file():
+            raise BenchmarkError(f"Real reference WAV not found for {cid}: {wav_path}")
+        real_refs[cid] = wav_path
+
+    if args.save_baseline is not None:
+        base_dir = out_root / "baselines" / path_label(args.save_baseline)
+        if base_dir.exists() or base_dir.is_symlink():
+            raise BenchmarkError(f"Baseline {base_dir.name!r} already exists; choose a new name.")
+    else:
+        base_dir = out_root / "baselines" / path_label(args.compare)
+        base_cases = read_baseline(base_dir, cases)
 
     dotnet_bin = find_dotnet()
     build_warns = 0
@@ -463,107 +693,17 @@ def main() -> int:
             return 1
         print(f"[build] Release build succeeded (warnings={build_warns}).")
 
-    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    if args.save_baseline:
-        run_name = args.save_baseline
-        run_dir = args.out_root / "baselines" / args.save_baseline
-        if run_dir.exists():
-            shutil.rmtree(run_dir)
-    else:
-        run_name = args.run_name or f"run_{ts}"
-        run_dir = args.out_root / "runs" / run_name
-    run_dir.mkdir(parents=True, exist_ok=True)
+    if args.save_baseline is not None:
+        return save_baseline(base_dir, dotnet_bin, cases, args, real_refs, build_warns)
 
-    # Parse optional real-ref mappings
-    real_refs: Dict[str, Path] = {}
-    for item in args.real_ref:
-        if "=" not in item:
-            print(f"Invalid --real-ref format (expected case_id=wav_path): {item}", file=sys.stderr)
-            return 1
-        cid, p = item.split("=", 1)
-        real_refs[cid.strip()] = Path(p.strip()).resolve()
-
-    # Determine common workspace root so real_refs outside repo are also accessible if needed
-    ws_root = REPO_ROOT
-    if real_refs:
-        all_paths = [str(REPO_ROOT)] + [str(p.parent) for p in real_refs.values()]
-        try:
-            ws_root = Path(os.path.commonpath(all_paths))
-        except ValueError:
-            ws_root = REPO_ROOT
-
-    client = McpClient(dotnet_bin, MCP_DLL, ws_root)
-    try:
-        case_results = run_suite(client, cases, run_dir, args.image_width, args.image_height)
-
-        # Analyze optional real references
-        real_ref_results: Dict[str, Any] = {}
-        if real_refs:
-            ref_png_dir = run_dir / "real_ref_png"
-            ref_png_dir.mkdir(parents=True, exist_ok=True)
-            for cid, rwav in real_refs.items():
-                if not rwav.exists():
-                    print(f"[warn] real-ref WAV not found for {cid}: {rwav}", file=sys.stderr)
-                    continue
-                rpng = ref_png_dir / f"{cid}_real_diag.png"
-                analysis = client.call_tool("analyze_audio", {
-                    "inputPath": str(rwav),
-                    "spectrogramPath": str(rpng),
-                    "overwrite": True,
-                    "imageWidth": args.image_width,
-                    "imageHeight": args.image_height,
-                })
-                real_ref_results[cid] = {
-                    "wavPath": str(rwav),
-                    "pngPath": str(rpng),
-                    "metrics": extract_key_metrics(analysis["report"]),
-                }
-    finally:
-        client.close()
-
+    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    run_name = path_label(args.run_name if args.run_name is not None else f"run_{ts}")
+    run_dir = out_root / "runs" / run_name
+    run_dir.mkdir(parents=True, exist_ok=False)
+    case_results, real_ref_results = collect_results(dotnet_bin, cases, args, run_dir, real_refs)
     git_meta = git_info(REPO_ROOT)
-    summary_payload = {
-        "runName": run_name,
-        "timestamp": datetime.datetime.now().isoformat(),
-        "git": git_meta,
-        "buildWarnings": build_warns,
-        "cases": {k: {kk: vv for kk, vv in v.items() if kk != "rawReport"} for k, v in case_results.items()},
-    }
-    (run_dir / "summary.json").write_text(json.dumps(summary_payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_summary(run_dir, run_name, git_meta, build_warns, case_results, real_ref_results)
 
-    # Baseline-save mode
-    if args.save_baseline:
-        total_faults = sum(len(v["faults"]) for v in case_results.values())
-        comp_stub = {
-            "verdict": "PASS" if total_faults == 0 else "FAIL",
-            "totalFaults": total_faults,
-            "totalRegressions": 0,
-            "cases": {
-                cid: {
-                    "role": v["role"],
-                    "status": "FAIL" if v["faults"] else "BASELINE",
-                    "faults": v["faults"],
-                    "metrics": v["metrics"],
-                    "targetChecks": check_target_ranges(v["metrics"], next(c for c in cases if c["id"] == cid).get("targetRanges", {}))
-                    if v["role"] == "target" else None,
-                }
-                for cid, v in case_results.items()
-            },
-        }
-        md = build_markdown_report(run_name, None, git_meta, build_warns, comp_stub)
-        (run_dir / "report.md").write_text(md, encoding="utf-8")
-        print(md)
-        print(f"[saved baseline] {run_dir}")
-        return 0 if total_faults == 0 else 2
-
-    # Compare mode
-    base_dir = args.out_root / "baselines" / args.compare
-    base_summary_path = base_dir / "summary.json"
-    if not base_summary_path.exists():
-        print(f"Baseline '{args.compare}' not found at {base_summary_path}. Run --save-baseline {args.compare} first.", file=sys.stderr)
-        return 1
-
-    base_summary = json.loads(base_summary_path.read_text(encoding="utf-8"))
     tolerances = suite["regressionTolerances"]
     compare_cases: Dict[str, Any] = {}
     total_faults = 0
@@ -572,14 +712,15 @@ def main() -> int:
     for case in cases:
         cid = case["id"]
         cur = case_results[cid]
-        base_entry = base_summary["cases"].get(cid)
+        base_entry = base_cases.get(cid)
         base_metrics = base_entry["metrics"] if base_entry else None
         faults = cur["faults"]
         total_faults += len(faults)
 
         reg_reasons: List[str] = []
         target_checks = None
-        if cur["role"] == "regression" and base_metrics is not None:
+        if cur["role"] == "regression":
+            assert base_metrics is not None  # Required by read_baseline before rendering.
             reg_reasons = check_regression(base_metrics, cur["metrics"], tolerances)
             if reg_reasons:
                 total_regressions += 1

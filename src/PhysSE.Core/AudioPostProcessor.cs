@@ -92,9 +92,10 @@ namespace PhysSE.Core
             }
 
             // 2. オートノーマライズ（明示的に ON の場合のみ）
-            if (export.AutoNormalize && currentPeak > 1e-5f)
+            bool normalized = export.AutoNormalize && currentPeak > 1e-5f;
+            if (normalized)
             {
-                float target = MathEx.Clamp(MathEx.DbToLinear(MathEx.Sanitize(export.TargetPeakDb, -1.0f)), 0.1f, 0.99f);
+                float target = MathEx.DbToLinear(MathEx.Clamp(MathEx.Sanitize(export.TargetPeakDb, -1.0f), -24f, -0.05f));
                 float normGain = target / currentPeak;
                 for (int i = 0; i < total; i++)
                 {
@@ -118,7 +119,10 @@ namespace PhysSE.Core
             const float kneeThreshold = 0.90f;
             const float kneeHeadroom = 0.095f;
             float postLimitPeak = 0f;
-            if (currentPeak > kneeThreshold)
+            // An intentional normalized peak below full scale does not need soft limiting.
+            // Manual-only output retains the existing soft knee. Boosts past the ceiling still get protection.
+            float limitAt = normalized ? MathEx.DbToLinear(-0.05f) + 1e-6f : kneeThreshold;
+            if (currentPeak > limitAt)
             {
                 for (int i = 0; i < total; i++)
                 {
@@ -236,7 +240,20 @@ namespace PhysSE.Core
                 }
                 float a = Math.Abs(v);
                 if (a > peakLinear) peakLinear = a;
-                sumSq += v * v;
+                sumSq += (double)v * v;
+            }
+            // A fade can attenuate the frame that set the normalization target.
+            // Restore the achieved safe target (after manual gain/limiting), without boosting silence.
+            if (normalized && peakLinear > 1e-8f && peakLinear < postLimitPeak)
+            {
+                float correction = postLimitPeak / peakLinear;
+                if (correction > 1.000001f)
+                {
+                    for (int i = 0; i < interleavedSamples.Length; i++)
+                        interleavedSamples[i] *= correction;
+                    peakLinear *= correction;
+                    sumSq *= (double)correction * correction;
+                }
             }
             rmsLinear = interleavedSamples.Length > 0 ? (float)Math.Sqrt(sumSq / interleavedSamples.Length) : 0f;
 

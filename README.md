@@ -118,3 +118,5 @@ PhysSE_Core/
 ## License
 
 MIT License (`LICENSE` を参照)
+
+レビュー対策ブランチの追加仕様・検証方法は [レビュー対応ノート](docs/review-follow-up-20261214.md) を参照してください。
