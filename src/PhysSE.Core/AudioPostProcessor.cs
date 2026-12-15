@@ -243,10 +243,10 @@ namespace PhysSE.Core
                 sumSq += (double)v * v;
             }
             // A fade can attenuate the frame that set the normalization target.
-            // Restore the achieved safe target (after manual gain/limiting), without boosting silence.
+            // Restore the achieved safe target (after manual gain/limiting), bounded to avoid amplifying residual noise.
             if (normalized && peakLinear > 1e-8f && peakLinear < postLimitPeak)
             {
-                float correction = postLimitPeak / peakLinear;
+                float correction = Math.Min(postLimitPeak / peakLinear, 16.0f);
                 if (correction > 1.000001f)
                 {
                     for (int i = 0; i < interleavedSamples.Length; i++)

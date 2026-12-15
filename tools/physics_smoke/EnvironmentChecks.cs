@@ -116,11 +116,10 @@ internal static class EnvironmentChecks
         var sweep = new AirWindParams
         {
             GustBodyMix = 0f, VortexMix = 1f, BuffetingMix = 0f, GustIntensity = 0f,
-            Turbulence = 0f, ObstacleSizeMm = 10f, WindSpeedStartMs = 10f, WindSpeedEndMs = 14f,
-            SmoothVortex = true
+            Turbulence = 0f, ObstacleSizeMm = 10f, WindSpeedStartMs = 10f, WindSpeedEndMs = 14f
         };
         float[] smoothed = Wind(sweep);
-        Require(Rms(smoothed) > 0.0001, "Smoothed Strouhal sweep audible");
+        Require(Rms(smoothed) > 0.0001, "Continuous Strouhal sweep audible");
         float lo = float.PositiveInfinity, hi = 0f;
         for (int i = 4; i < 20; i++)
         {
@@ -128,9 +127,7 @@ internal static class EnvironmentChecks
             lo = Math.Min(lo, rms);
             hi = Math.Max(hi, rms);
         }
-        Require(lo > 0f && hi / lo < 4f, "Crossing the old 240 Hz switch does not open silent gaps");
-        sweep.SmoothVortex = false;
-        Require(!Equal(smoothed, Wind(sweep)), "Old profile is retained unless smooth mode is enabled");
+        Require(lo > 0f && hi / lo < 4f, "Crossing the old 240 Hz threshold stays continuous without silent gaps");
     }
 
     private static bool Equal(float[] a, float[] b)

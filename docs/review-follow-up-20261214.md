@@ -9,7 +9,7 @@
 | `scene.simulation.spatializeEmissions` | `PhysSEEngine.cs`、`RoomAcousticsProcessor.cs` が接触などの音を発生位置ごとに処理し、後期残響は共有する。 | 連続移動の個別波面ではなく、イベント・区間単位。旧経路は未指定時に維持。 |
 | `synthesize_recipe` → `recipe.sliderMotion` | `MechanismMotionRecipe.cs` が位置キーフレームから摩擦と端への接触を決める。途中停止では端の衝突音を出さない。既存 `layers` と組み合わせ可能。 | 1次元の指定軌跡。力学計算で複数の部品を同期させるソルバーではない。 |
 | `generate_material` → `phenomenon: flowing_water`、`scene.flowingWater` | `FlowingWaterSynthesizer.cs` が流速・水深・勾配・川床の粗さ・気泡量から連続音を生成。 | CFDや現場で校正した音圧ではない。降雨による地面の含水量の連続変化や、水流に沿う複数発音点は未実装。 |
-| `scene.airWind.leafRustleMix` / `smoothVortex` | `AirWindSynthesizer.cs` で風に連動した葉擦れと滑らかな渦音遷移を選べる。 | 旧風音は既定値で保持。実録により近く聞こえるかの聴感評価は別に行う。 |
+| `scene.airWind.leafRustleMix` | `AirWindSynthesizer.cs` で風に連動した非周期の葉擦れを選べる。カルマン渦の周波数遷移はフラグ廃止で常時連続化。 | 葉擦れは既定値0で無効。実録により近く聞こえるかの聴感評価は別に行う。 |
 
 ## コードと評価の修正
 

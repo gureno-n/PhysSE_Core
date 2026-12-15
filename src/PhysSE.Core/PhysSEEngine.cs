@@ -95,7 +95,7 @@ namespace PhysSE.Core
                 new PhenomenonDescriptor(PhenomenonId.SpringRatchet, "spring_ratchet", "supported", true, "ばね・ラチェット機構モデル"),
                 new PhenomenonDescriptor(PhenomenonId.SizzleCut, "sizzle_cut", "supported", true, "揚げ物・焼き音・切断モデル"),
                 new PhenomenonDescriptor(PhenomenonId.CompoundAction, "compound_action", "supported", true, "複合ステップ物理アクションモデル"),
-                new PhenomenonDescriptor(PhenomenonId.AtomicRecipe, "atomic_recipe", "dedicated_tool", false, "14プリミティブ原子レシピ（MCP では synthesize_recipe ツールを使用）")
+                new PhenomenonDescriptor(PhenomenonId.AtomicRecipe, "atomic_recipe", "dedicated_tool", false, "15プリミティブ原子レシピ（MCP では synthesize_recipe ツールを使用）")
             });
 
         public static string GetPhenomenonSnakeCase(PhenomenonId id)
@@ -322,38 +322,38 @@ namespace PhysSE.Core
                     state.Room, forceMonoDry, state.Cavity, resSup);
             }
 
-            // The trajectory can contain contacts of the original outline after glass has
-            // fragmented. Its first contact still excites both bodies, but the glass ceases
-            // to ring as one intact body during the fracture burst. The other body and the
+            // The trajectory can contain contacts of the original outline after a brittle body
+            // has fragmented. Its first contact still excites both bodies, but the fractured body
+            // ceases to ring as one intact solid during the fracture burst. The other body and the
             // separately rendered fragments keep their normal decay.
-            bool glassFracture = hasPhysicalFracture &&
-                (timeline.FracturedBodyIndex == 0 ? defA.IsGlass : defB.IsGlass);
-            float glassFractureDamping = 0f;
-            float glassIntactScale = 1f;
-            if (glassFracture)
+            bool brittleFracture = hasPhysicalFracture &&
+                (timeline.FracturedBodyIndex == 0 ? defA.CanBrittleFracture : defB.CanBrittleFracture);
+            float fractureDamping = 0f;
+            float fracturedIntactScale = 1f;
+            if (brittleFracture)
             {
                 MaterialId fracturedMaterial = timeline.FracturedBodyIndex == 0 ? defA.Id : defB.Id;
                 // Full break: 40 dB loss of intact structural vibration within the crack window.
-                glassFractureDamping = 4.60517f * timeline.PhysicalFractureSeverity /
+                fractureDamping = 4.60517f * timeline.PhysicalFractureSeverity /
                     DebrisSynthesizer.FractureWindowSec(fracturedMaterial);
                 // Use the existing intact-body floor-bounce policy for repeated A/B contacts too.
-                glassIntactScale = MathEx.Clamp01(1f - 2.8f * timeline.PhysicalFractureSeverity);
+                fracturedIntactScale = MathEx.Clamp01(1f - 2.8f * timeline.PhysicalFractureSeverity);
             }
 
             // 1. 衝突イベント合成（剛体モーダル＋物理破壊クラック＋流体シミュレーション）
             for (int i = 0; i < timeline.Impacts.Count; i++)
             {
                 var ev = timeline.Impacts[i];
-                if (glassFracture && i > 0)
+                if (brittleFracture && i > 0)
                 {
-                    if (glassIntactScale <= 0.08f) continue;
+                    if (fracturedIntactScale <= 0.08f) continue;
                     ev = new ImpactEvent(ev.TimeSec, ev.Position, ev.Normal, ev.NormalSpeed,
-                        ev.TangentialSpeed, ev.ImpulseScale * glassIntactScale);
+                        ev.TangentialSpeed, ev.ImpulseScale * fracturedIntactScale);
                 }
                 int evSeed = state.Simulation.Seed + i * 131;
                 ModalSynthesizer.SynthesizeImpactPair(dryMono, sampleRate, ev, state.BodyA, state.BodyB,
-                    evSeed, resSup, 0f, timeline.FracturedBodyIndex == 0 ? glassFractureDamping : 0f,
-                    timeline.FracturedBodyIndex == 1 ? glassFractureDamping : 0f);
+                    evSeed, resSup, 0f, timeline.FracturedBodyIndex == 0 ? fractureDamping : 0f,
+                    timeline.FracturedBodyIndex == 1 ? fractureDamping : 0f);
                 if (hasWater && i == 0)
                 {
                     WaterSynthesizer.SynthesizeWaterImpact(dryMono, sampleRate, ev, state.BodyA, state.BodyB, state.Simulation.DebrisAmount, evSeed + 503, resSup, bubbleSup);

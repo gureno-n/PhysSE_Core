@@ -206,8 +206,6 @@ namespace PhysSE.Core
         public float LeafRustleMix = 0f;
         public float LeafSizeMm = 65f;
         public float LeafDensity = 0.55f;
-        /// <summary>連続的な渦音を使用する。false は従来の間欠的な渦音。</summary>
-        public bool SmoothVortex = false;
 
         public AirWindParams Clone()
         {
@@ -223,8 +221,7 @@ namespace PhysSE.Core
                 BuffetingMix = BuffetingMix,
                 LeafRustleMix = LeafRustleMix,
                 LeafSizeMm = LeafSizeMm,
-                LeafDensity = LeafDensity,
-                SmoothVortex = SmoothVortex
+                LeafDensity = LeafDensity
             };
         }
     }

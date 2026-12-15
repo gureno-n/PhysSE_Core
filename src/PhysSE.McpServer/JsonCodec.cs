@@ -324,7 +324,7 @@ namespace PhysSE.McpServer
         private static readonly HashSet<string> AllowedAirWindKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "windSpeedStartMs", "windSpeedEndMs", "obstacleSizeMm", "turbulence", "gustIntensity", "gustBodyMix", "vortexMix", "buffetingMix",
-            "leafRustleMix", "leafSizeMm", "leafDensity", "smoothVortex"
+            "leafRustleMix", "leafSizeMm", "leafDensity"
         };
 
         private static readonly HashSet<string> AllowedFlowingWaterKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -786,7 +786,6 @@ namespace PhysSE.McpServer
             airWind.LeafRustleMix = OptionalRange(el, "leafRustleMix", contextPath, airWind.LeafRustleMix, 0f, 1f);
             airWind.LeafSizeMm = OptionalRange(el, "leafSizeMm", contextPath, airWind.LeafSizeMm, 8f, 250f);
             airWind.LeafDensity = OptionalRange(el, "leafDensity", contextPath, airWind.LeafDensity, 0f, 1f);
-            if (TryGetProp(el, "smoothVortex", out var smooth)) airWind.SmoothVortex = RequireBool(smooth, $"{contextPath}.smoothVortex");
         }
 
         private static void ApplyFlowingWaterPatch(FlowingWaterParams water, JsonElement el, string path)

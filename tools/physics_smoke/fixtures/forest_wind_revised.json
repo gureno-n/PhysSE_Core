@@ -16,8 +16,7 @@
         "buffetingMix": 0.00011,
         "leafRustleMix": 0,
         "leafSizeMm": 98,
-        "leafDensity": 0.79,
-        "smoothVortex": true
+        "leafDensity": 0.79
       },
       "simulation": {
         "seed": 792811,

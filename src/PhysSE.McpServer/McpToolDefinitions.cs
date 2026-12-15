@@ -305,8 +305,7 @@ namespace PhysSE.McpServer
                                 ""buffetingMix"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1 },
                                 ""leafRustleMix"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1, ""default"": 0, ""description"": ""Leaf rustle layer mix; 0 preserves legacy wind"" },
                                 ""leafSizeMm"": { ""type"": ""number"", ""minimum"": 8, ""maximum"": 250, ""default"": 65, ""description"": ""Representative leaf size [mm]"" },
-                                ""leafDensity"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1, ""default"": 0.55, ""description"": ""Leaf density"" },
-                                ""smoothVortex"": { ""type"": ""boolean"", ""default"": false, ""description"": ""Use a steadier vortex layer"" }
+                                ""leafDensity"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1, ""default"": 0.55, ""description"": ""Leaf density"" }
                               }
                             },
                             ""flowingWater"": {

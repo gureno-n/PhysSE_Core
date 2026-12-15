@@ -172,8 +172,7 @@ namespace PhysSE.McpServer
                         turbulence = new { min = 0.0f, max = 1.0f },
                         leafRustleMix = new { min = 0.0f, max = 1.0f, defaultValue = 0f },
                         leafSizeMm = new { min = 8.0f, max = 250.0f, defaultValue = 65f, unit = "mm" },
-                        leafDensity = new { min = 0.0f, max = 1.0f, defaultValue = 0.55f },
-                        smoothVortex = new { defaultValue = false }
+                        leafDensity = new { min = 0.0f, max = 1.0f, defaultValue = 0.55f }
                     },
                     flowingWaterRanges = new
                     {

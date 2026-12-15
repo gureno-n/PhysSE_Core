@@ -108,7 +108,7 @@ def main():
             m.generate("foliage.wav", {"phenomenon": "air_wind",
                        "scene": {"continuousDurationSec": 0.7, "simulation": {"seed": 84},
                                  "airWind": {"leafRustleMix": 0.6, "leafSizeMm": 65.0,
-                                             "leafDensity": 0.58, "smoothVortex": True}}})
+                                             "leafDensity": 0.58}}})
             assert not m.analyze(current / "foliage.wav")["safety"]["isSilent"]
             assert (current / "foliage.wav").read_bytes() != (current / "air.wav").read_bytes()
             print("PASS MCP tools/list, contact, wind, moving water, still water, opt-in foliage and analyzer")
