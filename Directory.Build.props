@@ -1,0 +1,9 @@
+<Project>
+  <!-- Keep the Unity UPM package directory (src/PhysSE.Core) free of dotnet bin/ and obj/ artifacts.
+       Otherwise Unity imports PhysSE.Core.dll and generated AssemblyInfo.cs files under bin/ and obj/,
+       causing duplicate assembly and CS0436/CS0579 compilation errors. -->
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'PhysSE.Core'">
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)artifacts\obj\PhysSE.Core\</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)artifacts\bin\PhysSE.Core\</BaseOutputPath>
+  </PropertyGroup>
+</Project>
