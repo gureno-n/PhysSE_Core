@@ -394,6 +394,8 @@ namespace PhysSE.Core
         public float WallThicknessM = 0f;
         /// <summary>薄い長方形板の共鳴モデル。null は従来の共鳴。</summary>
         public PlateResonanceSettings PlateResonance = null;
+        /// <summary>この物体に働く重力加速度 [m/s²] (0=無重力, 9.81=地球標準)。固定物(IsStatic=true)では無視される。</summary>
+        public float Gravity = 9.81f;
         /// <summary>固定物（床・壁・水面など動かない側）。</summary>
         public bool IsStatic;
 
@@ -529,6 +531,7 @@ namespace PhysSE.Core
                 Unevenness = Unevenness,
                 WaterDepth = WaterDepth,
                 PlateResonance = PlateResonance,
+                Gravity = Gravity,
                 IsStatic = IsStatic
             };
         }

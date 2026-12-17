@@ -32,7 +32,7 @@ namespace PhysSE.McpServer
                 ? Path.GetFullPath(defaultOutputDir)
                 : Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-                    "PhysSoundGenerator3D",
+                    "PhysSoundEngine",
                     "Exports",
                     "MCP");
             _pathGuard = new PathGuard(_defaultOutputDir, allowedOutputRoot, defaultAllowOverwrite: false);

@@ -162,6 +162,91 @@ namespace PhysSE.Core
         }
 
 
+        private static void ApplyCompoundActionModulationToRecipe(AtomicRecipe recipe, CompoundActionParams compound)
+        {
+            if (recipe == null || compound == null) return;
+
+            float tempo = MathEx.Clamp(MathEx.Sanitize(compound.TempoScale, 1.0f), 0.35f, 3.0f);
+            float force = MathEx.Clamp(MathEx.Sanitize(compound.ForceScale, 1.0f), 0.2f, 2.2f);
+            float tightness = MathEx.Clamp01(MathEx.Sanitize(compound.Tightness, 0.5f));
+
+            bool hasTempo = Math.Abs(tempo - 1.0f) > 1e-4f;
+            bool hasForce = Math.Abs(force - 1.0f) > 1e-4f;
+            bool hasTight = Math.Abs(tightness - 0.5f) > 1e-4f;
+            if (!hasTempo && !hasForce && !hasTight) return;
+
+            float invTempo = 1.0f / tempo;
+            float tempoSpeedScale = hasTempo ? (float)Math.Pow(tempo, 0.45) : 1.0f;
+            float forceGainScale = hasForce ? (float)Math.Pow(force, 0.7) : 1.0f;
+            float tightDelta = (tightness - 0.5f) * 2.0f; // -1 (loose) .. +1 (tight)
+            float decayScale = hasTight ? (float)Math.Pow(0.55, tightDelta) : 1.0f;
+            float attackScale = hasTight ? (float)Math.Pow(0.70, tightDelta) : 1.0f;
+            float qScale = hasTight ? (float)Math.Pow(0.80, tightDelta) : 1.0f;
+
+            if (hasTempo)
+            {
+                recipe.DurationSec = MathEx.Clamp(recipe.DurationSec * invTempo, 0.05f, 60.0f);
+            }
+
+            if (hasTight && recipe.Cavity != null && recipe.Cavity.LengthM > CavityResonator.BypassLengthThresholdM)
+            {
+                recipe.Cavity.Damping = MathEx.Clamp(recipe.Cavity.Damping + tightDelta * 0.18f, 0.05f, 0.98f);
+                recipe.Cavity.ApertureBrightness = MathEx.Clamp(recipe.Cavity.ApertureBrightness + tightDelta * 0.15f, 0.05f, 0.98f);
+            }
+
+            if (recipe.Layers == null) return;
+            for (int i = 0; i < recipe.Layers.Count; i++)
+            {
+                AtomicLayer layer = recipe.Layers[i];
+                if (layer == null) continue;
+
+                if (hasTempo)
+                {
+                    layer.TimeSec = Math.Max(0f, layer.TimeSec * invTempo);
+                    if (layer.DurationSec > 0f)
+                        layer.DurationSec = MathEx.Clamp(layer.DurationSec * invTempo, 0.005f, 30.0f);
+                    if (layer.RateStartHz > 0f)
+                        layer.RateStartHz = MathEx.Clamp(layer.RateStartHz * tempo, 0.5f, 500f);
+                    if (layer.RateEndHz > 0f)
+                        layer.RateEndHz = MathEx.Clamp(layer.RateEndHz * tempo, 0.5f, 500f);
+                    if (layer.ModRateHz > 0f)
+                        layer.ModRateHz = MathEx.Clamp(layer.ModRateHz * tempo, 0.1f, 500f);
+                }
+
+                float combinedSpeedScale = tempoSpeedScale * (hasForce ? force : 1.0f);
+                if (Math.Abs(combinedSpeedScale - 1.0f) > 1e-4f)
+                {
+                    if (layer.SpeedMs > 0f)
+                        layer.SpeedMs = MathEx.Clamp(layer.SpeedMs * combinedSpeedScale, 0.05f, 100f);
+                    if (layer.SpeedEndMs > 0f)
+                        layer.SpeedEndMs = MathEx.Clamp(layer.SpeedEndMs * combinedSpeedScale, 0.05f, 100f);
+                }
+
+                if (hasForce)
+                {
+                    if (layer.NormalLoad >= 0f)
+                        layer.NormalLoad = MathEx.Clamp01(layer.NormalLoad * force);
+                    layer.Gain = MathEx.Clamp(layer.Gain * forceGainScale, 0.01f, 3.0f);
+                }
+
+                if (hasTight)
+                {
+                    if (layer.Hardness >= 0f)
+                        layer.Hardness = MathEx.Clamp(layer.Hardness + tightDelta * 0.16f, 0.05f, 0.99f);
+                    if (layer.Resonance >= 0f)
+                        layer.Resonance = MathEx.Clamp(layer.Resonance - tightDelta * 0.14f, 0.02f, 0.98f);
+                    if (layer.DecayMs > 0f)
+                        layer.DecayMs = MathEx.Clamp(layer.DecayMs * decayScale, 1.5f, 8000f);
+                    if (layer.AttackMs > 0f)
+                        layer.AttackMs = MathEx.Clamp(layer.AttackMs * attackScale, 0.05f, 200f);
+                    if (layer.Roughness >= 0f)
+                        layer.Roughness = MathEx.Clamp(layer.Roughness - tightDelta * 0.10f, 0.02f, 1.0f);
+                    if (layer.Q > 0f)
+                        layer.Q = MathEx.Clamp(layer.Q * qScale, 0.4f, 32.0f);
+                }
+            }
+        }
+
         /// <summary>
         /// LLM 汎用レシピ（原子プリミティブ列）を最小オーバーヘッドで直接レンダリングする高速エントリポイント。
         /// リアルタイムゲーム内生成・NativeAOT/DLL 組み込み・MCP ツールから直接呼び出し可能。
@@ -263,6 +348,7 @@ namespace PhysSE.Core
             if (state.Phenomenon == PhenomenonId.AtomicRecipe)
             {
                 var recipe = (state.AtomicRecipe ?? new AtomicRecipe()).Clone();
+                ApplyCompoundActionModulationToRecipe(recipe, state.CompoundAction);
                 bool recipeForceMonoDry = state.Export.UsagePreset == ExportUsagePreset.VRChatSpatialMonoDry;
                 recipe.SampleRate = MathEx.Clamp(state.Export.SampleRate, 22050, 96000);
                 recipe.Channels = recipeForceMonoDry ? 1 : 2;

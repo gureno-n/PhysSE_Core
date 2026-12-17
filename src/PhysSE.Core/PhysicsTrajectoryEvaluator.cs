@@ -218,6 +218,29 @@ namespace PhysSE.Core
     {
         private const float Gravity = 9.81f;
 
+        private static float GetBodyGravity(BodyParams body)
+        {
+            if (body == null || body.IsStatic) return 0f;
+            return MathEx.Clamp(MathEx.Sanitize(body.Gravity, Gravity), 0f, 50f);
+        }
+
+        private static Vec3 PredictFreePosition(Vec3 p0, Vec3 v0, float g, float t, bool floorEnabled, float floorY)
+        {
+            Vec3 p = p0 + v0 * t + new Vec3(0f, -0.5f * g * t * t, 0f);
+            if (floorEnabled && p.Y < floorY)
+                p = new Vec3(p.X, floorY, p.Z);
+            return p;
+        }
+
+        private static Vec3 PredictFreeVelocity(Vec3 v0, float g, float t, bool floorEnabled, float p0Y, float floorY)
+        {
+            if (g <= 1e-4f) return v0;
+            float y = p0Y + v0.Y * t - 0.5f * g * t * t;
+            if (floorEnabled && y <= floorY && (v0.Y - g * t) < 0f)
+                return new Vec3(v0.X, 0f, v0.Z);
+            return v0 + new Vec3(0f, -g * t, 0f);
+        }
+
         public static SimulationTimeline Evaluate(PhysSESceneState state)
         {
             var timeline = new SimulationTimeline();
@@ -231,23 +254,31 @@ namespace PhysSE.Core
             Vec3 posB0 = state.BodyB.Position;
             Vec3 velA0 = state.BodyA.IsStatic ? Vec3.Zero : state.BodyA.Velocity;
             Vec3 velB0 = state.BodyB.IsStatic ? Vec3.Zero : state.BodyB.Velocity;
+            float gA = GetBodyGravity(state.BodyA);
+            float gB = GetBodyGravity(state.BodyB);
+            bool floorEnabled0 = state.Room.EnableFloor;
 
             Vec3 relVel0 = velA0 - velB0;
             float relSpeed0 = relVel0.Length;
+            float gravityMotionScale = Math.Max(gA, gB) * 0.35f;
+            float effectiveMotionSpeed = Math.Max(relSpeed0, gravityMotionScale);
+            bool hasPhysicalMotion = relSpeed0 > 0.05f || gA > 0.01f || gB > 0.01f;
             Vec3 fallbackDir = (posA0 - posB0).Length > 1e-4f ? (posA0 - posB0).Normalized : Vec3.UnitY;
 
-            // 1. 形状表面ベースのスイープ接触検出
+            // 1. 形状表面ベースのスイープ接触検出（物体A/Bそれぞれの重力放物線を含む）
             Vec3 hA = GetHalfExtents(state.BodyA);
             Vec3 hB = GetHalfExtents(state.BodyB);
+            float floorY0A = Math.Min(posA0.Y, hA.Y);
+            float floorY0B = Math.Min(posB0.Y, hB.Y);
             float initialDist = Vec3.Distance(posA0, posB0);
             float minBodySize = Math.Max(0.001f, Math.Min(state.BodyA.GetMinAxisSize(), state.BodyB.GetMinAxisSize()));
             float maxExtentSum = state.BodyA.GetMaxAxisSize() + state.BodyB.GetMaxAxisSize();
             float sweepStepDist = Math.Min(0.004f, Math.Max(0.0004f, minBodySize * 0.35f));
-            float maxSweepSec = relSpeed0 > 0.05f
-                ? MathEx.Clamp((initialDist + maxExtentSum + 2.5f) / relSpeed0, 0.12f, Math.Min(2.0f, Math.Max(0.4f, state.Simulation.DurationSec * 0.7f)))
+            float maxSweepSec = effectiveMotionSpeed > 0.05f
+                ? MathEx.Clamp((initialDist + maxExtentSum + 2.5f) / effectiveMotionSpeed, 0.12f, Math.Min(2.0f, Math.Max(0.4f, state.Simulation.DurationSec * 0.7f)))
                 : 0.15f;
-            float sweepDt = relSpeed0 > 0.05f
-                ? MathEx.Clamp(sweepStepDist / relSpeed0, 5.0e-6f, 0.0015f)
+            float sweepDt = effectiveMotionSpeed > 0.05f
+                ? MathEx.Clamp(sweepStepDist / effectiveMotionSpeed, 5.0e-6f, 0.0015f)
                 : 0.0015f;
             int maxSweepSteps = MathEx.Clamp((int)Math.Ceiling(maxSweepSec / sweepDt), 16, 24000);
             sweepDt = maxSweepSec / maxSweepSteps;
@@ -260,8 +291,8 @@ namespace PhysSE.Core
             for (int step = 0; step <= maxSweepSteps; step++)
             {
                 float t = step * sweepDt;
-                Vec3 pA = posA0 + velA0 * t;
-                Vec3 pB = posB0 + velB0 * t;
+                Vec3 pA = PredictFreePosition(posA0, velA0, gA, t, floorEnabled0, floorY0A);
+                Vec3 pB = PredictFreePosition(posB0, velB0, gB, t, floorEnabled0, floorY0B);
                 EvaluateShapeContact(pA, state.BodyA.Shape, hA, pB, state.BodyB.Shape, hB, fallbackDir, out float sep, out Vec3 nBtoA);
 
                 if (sep < minSep)
@@ -280,31 +311,37 @@ namespace PhysSE.Core
                     for (int iter = 0; iter < 8; iter++)
                     {
                         float tMid = 0.5f * (tLo + tHi);
-                        EvaluateShapeContact(posA0 + velA0 * tMid, state.BodyA.Shape, hA, posB0 + velB0 * tMid, state.BodyB.Shape, hB, fallbackDir, out float sepMid, out _);
+                        Vec3 pAm = PredictFreePosition(posA0, velA0, gA, tMid, floorEnabled0, floorY0A);
+                        Vec3 pBm = PredictFreePosition(posB0, velB0, gB, tMid, floorEnabled0, floorY0B);
+                        EvaluateShapeContact(pAm, state.BodyA.Shape, hA, pBm, state.BodyB.Shape, hB, fallbackDir, out float sepMid, out _);
                         if (sepMid <= 0f) tHi = tMid;
                         else tLo = tMid;
                     }
                     tClosest = tHi;
-                    EvaluateShapeContact(posA0 + velA0 * tClosest, state.BodyA.Shape, hA, posB0 + velB0 * tClosest, state.BodyB.Shape, hB, fallbackDir, out minSep, out hitNormal);
+                    Vec3 pAh = PredictFreePosition(posA0, velA0, gA, tClosest, floorEnabled0, floorY0A);
+                    Vec3 pBh = PredictFreePosition(posB0, velB0, gB, tClosest, floorEnabled0, floorY0B);
+                    EvaluateShapeContact(pAh, state.BodyA.Shape, hA, pBh, state.BodyB.Shape, hB, fallbackDir, out minSep, out hitNormal);
                     exactContactFound = true;
                     break;
                 }
             }
 
-            bool naturalHit = relSpeed0 > 0.05f && (exactContactFound || minSep <= 0.08f);
+            bool naturalHit = hasPhysicalMotion && (exactContactFound || minSep <= 0.08f);
             timeline.ClosestDistanceM = Math.Max(0f, minSep);
             timeline.WillCollideNaturally = naturalHit;
 
-            Vec3 effectiveVelA = velA0;
-            Vec3 effectiveVelB = velB0;
+            Vec3 effectiveVelA = PredictFreeVelocity(velA0, gA, tClosest, floorEnabled0, posA0.Y, floorY0A);
+            Vec3 effectiveVelB = PredictFreeVelocity(velB0, gB, tClosest, floorEnabled0, posB0.Y, floorY0B);
             Vec3 pAatHit;
             Vec3 pBatHit;
 
             if (naturalHit)
             {
                 tClosest = Math.Max(0.002f, tClosest);
-                pAatHit = posA0 + velA0 * tClosest;
-                pBatHit = posB0 + velB0 * tClosest;
+                pAatHit = PredictFreePosition(posA0, velA0, gA, tClosest, floorEnabled0, floorY0A);
+                pBatHit = PredictFreePosition(posB0, velB0, gB, tClosest, floorEnabled0, floorY0B);
+                effectiveVelA = PredictFreeVelocity(velA0, gA, tClosest, floorEnabled0, posA0.Y, floorY0A);
+                effectiveVelB = PredictFreeVelocity(velB0, gB, tClosest, floorEnabled0, posB0.Y, floorY0B);
                 if (minSep < 0f)
                 {
                     // 初期状態から重なっていた場合も非貫通表面位置へ押し戻す
@@ -319,7 +356,7 @@ namespace PhysSE.Core
                     }
                 }
             }
-            else if (relSpeed0 < 0.05f)
+            else if (relSpeed0 < 0.05f && gA <= 0.01f && gB <= 0.01f)
             {
                 Vec3 dir = (posB0 - posA0).Length > 1e-4f ? (posB0 - posA0).Normalized : Vec3.UnitX;
                 effectiveVelA = dir * 2.4f;
@@ -330,9 +367,9 @@ namespace PhysSE.Core
             }
             else
             {
-                // 方向が逸れているが速度はある場合
-                pAatHit = posA0 + velA0 * tClosest;
-                pBatHit = posB0 + velB0 * tClosest;
+                // 方向が逸れているが速度・重力がある場合
+                pAatHit = PredictFreePosition(posA0, velA0, gA, tClosest, floorEnabled0, floorY0A);
+                pBatHit = PredictFreePosition(posB0, velB0, gB, tClosest, floorEnabled0, floorY0B);
             }
 
             timeline.EffectiveVelocityA = effectiveVelA;
@@ -494,9 +531,12 @@ namespace PhysSE.Core
                         float vz = (float)Math.Sin(angle) * horizSpeed + tanCarryZ * rng.Range(0.25f, 1.0f);
                         float upSpeed = (earlyBurst ? rng.Range(0.20f, 0.78f) : rng.Range(0.55f, 1.95f)) * MathEx.Lerp(0.42f, 1.18f, sizeNorm) * velUpBoost;
 
+                        float waterDebrisG = MathEx.Clamp(MathEx.Sanitize(defA.IsLiquid ? state.BodyA.Gravity : state.BodyB.Gravity, Gravity), 0f, 50f);
+                        if (waterDebrisG <= 0.05f) continue;
+
                         // 着地先予測（まずターゲット上面を仮定し、外側に出るなら床面 y=0.02 へ切り替える）
-                        float discTop = upSpeed * upSpeed + 2f * Gravity * Math.Max(0.005f, launchY - (liquidOnSolid ? targetTopY : 0.02f));
-                        float fallDurTop = (upSpeed + (float)Math.Sqrt(Math.Max(0f, discTop))) / Gravity;
+                        float discTop = upSpeed * upSpeed + 2f * waterDebrisG * Math.Max(0.005f, launchY - (liquidOnSolid ? targetTopY : 0.02f));
+                        float fallDurTop = (upSpeed + (float)Math.Sqrt(Math.Max(0f, discTop))) / waterDebrisG;
                         float probeX = hitPoint.X + vx * fallDurTop;
                         float probeZ = hitPoint.Z + vz * fallDurTop;
                         float footMargin = liquidOnSolid ? 1.0f : 1.15f;
@@ -505,8 +545,8 @@ namespace PhysSE.Core
                         if (!floorEnabled && !inFootprint) continue;
 
                         float landY = (liquidOnSolid && inFootprint) ? Math.Max(0.01f, targetTopY) : 0.02f;
-                        float disc = upSpeed * upSpeed + 2f * Gravity * Math.Max(0.005f, launchY - landY);
-                        float fallDur = (upSpeed + (float)Math.Sqrt(Math.Max(0f, disc))) / Gravity;
+                        float disc = upSpeed * upSpeed + 2f * waterDebrisG * Math.Max(0.005f, launchY - landY);
+                        float fallDur = (upSpeed + (float)Math.Sqrt(Math.Max(0f, disc))) / waterDebrisG;
                         float lateSpan = MathEx.Lerp(0.085f, 0.24f, sizeNorm) * Math.Min(1.9f, 0.85f + 0.32f * velScatter);
                         float launchTime = tClosest + (earlyBurst ? rng.Range(0.010f, 0.070f) : rng.Range(0.038f, Math.Max(0.06f, lateSpan)));
                         float hitTime = launchTime + fallDur;
@@ -543,7 +583,7 @@ namespace PhysSE.Core
                         if (tier >= 1 && impactSpeedY > 2.4f && vn > 4.2f)
                         {
                             float secVy = impactSpeedY * rng.Range(0.18f, 0.30f);
-                            float secAir = (2f * secVy) / Gravity;
+                            float secAir = (2f * secVy) / waterDebrisG;
                             float secHitTime = hitTime + secAir;
                             if (secAir > 0.03f && secHitTime < maxSimHorizonSec - 0.05f)
                             {
@@ -643,8 +683,11 @@ namespace PhysSE.Core
                                 : rng.Range(0.18f, 1.32f) * (isLarge ? 0.82f : 1.12f) * velUpBoost);
                         float startHeight = Math.Max(pieceSize * 0.5f + 0.02f, hitPoint.Y * (isPlainGlass ? 0.48f : 0.55f));
 
-                        float disc = upSpeed * upSpeed + 2f * Gravity * Math.Max(0.01f, startHeight - pieceSize * 0.5f);
-                        float fallDur = (upSpeed + (float)Math.Sqrt(Math.Max(0f, disc))) / Gravity;
+                        float solidDebrisG = MathEx.Clamp(MathEx.Sanitize(fracBody.Gravity, Gravity), 0f, 50f);
+                        if (solidDebrisG <= 0.05f) continue;
+
+                        float disc = upSpeed * upSpeed + 2f * solidDebrisG * Math.Max(0.01f, startHeight - pieceSize * 0.5f);
+                        float fallDur = (upSpeed + (float)Math.Sqrt(Math.Max(0f, disc))) / solidDebrisG;
                         float launchTime = tClosest + rng.Range(0.003f, isTemperedGlass ? 0.055f : 0.028f);
                         float hitTime = launchTime + fallDur;
                         float impactSpeedY = (float)Math.Sqrt(Math.Max(0.25f, disc));
@@ -675,7 +718,7 @@ namespace PhysSE.Core
                             if (!floorEnabled && !overBodyB) break;
 
                             timeline.DebrisDrops.Add(new DebrisDropEvent(
-                                launchTimeSec: b == 0 ? launchTime : curTime - (2f * curVy / Gravity),
+                                launchTimeSec: b == 0 ? launchTime : curTime - (2f * curVy / solidDebrisG),
                                 floorHitTimeSec: curTime,
                                 launchPos: b == 0 ? new Vec3(hitPoint.X, startHeight, hitPoint.Z) : curPos,
                                 hitPos: curPos,
@@ -689,7 +732,7 @@ namespace PhysSE.Core
 
                             curVy *= e;
                             curHoriz *= isPlainGlass ? 0.68f : 0.76f;
-                            float bounceAirTime = (2f * curVy) / Gravity;
+                            float bounceAirTime = (2f * curVy) / solidDebrisG;
                             if (bounceAirTime < 0.012f) break;
                             curTime += bounceAirTime;
                             curPos = new Vec3(
@@ -722,7 +765,7 @@ namespace PhysSE.Core
                             else
                             {
                                 float muShardRoll = MathEx.Lerp(0.24f, 0.48f, (fracBody.Roughness + state.BodyB.Roughness) * 0.5f);
-                                rollDur = MathEx.Clamp(curHoriz / (muShardRoll * Gravity), 0.10f, 0.65f);
+                                rollDur = MathEx.Clamp(curHoriz / (muShardRoll * solidDebrisG), 0.10f, 0.65f);
                                 rollableDebris = true;
                             }
 
@@ -821,20 +864,24 @@ namespace PhysSE.Core
 
             Vec3 pA = state.BodyA.Position;
             Vec3 pB = state.BodyB.Position;
-            Vec3 vA = effVelA;
-            Vec3 vB = state.BodyB.IsStatic ? Vec3.Zero : effVelB;
+            float gA = GetBodyGravity(state.BodyA);
+            float gB = GetBodyGravity(state.BodyB);
+            Vec3 vA = state.BodyA.IsStatic ? Vec3.Zero : state.BodyA.Velocity;
+            Vec3 vB = state.BodyB.IsStatic ? Vec3.Zero : state.BodyB.Velocity;
 
-            // 静止補完された場合のみ、初期フレームでAがBへ向かって進み tHit で pAatHit に到達するように初速整合（初期めり込み押し戻しによる異常加速を防止）
-            if (!timeline.WillCollideNaturally && (state.BodyA.IsStatic ? Vec3.Zero : state.BodyA.Velocity).Length < 0.05f && tHit > 1e-4f)
+            // 静止かつ無重力で補完された場合のみ、初期フレームでAがBへ向かって進む初速整合
+            if (!timeline.WillCollideNaturally && vA.Length < 0.05f && gA <= 0.01f && gB <= 0.01f && tHit > 1e-4f)
             {
                 vA = state.BodyA.IsStatic ? Vec3.Zero : (pAatHit - state.BodyA.Position) / tHit;
                 if (!state.BodyB.IsStatic)
                     vB = (pBatHit - state.BodyB.Position) / tHit;
             }
-            else if (tHit <= dt * 1.1f)
+            else if (timeline.WillCollideNaturally && tHit <= dt * 1.1f)
             {
                 pA = pAatHit;
                 if (!state.BodyB.IsStatic) pB = pBatHit;
+                vA = state.BodyA.IsStatic ? Vec3.Zero : effVelA;
+                vB = state.BodyB.IsStatic ? Vec3.Zero : effVelB;
             }
 
             float eqSizeA = state.BodyA.GetEquivalentSize();
@@ -902,60 +949,84 @@ namespace PhysSE.Core
                     if (t > fr.StartTimeSec + fr.DurationSec + 0.15f)
                         settledSteps++;
                 }
-                else if (t < tHit && !bouncedOnce)
+                else if (t < tHit && !bouncedOnce && timeline.WillCollideNaturally)
                 {
-                    pA += vA * dt;
-                    if (!state.BodyB.IsStatic) pB += vB * dt;
+                    if (!state.BodyA.IsStatic)
+                    {
+                        vA += new Vec3(0f, -gA, 0f) * dt;
+                        pA += vA * dt;
+                        if (floorEnabled && pA.Y < floorY)
+                        {
+                            pA = new Vec3(pA.X, floorY, pA.Z);
+                            if (vA.Y < 0f) vA = new Vec3(vA.X, 0f, vA.Z);
+                        }
+                    }
+                    if (!state.BodyB.IsStatic)
+                    {
+                        vB += new Vec3(0f, -gB, 0f) * dt;
+                        pB += vB * dt;
+                        if (floorEnabled && pB.Y < floorYB)
+                        {
+                            pB = new Vec3(pB.X, floorYB, pB.Z);
+                            if (vB.Y < 0f) vB = new Vec3(vB.X, 0f, vB.Z);
+                        }
+                    }
                 }
                 else
                 {
                     if (!bouncedOnce)
                     {
                         bouncedOnce = true;
-                        pA = pAatHit;
-                        if (!state.BodyB.IsStatic) pB = pBatHit;
+                        if (timeline.WillCollideNaturally)
+                        {
+                            pA = pAatHit;
+                            if (!state.BodyB.IsStatic) pB = pBatHit;
+                            vA = state.BodyA.IsStatic ? Vec3.Zero : effVelA;
+                            vB = state.BodyB.IsStatic ? Vec3.Zero : effVelB;
 
-                        if (defA.IsLiquid)
-                        {
-                            // 水滴・水塊自体が物体Bへ落ちた場合：接触面へ広がり飛沫となる
-                            vA = Vec3.Zero;
-                        }
-                        else if (hasWater)
-                        {
-                            // 固体が水面接触：反発せず速度を大きく減衰して水中へ進む
-                            vA *= 0.25f;
-                            if (!state.BodyB.IsStatic) vB *= 0.25f;
-                        }
-                        else
-                        {
-                            ApplyBounceImpulse(ref vA, ref vB, state.BodyA.IsStatic, state.BodyB.IsStatic, massA, massB, hitNormal, restitution);
+                            if (defA.IsLiquid)
+                            {
+                                // 水滴・水塊自体が物体Bへ落ちた場合：接触面へ広がり飛沫となる
+                                vA = Vec3.Zero;
+                            }
+                            else if (hasWater)
+                            {
+                                // 固体が水面接触：反発せず速度を大きく減衰して水中へ進む
+                                vA *= 0.25f;
+                                if (!state.BodyB.IsStatic) vB *= 0.25f;
+                            }
+                            else
+                            {
+                                ApplyBounceImpulse(ref vA, ref vB, state.BodyA.IsStatic, state.BodyB.IsStatic, massA, massB, hitNormal, restitution);
+                            }
                         }
                     }
 
-                    // 衝突後の重力・空気/水中抵抗積分
+                    // 衝突後の重力・空気/水中抵抗積分（物体A/Bそれぞれの重力設定を使用）
                     if (!state.BodyA.IsStatic)
                     {
-                        if (defA.IsLiquid)
+                        if (defA.IsLiquid && timeline.WillCollideNaturally)
                         {
                             vA = Vec3.Zero;
                         }
-                        else if (hasWater)
+                        else if (hasWater && timeline.WillCollideNaturally)
                         {
-                            vA += new Vec3(0f, -Gravity * 0.35f, 0f) * dt;
+                            vA += new Vec3(0f, -gA * 0.35f, 0f) * dt;
                             vA *= (float)Math.Exp(-6.5f * dt);
                             pA += vA * dt;
                         }
                         else
                         {
-                            if (!isRollingOnFloor)
+                            if (!isRollingOnFloor || gA <= 0.01f)
                             {
-                                vA += new Vec3(0f, -Gravity, 0f) * dt;
+                                isRollingOnFloor = false;
+                                vA += new Vec3(0f, -gA, 0f) * dt;
                                 vA *= (float)Math.Exp(-0.12f * dt);
                             }
                             else
                             {
                                 float vh = (float)Math.Sqrt(vA.X * vA.X + vA.Z * vA.Z);
-                                float nextVh = Math.Max(0f, vh - muFloorDecel * Gravity * dt);
+                                float nextVh = Math.Max(0f, vh - muFloorDecel * gA * dt);
                                 if (nextVh <= 0.025f || vh <= 1e-5f)
                                 {
                                     if (rollStartTime >= 0f && (t - rollStartTime) >= 0.04f)
@@ -988,7 +1059,7 @@ namespace PhysSE.Core
 
                     if (!state.BodyB.IsStatic)
                     {
-                        vB += new Vec3(0f, -Gravity, 0f) * dt;
+                        vB += new Vec3(0f, -gB, 0f) * dt;
                         vB *= (float)Math.Exp(-0.16f * dt);
                         pB += vB * dt;
                     }
@@ -1065,7 +1136,7 @@ namespace PhysSE.Core
                                     {
                                         vA = new Vec3(vA.X * horizKeep, 0f, vA.Z * horizKeep);
                                         float vStart = (float)Math.Sqrt(vA.X * vA.X + vA.Z * vA.Z);
-                                        if (vStart >= 0.07f && (isRollableA || wantFriction))
+                                        if (vStart >= 0.07f && gA > 0.01f && (isRollableA || wantFriction))
                                         {
                                             isRollingOnFloor = true;
                                             rollStartTime = t;
@@ -1092,9 +1163,11 @@ namespace PhysSE.Core
                             }
                         }
 
-                        bool atFloorOrFallen = floorEnabled
-                            ? (pA.Y <= floorY + 0.004f && !isRollingOnFloor)
-                            : (pA.Y < -8.0f);
+                        bool atFloorOrFallen = gA <= 0.01f
+                            ? true
+                            : (floorEnabled
+                                ? (pA.Y <= floorY + 0.004f && !isRollingOnFloor)
+                                : (pA.Y < -8.0f));
                         if (vA.SqrLength < 1e-4f && (state.BodyB.IsStatic || vB.SqrLength < 1e-4f) && atFloorOrFallen)
                             settledSteps++;
                         else
