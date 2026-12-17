@@ -854,7 +854,7 @@ namespace PhysSE.Core
 
             // 転がり摩擦係数（球/円柱は長時間コロコロ転がり、箱/板は減速してピタッと止まる）
             float muFloorDecel = isRollableA
-                ? MathEx.Lerp(0.042f, 0.135f, (state.BodyA.Roughness + state.BodyB.Roughness) * 0.5f + state.BodyB.Unevenness * 0.35f)
+                ? MathEx.Lerp(0.042f, 0.135f, MathEx.Clamp01((state.BodyA.Roughness + state.BodyB.Roughness) * 0.5f + (state.BodyB.Unevenness + state.BodyA.Unevenness * 0.65f) * 0.35f))
                   * MathEx.Lerp(1.22f, 0.78f, (state.BodyA.Hardness + state.BodyB.Hardness) * 0.5f)
                   * (state.BodyA.Shape == ShapeKind.Cylinder ? 1.35f : 1.0f)
                 : MathEx.Lerp(0.30f, 0.56f, (state.BodyA.Roughness + state.BodyB.Roughness) * 0.5f);

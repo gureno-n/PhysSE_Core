@@ -708,6 +708,7 @@ namespace PhysSE.Core
                     Hardness = defA.DefaultHardness,
                     Resonance = defA.DefaultResonance,
                     Roughness = defA.DefaultRoughness,
+                    Unevenness = defA.DefaultUnevenness,
                     IsStatic = staticA
                 },
                 BodyB = new BodyParams

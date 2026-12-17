@@ -362,7 +362,7 @@ namespace PhysSE.McpServer
             "label", "material", "shape", "position", "velocity", "speedMs",
             "sizeMm", "sizeM", "size", "sizeMm3", "sizeM3",
             "sizeXMm", "sizeYMm", "sizeZMm", "sizeX", "sizeY", "sizeZ",
-            "hardness", "resonance", "roughness", "unevenness",
+            "hardness", "resonance", "supportDamping", "roughness", "unevenness",
             "waterDepth", "isStatic", "slopeDeg", "aimAtBodyB", "plateResonance"
         };
 
@@ -626,6 +626,8 @@ namespace PhysSE.McpServer
                 body.Hardness = MathEx.Clamp01(hv);
             if (TryGetProp(el, "resonance", out var r) && TryGetFloat(r, out float rv))
                 body.Resonance = MathEx.Clamp01(rv);
+            if (TryGetProp(el, "supportDamping", out var sd) && TryGetFloat(sd, out float sdv))
+                body.SupportDamping = MathEx.Clamp01(sdv);
             if (TryGetProp(el, "roughness", out var rg) && TryGetFloat(rg, out float rgv))
                 body.Roughness = MathEx.Clamp01(rgv);
             if (TryGetProp(el, "unevenness", out var un) && TryGetFloat(un, out float unv))
@@ -1222,6 +1224,7 @@ namespace PhysSE.McpServer
             if (TryGetProp(item, "normalLoad", out v) && v.ValueKind != JsonValueKind.Null) layer.NormalLoad = RequireFiniteFloat(v, $"{prefix}.normalLoad");
             if (TryGetProp(item, "hardness", out v) && v.ValueKind != JsonValueKind.Null) layer.Hardness = RequireFiniteFloat(v, $"{prefix}.hardness");
             if (TryGetProp(item, "resonance", out v) && v.ValueKind != JsonValueKind.Null) layer.Resonance = RequireFiniteFloat(v, $"{prefix}.resonance");
+            if (TryGetProp(item, "supportDamping", out v) && v.ValueKind != JsonValueKind.Null) layer.SupportDamping = RequireRange(v, $"{prefix}.supportDamping", 0f, 1f);
 
             if (kind == AtomicPrimitiveKind.RatchetTrain)
             {
@@ -1262,7 +1265,7 @@ namespace PhysSE.McpServer
             "rateStartHz", "rateEndHz", "regularity", "modRateHz", "modDepth",
             "materialA", "materialB", "shapeA", "shapeB", "sizeAMm", "sizeBMm",
             "wallThicknessMm", "wallThicknessAMm", "wallThicknessBMm",
-            "speedMs", "speedEndMs", "normalLoad", "hardness", "resonance"
+            "speedMs", "speedEndMs", "normalLoad", "hardness", "resonance", "supportDamping"
         };
 
         private static MechanismMotionRecipe ParseSliderMotion(JsonElement el, float tempoScale)

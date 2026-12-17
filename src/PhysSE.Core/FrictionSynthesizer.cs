@@ -114,7 +114,10 @@ namespace PhysSE.Core
             float avgRoughness = MathEx.Clamp01((bodyA.Roughness + bodyB.Roughness) * 0.5f);
             float avgHardness = MathEx.Clamp01((bodyA.Hardness + bodyB.Hardness) * 0.5f);
             float avgRes = MathEx.Clamp01((bodyA.Resonance + bodyB.Resonance) * 0.5f);
-            float unevenB = hasLiquid ? 0f : MathEx.Clamp01(bodyB.Unevenness);
+            float unevenA = hasLiquid ? 0f : MathEx.Clamp01(bodyA.Unevenness);
+            float unevenBOnly = hasLiquid ? 0f : MathEx.Clamp01(bodyB.Unevenness);
+            // 移動体 A と滑走面 B の巨視的凹凸を結合（BodyA=0 の既存シーンは unevenBOnly と完全一致）
+            float unevenB = MathEx.Clamp01(unevenBOnly + unevenA * 0.85f * (1.0f - unevenBOnly * 0.5f));
             float pairVisco = Math.Max(defA.ViscoelasticLoss, defB.ViscoelasticLoss);
             float pairPorosity = Math.Max(defA.Porosity, defB.Porosity);
             float pairGran = Math.Max(defA.Granularity, defB.Granularity);
@@ -455,7 +458,10 @@ namespace PhysSE.Core
             double dtSample = 1.0 / sampleRate;
             float avgRough = MathEx.Clamp01((rollingBody.Roughness + floorBody.Roughness) * 0.5f);
             float avgHard = MathEx.Clamp01((rollingBody.Hardness + floorBody.Hardness) * 0.5f);
-            float uneven = MathEx.Clamp01(floorBody.Unevenness);
+            float rollUneven = MathEx.Clamp01(rollingBody.Unevenness);
+            float floorUneven = MathEx.Clamp01(floorBody.Unevenness);
+            // 転がる物体 A 自身の凹凸・歪みも床 B の凹凸と結合（BodyA=0 の既存シーンは floorUneven と完全一致）
+            float uneven = MathEx.Clamp01(floorUneven + rollUneven * 0.90f * (1.0f - floorUneven * 0.45f));
 
             var pool = ArrayPool<float>.Shared;
             float[] heightMap = pool.Rent(TerrainLen);
