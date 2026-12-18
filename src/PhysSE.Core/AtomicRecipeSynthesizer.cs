@@ -1225,6 +1225,7 @@ namespace PhysSE.Core
                 float cRadPair = 0.62f * cA + 0.38f * cEffPair;
 
                 // 広帯域ヘルツ接触アタック（締結荷重・薄肉筐体・高速剛体衝突でモーダル純音や低域ダイポールに埋もれない初撃インパクトと硬質エッジを提供）
+                float supportSigma = ModalSynthesizer.ComputeSupportSigma(p.SupportDecayMs);
                 float impactAttackCouple = MathEx.Clamp01(0.36f + 0.40f * MathEx.Clamp01(effJointDamp) + 0.24f * MathEx.Clamp01((speed - 1.0f) / 4.5f));
                 if (rigidWeight > 0.15f && effStiffPair > 0.22f)
                 {
@@ -1246,7 +1247,7 @@ namespace PhysSE.Core
                         AddStrikerLocalModes(buf, ch, totalFrames, sr, startFrame,
                             cRadPair, localContactM, Math.Min(sizeAM, sizeBM), p.ShapeA,
                             contactSec, contactLossPair, Math.Min(res, effResB), Math.Max(load, 0.55f), pitchScale,
-                            localModeAmp, panL, panR, ref rng);
+                            localModeAmp, panL, panR, supportSigma, ref rng);
                     }
 
                     // 高速・高反発剛体衝突の微小着座リバウンド（面／角の段階的密着による 1.5〜5.0ms 実効エネルギー充填）
@@ -1287,15 +1288,9 @@ namespace PhysSE.Core
 
                     if (shellGainRatio > 0.02f)
                     {
-                        float miShellDecaySec = userDecaySec;
-                        if (ModalSynthesizer.ComputeSupportSigma(p.SupportDecayMs) > 0f)
-                        {
-                            float supSec = Math.Max(0.002f, p.SupportDecayMs * 0.001f);
-                            miShellDecaySec = miShellDecaySec > 0f ? Math.Min(miShellDecaySec, supSec) : supSec;
-                        }
                         AddHollowShellResonance(buf, ch, totalFrames, sr, startFrame,
-                            shellHz, miShellDecaySec, sizeBM, wallM, p.ShapeB, contactSec, lossB, effResB, load,
-                            shellGainRatio * physScale, panL, panR, ref rng);
+                            shellHz, userDecaySec, sizeBM, wallM, p.ShapeB, contactSec, lossB, effResB, load,
+                            shellGainRatio * physScale, panL, panR, supportSigma, ref rng);
                     }
                 }
 
@@ -1634,12 +1629,13 @@ namespace PhysSE.Core
                 clickHz, contactMs, effStiff, pairContactLoss, effDrive, clickGain, panL, panR, ref rng, unevenA);
 
             // 2) 打撃子（部品 A）＋接触近傍の局所高周波モーダルバンク（2〜8kHz 帯の明瞭な構造固有モード立ち上げ）
+            float supportSigma = ModalSynthesizer.ComputeSupportSigma(p.SupportDecayMs);
             float strikerModalRatio = 0.34f * (0.45f + 0.55f * effStiff) * (0.35f + 0.65f * (1.0f - strikerEffLoss)) * (0.55f + 0.45f * effRes);
             if (strikerModalRatio > 0.02f)
             {
                 AddStrikerLocalModes(buf, ch, totalFrames, sr, seatFrame,
                     cA, sizeAM, sizeBM, p.ShapeA, contactSec, strikerEffLoss, effRes, load, pitchScale,
-                    strikerModalRatio * clickGain, panL, panR, ref rng);
+                    strikerModalRatio * clickGain, panL, panR, supportSigma, ref rng);
             }
 
             // 3) 物理微小バウンス（ModDepth 指定時のみ、反発係数 e に従う幾何等比収縮と接触時間スケーリング）
@@ -1658,7 +1654,7 @@ namespace PhysSE.Core
                     {
                         AddStrikerLocalModes(buf, ch, totalFrames, sr, b1Start,
                             cA, sizeAM, sizeBM, p.ShapeA, c1Ms * 0.001f, strikerEffLoss, effRes, load, pitchScale,
-                            strikerModalRatio * a1 * 0.65f, panL, panR, ref rng);
+                            strikerModalRatio * a1 * 0.65f, panL, panR, supportSigma, ref rng);
                     }
                 }
                 if (bounceDepth > 0.35f)
@@ -1713,15 +1709,9 @@ namespace PhysSE.Core
                 float userDecaySec = (MathEx.IsFinite(p.DecayMs) && p.DecayMs > 0f)
                     ? MathEx.Clamp(p.DecayMs * 0.001f, 0.003f, 2.0f)
                     : -1f;
-                float latchShellDecaySec = userDecaySec;
-                if (ModalSynthesizer.ComputeSupportSigma(p.SupportDecayMs) > 0f)
-                {
-                    float supSec = Math.Max(0.002f, p.SupportDecayMs * 0.001f);
-                    latchShellDecaySec = latchShellDecaySec > 0f ? Math.Min(latchShellDecaySec, supSec) : supSec;
-                }
                 AddHollowShellResonance(buf, ch, totalFrames, sr, seatFrame,
-                    shellHz, latchShellDecaySec, sizeBM, wallM, p.ShapeB, contactSec, lossB, effRes, load,
-                    shellGainRatio * clickGain, panL, panR, ref rng);
+                    shellHz, userDecaySec, sizeBM, wallM, p.ShapeB, contactSec, lossB, effRes, load,
+                    shellGainRatio * clickGain, panL, panR, supportSigma, ref rng);
             }
 
             // 5) 剛体運動量伝達 J = (1+e) m* v_n に基づく二次側筐体＋支持構造の過減衰低域反動衝撃（60〜220Hz）
@@ -1820,11 +1810,12 @@ namespace PhysSE.Core
             float[] buf, int ch, int totalFrames, int sr, int startFrame,
             float cA, float sizeAM, float sizeBM, ShapeKind shapeA,
             float contactSec, float lossA, float effRes, float load, float pitchScale,
-            float amp, float panL, float panR, ref FastDeterministicRng rng)
+            float amp, float panL, float panR, float supportSigma, ref FastDeterministicRng rng)
         {
             if (startFrame < 0 || startFrame >= totalFrames || amp <= 1e-4f) return;
             int remaining = totalFrames - startFrame;
             if (remaining <= 4) return;
+            float safeSupSigma = Math.Max(0f, supportSigma);
 
             float nyq = sr * 0.44f;
             float invSr = 1.0f / sr;
@@ -1879,8 +1870,9 @@ namespace PhysSE.Core
                 float hfDampAdd = hfExcess * hfExcess * MathEx.Lerp(85f, 260f, lossA);
                 // 低次（支配的曲げ・ねじりモード）ほど Q を僅かに保ち、高次ほど速やかに収束させる
                 float orderDampMul = m < 3 ? 0.86f : (1.0f + 0.09f * (m - 2));
-                float sigma = MathEx.Clamp((float)Math.PI * freq * etaTotal * orderDampMul + 38.0f + hfDampAdd, 45.0f, 2200.0f);
-                float energyNorm = (float)Math.Sqrt(sigma / 240.0f);
+                float sigmaBase = MathEx.Clamp((float)Math.PI * freq * etaTotal * orderDampMul + 38.0f + hfDampAdd, 45.0f, 2200.0f);
+                float energyNorm = (float)Math.Sqrt(sigmaBase / 240.0f);
+                float sigma = MathEx.Clamp(sigmaBase + safeSupSigma, 45.0f, 6000.0f);
                 float modeWeight = (m < 4 ? 1.18f : 0.86f) / (1.0f + 0.14f * m) * rng.Range(0.76f, 1.24f);
                 float modeSign = rng.NextFloat() < 0.5f ? 1.0f : -1.0f;
                 float modeAmp = amp * 0.145f * energyNorm * modeWeight * hertzGain * radEff * modeSign;
@@ -1968,11 +1960,12 @@ namespace PhysSE.Core
             float[] buf, int ch, int totalFrames, int sr, int startFrame,
             float baseHz, float userDecaySec, float sizeBM, float wallM, ShapeKind shapeB,
             float contactSec, float internalLoss, float effRes, float load,
-            float amp, float panL, float panR, ref FastDeterministicRng rng)
+            float amp, float panL, float panR, float supportSigma, ref FastDeterministicRng rng)
         {
             if (startFrame < 0 || startFrame >= totalFrames || amp <= 1e-4f) return;
             int remaining = totalFrames - startFrame;
             if (remaining <= 4) return;
+            float safeSupSigma = Math.Max(0f, supportSigma);
 
             float invSr = 1.0f / sr;
             float nyq = sr * 0.44f;
@@ -2023,10 +2016,11 @@ namespace PhysSE.Core
                         : freq;
                     float hfExcess = Math.Max(0f, (freq - 7800f) / 6800f);
                     float hfDampAdd = hfExcess * hfExcess * MathEx.Lerp(55f, 180f, internalLoss);
-                    float sigma = MathEx.Clamp(((float)Math.PI * fDamp * etaMode + floorDamp) * resDampScale * decayOverrideScale + hfDampAdd, 2.2f, 1250.0f);
+                    float sigmaBase = MathEx.Clamp(((float)Math.PI * fDamp * etaMode + floorDamp) * resDampScale * decayOverrideScale + hfDampAdd, 2.2f, 1250.0f);
 
-                    // モード等エネルギー正規化 (A_k ∝ sqrt(σ_k)) + 接触点モード形状符号 (±1)
-                    float energyNorm = (float)Math.Sqrt(sigma / 120.0f);
+                    // モード等エネルギー正規化 (A_k ∝ sqrt(σ_base)) + 接触点モード形状符号 (±1)。外部支持減衰は初期振幅を変えず余韻率のみ加算する
+                    float energyNorm = (float)Math.Sqrt(sigmaBase / 120.0f);
+                    float sigma = MathEx.Clamp(sigmaBase + safeSupSigma, 2.2f, 6000.0f);
                     float modeWeight = (1.0f / (1.0f + 0.14f * k)) * rng.Range(0.75f, 1.25f);
                     float modeSign = rng.NextFloat() < 0.5f ? 1.0f : -1.0f;
                     float modeAmp = amp * 0.062f * doubletGain * energyNorm * modeWeight * radEff * hertzGain * modeSign;
@@ -2114,8 +2108,9 @@ namespace PhysSE.Core
                     float radEff = MathEx.Clamp((float)(ka2 / (0.36 + ka2)), 0.02f, 1.0f);
                     float fRatio = freq / hertzCutHz;
                     float hertzGain = 1.0f / (1.0f + fRatio * fRatio);
-                    float sigma = MathEx.Clamp(((float)Math.PI * freq / Math.Max(2.5f, cavQ)) * decayOverrideScale, 6.0f, 900.0f);
-                    float energyNorm = (float)Math.Sqrt(sigma / 140.0f);
+                    float sigmaBase = MathEx.Clamp(((float)Math.PI * freq / Math.Max(2.5f, cavQ)) * decayOverrideScale, 6.0f, 900.0f);
+                    float energyNorm = (float)Math.Sqrt(sigmaBase / 140.0f);
+                    float sigma = MathEx.Clamp(sigmaBase + safeSupSigma, 6.0f, 6000.0f);
                     float wCav = (pIdx == 0 ? 0.85f : 1.0f / (1.0f + 0.30f * pIdx)) * rng.Range(0.80f, 1.20f);
                     float cavSign = rng.NextFloat() < 0.5f ? 1.0f : -1.0f;
                     float modeAmp = amp * 0.048f * energyNorm * cavShapeMix * wCav * radEff * hertzGain * cavSign;
@@ -2171,6 +2166,11 @@ namespace PhysSE.Core
                 if (userDecaySec > 0f)
                 {
                     shellT60 = Math.Min(shellT60, Math.Max(0.06f, userDecaySec * 3.4f));
+                }
+                if (safeSupSigma > 0f)
+                {
+                    float supT60 = 6.907755f / safeSupSigma;
+                    shellT60 = MathEx.Clamp(1.0f / (1.0f / Math.Max(0.002f, shellT60) + 1.0f / Math.Max(0.002f, supT60)), 0.002f, 1.35f);
                 }
 
                 int fieldLen = Math.Min(remaining, Math.Max(128, (int)(shellT60 * 0.92f * sr)));

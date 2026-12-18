@@ -106,6 +106,40 @@ internal static class MechanismChecks
         impact.WallThicknessAMm = -1f;
         impact.WallThicknessMm = 20f;
         Check(thinB.SequenceEqual(RenderLayer(impact)), "explicit B must override legacy wall field without inferring A");
+
+        var shellLatch = new AtomicLayer
+        {
+            Kind = AtomicPrimitiveKind.MechLatch, ShapeA = ShapeKind.Box, ShapeB = ShapeKind.Box,
+            MaterialA = MaterialId.Steel, MaterialB = MaterialId.Steel,
+            SizeAMm = 40f, SizeBMm = 190f, WallThicknessBMm = 4f,
+            SpeedMs = 8f, Hardness = 0.9f, Resonance = 0.85f, NormalLoad = 0.25f
+        };
+        var latchFree = RenderLayer(shellLatch);
+        shellLatch.SupportDecayMs = 20f;
+        var latchDamped = RenderLayer(shellLatch);
+        float latchFreeTail = Peak(latchFree, 0.16f, 0.35f);
+        float latchDampedTail = Peak(latchDamped, 0.16f, 0.35f);
+        Check(latchDampedTail < 0.08f * latchFreeTail,
+            $"MechLatch SupportDecayMs must damp thin-shell and striker modal tails by T60 (free={latchFreeTail:F6}, damped={latchDampedTail:F6})");
+        Check(Peak(latchDamped, 0f, 0.005f) <= 1.05f * Peak(latchFree, 0f, 0.005f),
+            $"MechLatch SupportDecayMs must not inflate initial attack peak (free={Peak(latchFree, 0f, 0.005f):F6}, damped={Peak(latchDamped, 0f, 0.005f):F6})");
+
+        var largeShellImpact = new AtomicLayer
+        {
+            Kind = AtomicPrimitiveKind.MaterialImpact, ShapeA = ShapeKind.Box, ShapeB = ShapeKind.Box,
+            MaterialA = MaterialId.Steel, MaterialB = MaterialId.Steel,
+            SizeAMm = 120f, SizeBMm = 400f, WallThicknessAMm = 4f, WallThicknessBMm = 2f,
+            SpeedMs = 6f, Hardness = 0.9f, Resonance = 0.85f, NormalLoad = 0.25f
+        };
+        var largeFree = RenderLayer(largeShellImpact);
+        largeShellImpact.SupportDecayMs = 15f;
+        var largeDamped = RenderLayer(largeShellImpact);
+        float largeFreeTail = Peak(largeFree, 0.16f, 0.35f);
+        float largeDampedTail = Peak(largeDamped, 0.16f, 0.35f);
+        Check(largeDampedTail < 0.08f * largeFreeTail,
+            $"MaterialImpact SupportDecayMs must damp large thin-shell FDN and modal tails (free={largeFreeTail:F6}, damped={largeDampedTail:F6})");
+        Check(Peak(largeDamped, 0f, 0.005f) <= 1.05f * Peak(largeFree, 0f, 0.005f),
+            $"MaterialImpact SupportDecayMs must not inflate initial attack peak (free={Peak(largeFree, 0f, 0.005f):F6}, damped={Peak(largeDamped, 0f, 0.005f):F6})");
         Console.WriteLine("Mechanism checks passed.");
     }
 
