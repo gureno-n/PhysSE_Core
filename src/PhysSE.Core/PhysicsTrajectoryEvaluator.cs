@@ -235,9 +235,23 @@ namespace PhysSE.Core
         private static Vec3 PredictFreeVelocity(Vec3 v0, float g, float t, bool floorEnabled, float p0Y, float floorY)
         {
             if (g <= 1e-4f) return v0;
-            float y = p0Y + v0.Y * t - 0.5f * g * t * t;
-            if (floorEnabled && y <= floorY && (v0.Y - g * t) < 0f)
-                return new Vec3(v0.X, 0f, v0.Z);
+            if (floorEnabled)
+            {
+                if (p0Y <= floorY + 1e-4f)
+                {
+                    if (v0.Y <= 0f)
+                        return new Vec3(v0.X, v0.Y < -0.05f && t <= 0.005f ? v0.Y : 0f, v0.Z);
+                }
+                else
+                {
+                    float disc = v0.Y * v0.Y + 2f * g * (p0Y - floorY);
+                    float tFloor = (v0.Y + (float)Math.Sqrt(Math.Max(0f, disc))) / g;
+                    if (t > tFloor + 0.005f)
+                        return new Vec3(v0.X, 0f, v0.Z);
+                    float tEff = Math.Min(t, tFloor);
+                    return v0 + new Vec3(0f, -g * tEff, 0f);
+                }
+            }
             return v0 + new Vec3(0f, -g * t, 0f);
         }
 

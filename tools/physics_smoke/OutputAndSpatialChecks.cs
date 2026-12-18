@@ -127,7 +127,8 @@ internal static class OutputAndSpatialChecks
         var scene = ContactScene();
         scene.Room.EnableFloor = true;
         scene.Simulation.DurationSec = 2f;
-        scene.BodyA.Position = new Vec3(-0.7f, 2, 0);
+        // Compensate for ~0.186m parabolic drop over 0.195s flight under 9.81 m/s^2 gravity so A strikes B's left face squarely.
+        scene.BodyA.Position = new Vec3(-0.7f, 2.186f, 0);
         scene.BodyA.Velocity = new Vec3(5, 0, 0);
         scene.BodyB.Position = new Vec3(0.5f, 2, 0);
         // Strike on the listener’s right; the rebound lands on the left.
