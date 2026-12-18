@@ -382,8 +382,8 @@ namespace PhysSE.Core
         public float Hardness = 0.65f;
         /// <summary>響き・余韻 (0.0〜1.0)。高いほど減衰が長く残る。</summary>
         public float Resonance = 0.55f;
-        /// <summary>支持・拘束ダンピング (0.0=自由支持/宙吊り, 0.3=接地・机置き, 0.6=手持ち・ガイド保持, 0.85-1.0=強拘束・締結固定)</summary>
-        public float SupportDamping = 0.0f;
+        /// <summary>外部支持・拘束による余韻減衰時間 T60 [ms] (&lt;0 または ∞ = 自由支持/制振なし, 0 = 余韻ゼロ/完全制振, 10-25 = 締結固定, 35-80 = 手持ち/ガイド, 120-300 = 机置き)</summary>
+        public float SupportDecayMs = -1f;
         /// <summary>表面のザラザラ感 (0.0〜1.0)。摩擦音の質感に影響。</summary>
         public float Roughness = 0.35f;
         /// <summary>表面の巨視的な凹凸・へこみ (0.0〜1.0)。物体Bのゴリゴリ摩擦・形状凹凸に影響。</summary>
@@ -526,7 +526,7 @@ namespace PhysSE.Core
                 SizeZ = SizeZ,
                 Hardness = Hardness,
                 Resonance = Resonance,
-                SupportDamping = SupportDamping,
+                SupportDecayMs = SupportDecayMs,
                 Roughness = Roughness,
                 Unevenness = Unevenness,
                 WaterDepth = WaterDepth,

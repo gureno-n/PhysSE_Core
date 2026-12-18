@@ -59,7 +59,7 @@ namespace PhysSE.McpServer
             ""resonance"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Modal sustain/ring length"" },
             ""roughness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Micro surface friction texture"" },
             ""unevenness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Macroscopic surface bumps / shape irregularity (0.0-1.0); active on both bodyA and bodyB during sliding and rolling"" },
-            ""supportDamping"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""External mounting/support damping (0.0=free/suspended, 0.3=resting on surface, 0.6=hand-held/guided, 0.85-1.0=clamped/bolted frame); damps free-end ringing without stripping initial impact body"" },
+            ""supportDecayMs"": { ""type"": ""number"", ""minimum"": -1.0, ""maximum"": 10000.0, ""description"": ""External mounting/support ring decay time T60 [ms] (<0 or omitted = free/suspended/infinite, 0 = zero tail/fully damped, 10-25 = clamped/bolted, 35-80 = handheld/guided, 120-300 = resting on surface); cuts ringing tail at exact ms while preserving initial attack and material character"" },
             ""waterDepth"": { ""type"": ""number"", ""minimum"": 0.001, ""maximum"": 5.0, ""description"": ""Water depth [m] for WaterPool/liquid (0.001-0.025m shallow film/puddle, 0.03m+ deep pool). Overrides WaterPool sizeY/sizeYMm."" },
             ""isStatic"": { ""type"": ""boolean"" },
             ""plateResonance"": {
@@ -117,7 +117,7 @@ namespace PhysSE.McpServer
           ""normalLoad"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Applied normal contact load / preload (0.0-1.0); omit for neutral default"" },
           ""hardness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
           ""resonance"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
-          ""supportDamping"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""External mounting/support damping (0.0=free/suspended, 0.3=resting, 0.6=hand-held/guided, 0.85-1.0=clamped/bolted); damps free-end ringing while preserving initial attack"" }
+          ""supportDecayMs"": { ""type"": ""number"", ""minimum"": -1.0, ""maximum"": 10000.0, ""description"": ""External mounting/support ring decay time T60 [ms] (<0 or omitted = free/infinite, 0 = zero tail, 10-25 = clamped/bolted, 35-80 = handheld/guided, 120-300 = resting); cuts ringing tail while preserving initial attack"" }
         }
       }";
 

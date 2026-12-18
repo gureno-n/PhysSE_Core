@@ -7,6 +7,18 @@ namespace PhysSE.Core
     /// </summary>
     public static class ModalSynthesizer
     {
+        /// <summary>
+        /// 外部支持による余韻減衰時間 T60 [ms] を物理減衰率 σ [1/s] へ変換する。
+        /// &lt;0 または ∞ / NaN は自由支持（σ=0）。0 は完全制振（最小2ms相当で余韻ゼロ）。
+        /// </summary>
+        public static float ComputeSupportSigma(float supportDecayMs)
+        {
+            if (float.IsNaN(supportDecayMs) || float.IsPositiveInfinity(supportDecayMs) || supportDecayMs < 0f)
+                return 0f;
+            float t60Sec = Math.Max(0.002f, supportDecayMs * 0.001f);
+            return 6.907755f / t60Sec;
+        }
+
         public static void SynthesizeBodyModes(
             float[] buffer,
             int sampleRate,
@@ -442,8 +454,8 @@ namespace PhysSE.Core
 
             float sup = MathEx.Clamp01(resonanceSuppression);
             float jd = MathEx.Clamp01(jointDamping);
-            float jdA = MathEx.Clamp01(Math.Max(jd, bodyA.SupportDamping));
-            float jdB = MathEx.Clamp01(Math.Max(jd, bodyB.SupportDamping));
+            float sigmaSupA = ComputeSupportSigma(bodyA.SupportDecayMs);
+            float sigmaSupB = ComputeSupportSigma(bodyB.SupportDecayMs);
             bool isReceiverA = bodyA.IsStatic || (!bodyB.IsStatic && sizeA > sizeB * 1.35f);
             bool isReceiverB = bodyB.IsStatic || (!bodyA.IsStatic && sizeB > sizeA * 1.35f);
             float elastomerA = defA.ElastomerScore;
@@ -459,12 +471,17 @@ namespace PhysSE.Core
                     lowAttenA *= MathEx.Lerp(1.0f, isReceiverA ? 0.18f : 0.55f, sup);
                     gainA *= MathEx.Lerp(1.0f, isReceiverA ? 0.62f : 0.88f, sup);
                 }
-                if (jdA > 0.001f)
+                if (jd > 0.001f)
                 {
-                    // 法線予圧・締結支持（SupportDamping）による界面摩擦減衰（低域の初撃ボディは削らず、自由端的な長い高Q純音残響のみを物理的に制振）
-                    dampA *= MathEx.Lerp(1.0f, 6.5f, jdA);
-                    dampAddA += jdA * 95.0f;
-                    gainA *= MathEx.Lerp(1.0f, 0.58f, jdA);
+                    // 法線予圧による界面摩擦減衰（低域の初撃ボディは削らず、自由端的な長い高Q純音残響のみを物理的に制振）
+                    dampA *= MathEx.Lerp(1.0f, 6.5f, jd);
+                    dampAddA += jd * 95.0f;
+                    gainA *= MathEx.Lerp(1.0f, 0.58f, jd);
+                }
+                if (sigmaSupA > 0f)
+                {
+                    // 外部支持による余韻減衰時間 T60 [ms]（初期アタック・素材感はそのまま、余韻減衰率 σ のみ物理加算）
+                    dampAddA += sigmaSupA;
                 }
                 if (elastomerA > 0.05f)
                 {
@@ -494,11 +511,15 @@ namespace PhysSE.Core
                     lowAttenB *= MathEx.Lerp(1.0f, isReceiverB ? 0.18f : 0.55f, sup);
                     gainB *= MathEx.Lerp(1.0f, isReceiverB ? 0.62f : 0.88f, sup);
                 }
-                if (jdB > 0.001f)
+                if (jd > 0.001f)
                 {
-                    dampB *= MathEx.Lerp(1.0f, 6.5f, jdB);
-                    dampAddB += jdB * 95.0f;
-                    gainB *= MathEx.Lerp(1.0f, 0.58f, jdB);
+                    dampB *= MathEx.Lerp(1.0f, 6.5f, jd);
+                    dampAddB += jd * 95.0f;
+                    gainB *= MathEx.Lerp(1.0f, 0.58f, jd);
+                }
+                if (sigmaSupB > 0f)
+                {
+                    dampAddB += sigmaSupB;
                 }
                 if (elastomerB > 0.05f)
                 {

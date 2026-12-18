@@ -126,7 +126,7 @@ namespace PhysSE.Core
         /// <summary>共鳴長 (0〜1、負値で素材デフォルト自動使用)。</summary>
         public float Resonance = -1f;
         /// <summary>支持・拘束ダンピング (0.0=自由支持, 0.3=接地, 0.6=手持ち・ガイド保持, 0.85-1.0=強拘束; 負数で省略)</summary>
-        public float SupportDamping = -1f;
+        public float SupportDecayMs = -1f;
 
         public AtomicLayer Clone()
         {
@@ -165,7 +165,7 @@ namespace PhysSE.Core
                 NormalLoad = NormalLoad,
                 Hardness = Hardness,
                 Resonance = Resonance,
-                SupportDamping = SupportDamping
+                SupportDecayMs = SupportDecayMs
             };
         }
     }

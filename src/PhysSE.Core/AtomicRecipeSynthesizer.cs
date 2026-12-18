@@ -1071,6 +1071,7 @@ namespace PhysSE.Core
                 Size = sizeAM,
                 Hardness = hard,
                 Resonance = res,
+                SupportDecayMs = p.SupportDecayMs,
                 Roughness = roughA,
                 Unevenness = unevenA
             };
@@ -1080,6 +1081,7 @@ namespace PhysSE.Core
                 Shape = p.ShapeB,
                 Size = sizeBM,
                 Hardness = p.Hardness >= 0f ? hard : defB.DefaultHardness,
+                SupportDecayMs = p.SupportDecayMs,
                 Resonance = p.Resonance >= 0f ? res : defB.DefaultResonance,
                 Roughness = roughB,
                 Unevenness = unevenB,
@@ -1110,8 +1112,7 @@ namespace PhysSE.Core
             // 法線予圧・締結荷重 (NormalLoad > 0.5) および明示 DecayMs に応じた界面摩擦減衰を連続適用（未指定/中立 0.5 では 0.0）
             float load = p.NormalLoad >= 0f ? MathEx.Clamp01(p.NormalLoad) : 0.5f;
             float loadOver = MathEx.Clamp01((load - 0.50f) / 0.50f);
-            float supportDamp = p.SupportDamping >= 0f ? MathEx.Clamp01(p.SupportDamping) : 0f;
-            float jointDamp = Math.Max((float)Math.Pow(loadOver, 1.20) * 0.85f, supportDamp);
+            float jointDamp = (float)Math.Pow(loadOver, 1.20) * 0.85f;
             float decayJointAdd = (userDecaySec > 0f && userDecaySec < 0.26f)
                 ? MathEx.Clamp01((0.26f - userDecaySec) / 0.23f) * 0.52f
                 : 0f;
@@ -1286,8 +1287,14 @@ namespace PhysSE.Core
 
                     if (shellGainRatio > 0.02f)
                     {
+                        float miShellDecaySec = userDecaySec;
+                        if (ModalSynthesizer.ComputeSupportSigma(p.SupportDecayMs) > 0f)
+                        {
+                            float supSec = Math.Max(0.002f, p.SupportDecayMs * 0.001f);
+                            miShellDecaySec = miShellDecaySec > 0f ? Math.Min(miShellDecaySec, supSec) : supSec;
+                        }
                         AddHollowShellResonance(buf, ch, totalFrames, sr, startFrame,
-                            shellHz, userDecaySec, sizeBM, wallM, p.ShapeB, contactSec, lossB, effResB, load,
+                            shellHz, miShellDecaySec, sizeBM, wallM, p.ShapeB, contactSec, lossB, effResB, load,
                             shellGainRatio * physScale, panL, panR, ref rng);
                     }
                 }
@@ -1503,15 +1510,13 @@ namespace PhysSE.Core
             float wallM = EstimateWallThicknessM(layer.ShapeB, sizeBM, layer.EffectiveWallThicknessB);
             float cB = ComputeMaterialSoundSpeed(defB);
             float lossB = ComputeMaterialInternalLoss(defB);
-            float supportDamp = layer.SupportDamping >= 0f ? MathEx.Clamp01(layer.SupportDamping) : 0f;
-            float effRes = (layer.Resonance >= 0f ? MathEx.Clamp01(layer.Resonance) : defB.DefaultResonance) * MathEx.Lerp(1.0f, 0.22f, supportDamp);
+            float effRes = layer.Resonance >= 0f ? MathEx.Clamp01(layer.Resonance) : defB.DefaultResonance;
             float load = layer.NormalLoad >= 0f ? MathEx.Clamp01(layer.NormalLoad) : 0.5f;
-            float mountLoad = MathEx.Clamp01(load + supportDamp * (1.0f - load) * 0.85f);
             float largeShell = ComputeLargeThinShellFactor(sizeBM, wallM, layer.ShapeB);
             float baseHz = layer.FreqEndHz > 25f
                 ? MathEx.Clamp(layer.FreqEndHz, 65f, 6500f)
                 : ComputeShellBaseFreqHz(layer.ShapeB, cB, sizeBM, wallM, 1.0f);
-            float sigma0 = ComputeShellBaseDampingRate(baseHz, lossB, effRes, mountLoad, largeShell);
+            float sigma0 = ComputeShellBaseDampingRate(baseHz, lossB, effRes, load, largeShell) + ModalSynthesizer.ComputeSupportSigma(layer.SupportDecayMs);
             if (MathEx.IsFinite(layer.DecayMs) && layer.DecayMs > 0f)
             {
                 // 受動減衰則: DecayMs 指定で減衰を速める（追加ダンピング）のは自由だが、高周波モードの物理減衰を反物理的に大幅伸長させない
@@ -1539,14 +1544,12 @@ namespace PhysSE.Core
             float stiffB = ComputeMaterialStiffnessNorm(defB);
             float lossB = ComputeMaterialInternalLoss(defB);
 
-            float supportDamp = p.SupportDamping >= 0f ? MathEx.Clamp01(p.SupportDamping) : 0f;
             float effHard = p.Hardness >= 0f ? MathEx.Clamp01(p.Hardness) : defA.DefaultHardness;
-            float effRes = (p.Resonance >= 0f ? MathEx.Clamp01(p.Resonance) : defB.DefaultResonance) * MathEx.Lerp(1.0f, 0.22f, supportDamp);
+            float effRes = p.Resonance >= 0f ? MathEx.Clamp01(p.Resonance) : defB.DefaultResonance;
             float unevenA = p.Unevenness >= 0f ? MathEx.Clamp01(p.Unevenness) : defA.DefaultUnevenness;
             float drive = MathEx.Clamp01(ResolveNonNegative(p.Drive, 0.0f));
             float speed = MathEx.Clamp(ResolvePositive(p.SpeedMs, 3.0f), 0.05f, 80.0f);
             float load = p.NormalLoad >= 0f ? MathEx.Clamp01(p.NormalLoad) : 0.5f;
-            float mountLoad = MathEx.Clamp01(load + supportDamp * (1.0f - load) * 0.85f);
 
             // ShapeA/ShapeB 体積係数を反映した実効質量 mA, mB・換算質量 m*・厳密ヘルツ接触時間 τc
             float volA = ModalSynthesizer.ComputeShapeVolumeFactor(p.ShapeA);
@@ -1710,8 +1713,14 @@ namespace PhysSE.Core
                 float userDecaySec = (MathEx.IsFinite(p.DecayMs) && p.DecayMs > 0f)
                     ? MathEx.Clamp(p.DecayMs * 0.001f, 0.003f, 2.0f)
                     : -1f;
+                float latchShellDecaySec = userDecaySec;
+                if (ModalSynthesizer.ComputeSupportSigma(p.SupportDecayMs) > 0f)
+                {
+                    float supSec = Math.Max(0.002f, p.SupportDecayMs * 0.001f);
+                    latchShellDecaySec = latchShellDecaySec > 0f ? Math.Min(latchShellDecaySec, supSec) : supSec;
+                }
                 AddHollowShellResonance(buf, ch, totalFrames, sr, seatFrame,
-                    shellHz, userDecaySec, sizeBM, wallM, p.ShapeB, contactSec, lossB, effRes, mountLoad,
+                    shellHz, latchShellDecaySec, sizeBM, wallM, p.ShapeB, contactSec, lossB, effRes, load,
                     shellGainRatio * clickGain, panL, panR, ref rng);
             }
 
@@ -2592,11 +2601,10 @@ namespace PhysSE.Core
                     : MathEx.Clamp(0.038f * cB / Math.Max(0.008f, sizeBM) * pitchScale, 140f, Math.Min(4200f, nyq * 0.55f)));
 
             // 摺動中の強い面接触摩擦ダンピング（Q ≈ 2.2..5.5 へ物理制振し、単一周波数の鐘鳴り・金属リングを完全防止）
-            float supportDamp = p.SupportDamping >= 0f ? MathEx.Clamp01(p.SupportDamping) : 0f;
-            float supportDampMul = MathEx.Lerp(1.0f, 2.20f, supportDamp);
-            float etaSlideA = ((0.012f + 0.095f * lossA * lossA) + MathEx.Lerp(0.085f, 0.220f, load) * MathEx.Lerp(1.45f, 0.72f, effRes)) * supportDampMul;
-            float etaSlideB = ((0.014f + 0.115f * lossB * lossB) + MathEx.Lerp(0.075f, 0.195f, load) * MathEx.Lerp(1.45f, 0.72f, effRes)) * supportDampMul;
-            float sigmaFloor = MathEx.Lerp(210.0f, 440.0f, load) * MathEx.Lerp(1.0f, 1.85f, supportDamp);
+            float sigmaSupSlide = ModalSynthesizer.ComputeSupportSigma(p.SupportDecayMs);
+            float etaSlideA = (0.012f + 0.095f * lossA * lossA) + MathEx.Lerp(0.085f, 0.220f, load) * MathEx.Lerp(1.45f, 0.72f, effRes);
+            float etaSlideB = (0.014f + 0.115f * lossB * lossB) + MathEx.Lerp(0.075f, 0.195f, load) * MathEx.Lerp(1.45f, 0.72f, effRes);
+            float sigmaFloor = MathEx.Lerp(210.0f, 440.0f, load) + sigmaSupSlide * 0.65f;
 
             for (int k = 0; k < 4 && modeCount < maxModes; k++)
             {
@@ -2957,6 +2965,7 @@ namespace PhysSE.Core
                 Size = pawlSize,
                 Hardness = hard,
                 Resonance = res,
+                SupportDecayMs = p.SupportDecayMs,
                 Roughness = rough,
                 Unevenness = defA.DefaultUnevenness
             };
@@ -2966,6 +2975,7 @@ namespace PhysSE.Core
                 Shape = p.ShapeB == ShapeKind.WaterPool ? ShapeKind.Cylinder : p.ShapeB,
                 Size = housingSize,
                 Hardness = Math.Max(0.75f, defB.DefaultHardness),
+                SupportDecayMs = p.SupportDecayMs,
                 Resonance = MathEx.Clamp(res * 1.15f, 0.05f, 0.45f),
                 Roughness = rough,
                 Unevenness = defB.DefaultUnevenness,
@@ -2987,8 +2997,7 @@ namespace PhysSE.Core
 
             float load = p.NormalLoad >= 0f ? MathEx.Clamp01(p.NormalLoad) : 0.5f;
             float loadOver = MathEx.Clamp01((load - 0.50f) / 0.50f);
-            float supportDamp = p.SupportDamping >= 0f ? MathEx.Clamp01(p.SupportDamping) : 0f;
-            float jointDamp = Math.Max((float)Math.Pow(loadOver, 1.15) * 0.75f, supportDamp);
+            float jointDamp = (float)Math.Pow(loadOver, 1.15) * 0.75f;
             float loadMul = (float)Math.Pow(2.0f, (load - 0.5f) * 1.10f);
 
             // 強い共鳴抑制でキンキン鳴らさず乾いた歯車噛み合いクリックにする
