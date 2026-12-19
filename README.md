@@ -52,8 +52,7 @@ PhysSE は **「素材（何でできているか）」「現象（何が起き�
 {
   "mcpServers": {
     "physse": {
-      "command": "/path/to/PhysSE.McpServer",
-      "args": ["--workspace-root", "/path/to/your/output-workspace"]
+      "command": "/path/to/PhysSE.McpServer"
     }
   }
 }
@@ -63,7 +62,7 @@ PhysSE は **「素材（何でできているか）」「現象（何が起き�
 
 ```bash
 dotnet build PhysSE.sln -c Release
-dotnet run --project src/PhysSE.McpServer/PhysSE.McpServer.csproj -c Release -- --workspace-root /path/to/your/workspace
+dotnet run --project src/PhysSE.McpServer/PhysSE.McpServer.csproj -c Release
 ```
 
 MCP クライアントから `dll` を直接起動する場合の設定例：
@@ -74,16 +73,19 @@ MCP クライアントから `dll` を直接起動する場合の設定例：
     "physse": {
       "command": "dotnet",
       "args": [
-        "/path/to/PhysSE_Core/src/PhysSE.McpServer/bin/Release/net10.0/PhysSE.McpServer.dll",
-        "--workspace-root",
-        "/path/to/your/output-workspace"
+        "/path/to/PhysSE_Core/src/PhysSE.McpServer/bin/Release/net10.0/PhysSE.McpServer.dll"
       ]
     }
   }
 }
 ```
 
-- 任意の外部プリセットフォルダを読み込む場合は環境変数 `PHYSSE_PRESETS_DIR` を指定できます（未指定時は内蔵プリセットを使用）。
+### 出力先と起動オプション / Output & CLI Options
+
+- **既定の出力先**: 引数なしで起動した場合、出力先未指定または相対パスのファイルは `<Documents>/PhysSoundEngine/Exports/MCP` に保存されます。プロンプト等で別の絶対パスを指定した場合はそちらへ保存されます（`--allowed-output-root` 未指定時）。
+- `--output-dir <path>`: 出力先未指定・相対パス時の既定出力先フォルダを変更します。
+- `--allowed-output-root <path>`: ファイル書き込みを許可するルートディレクトリを制限します（環境変数 `PHYSSE_ALLOWED_OUTPUT_ROOT`、または既定出力先配下のみに制限する `PHYSSE_STRICT_OUTPUT_ROOT=1` でも指定可能）。
+- `--presets-dir <path>`: 任意の外部プリセットフォルダを読み込みます（環境変数 `PHYSSE_PRESETS_DIR` でも指定可能。未指定時は内蔵プリセットを使用）。
 
 ## Unity への導入 / Unity Package Manager (UPM)
 
