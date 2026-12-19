@@ -142,7 +142,15 @@ namespace PhysSE.Core
         {
             _ordered = new List<MaterialDefinition>
             {
-                // --- 石 (3種) ---
+                // --- 石 (4種) ---
+                new MaterialDefinition(
+                    MaterialId.Concrete, MaterialCategory.Stone,
+                    "石：コンクリート", "硬く内部減衰の大きいコンクリート。床・壁・舗装面の打撃や足音に。",
+                    0.58f, 0.59f, 0.60f,
+                    30f, 2400f, 430f, 32.0f, 0.50f, true, 40.0f, 0.42f, false, 0.78f, 0.22f, 0.68f, 0.25f,
+                    BuildModes(26, 1.0f, 1.33f, 0.65f, 1.38f, seed: 104),
+                    porosity: 0.14f, viscoelasticLoss: 0.08f, granularity: 0.22f),
+
                 new MaterialDefinition(
                     MaterialId.Granite, MaterialCategory.Stone,
                     "石：御影石（硬い石）", "重く硬い岩石。カツンと澄んだ高域と重みのある低域。",

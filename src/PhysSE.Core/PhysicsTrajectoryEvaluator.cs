@@ -905,6 +905,11 @@ namespace PhysSE.Core
             float restitution = MathEx.Clamp((defA.Restitution + defB.Restitution) * 0.5f * MathEx.Lerp(0.85f, 1.12f, (state.BodyA.Hardness + state.BodyB.Hardness) * 0.5f), 0.22f, 0.76f);
 
             bool floorEnabled = state.Room.EnableFloor;
+            MaterialDefinition defFloor = MaterialLibrary.Get(state.Room.FloorMaterial);
+            float floorRestitution = MathEx.Clamp(
+                (defA.Restitution + defFloor.Restitution) * 0.5f
+                * MathEx.Lerp(0.85f, 1.12f, (state.BodyA.Hardness + state.Room.FloorHardness) * 0.5f),
+                0.20f, 0.76f);
             Vec3 halfAEval = GetHalfExtents(state.BodyA);
             Vec3 halfBEval = GetHalfExtents(state.BodyB);
             float floorHalfYA = halfAEval.Y;
@@ -915,10 +920,10 @@ namespace PhysSE.Core
 
             // 転がり摩擦係数（球/円柱は長時間コロコロ転がり、箱/板は減速してピタッと止まる）
             float muFloorDecel = isRollableA
-                ? MathEx.Lerp(0.042f, 0.135f, MathEx.Clamp01((state.BodyA.Roughness + state.BodyB.Roughness) * 0.5f + (state.BodyB.Unevenness + state.BodyA.Unevenness * 0.65f) * 0.35f))
-                  * MathEx.Lerp(1.22f, 0.78f, (state.BodyA.Hardness + state.BodyB.Hardness) * 0.5f)
+                ? MathEx.Lerp(0.042f, 0.135f, MathEx.Clamp01((state.BodyA.Roughness + state.Room.FloorRoughness) * 0.5f + (state.Room.FloorUnevenness + state.BodyA.Unevenness * 0.65f) * 0.35f))
+                  * MathEx.Lerp(1.22f, 0.78f, (state.BodyA.Hardness + state.Room.FloorHardness) * 0.5f)
                   * (state.BodyA.Shape == ShapeKind.Cylinder ? 1.35f : 1.0f)
-                : MathEx.Lerp(0.30f, 0.56f, (state.BodyA.Roughness + state.BodyB.Roughness) * 0.5f);
+                : MathEx.Lerp(0.30f, 0.56f, (state.BodyA.Roughness + state.Room.FloorRoughness) * 0.5f);
 
             bool bouncedOnce = false;
             int abImpactCount = 1;
@@ -1115,7 +1120,7 @@ namespace PhysSE.Core
                             }
                         }
 
-                        // 床面反発＆転がり（床 ON の場合のみ y=0 面に反応し、物体B素材と同期した床音を発生）
+                        // 床面反発＆転がり（床 ON の場合のみ y=0 面に反応し、独立した床素材で床音を発生）
                         if (floorEnabled)
                         {
                             if (!state.BodyA.IsStatic && pA.Y <= floorY)
@@ -1125,7 +1130,7 @@ namespace PhysSE.Core
                                 {
                                     float hitVy = -vA.Y;
                                     float horizNow = (float)Math.Sqrt(vA.X * vA.X + vA.Z * vA.Z);
-                                    float eFloor = MathEx.Clamp(restitution * 0.84f, 0.18f, 0.72f);
+                                    float eFloor = MathEx.Clamp(floorRestitution * 0.84f, 0.18f, 0.72f);
                                     float newVy = hitVy * eFloor;
                                     float horizKeep = isRollableA ? 0.88f : 0.72f;
 

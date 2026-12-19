@@ -89,7 +89,8 @@ namespace PhysSE.Core
         FoliageLeaf,
         ClothFabric,
         // 追加素材（既存 enum 値互換のため末尾配置）
-        TemperedGlass
+        TemperedGlass,
+        Concrete
     }
 
     public enum ShapeKind
@@ -567,8 +568,18 @@ namespace PhysSE.Core
         public float Absorption = 0.35f;
         /// <summary>部屋の反響を有効にするか。</summary>
         public bool EnableReverb = true;
-        /// <summary>物理床 (y=0) を有効にするか（落下・バウンド・転がり。素材は物体Bと同期）。</summary>
+        /// <summary>物理床 (y=0) を有効にするか（落下・バウンド・転がり）。</summary>
         public bool EnableFloor = true;
+        /// <summary>物理床 (y=0) の材質。既定はコンクリート。</summary>
+        public MaterialId FloorMaterial = MaterialId.Concrete;
+        /// <summary>物理床の硬さ (0.0〜1.0)。</summary>
+        public float FloorHardness = 0.78f;
+        /// <summary>物理床の響き・余韻 (0.0〜1.0)。</summary>
+        public float FloorResonance = 0.22f;
+        /// <summary>物理床の表面ザラつき (0.0〜1.0)。</summary>
+        public float FloorRoughness = 0.68f;
+        /// <summary>物理床の表面凹凸 (0.0〜1.0)。</summary>
+        public float FloorUnevenness = 0.25f;
 
         public RoomParams Clone()
         {
@@ -577,7 +588,12 @@ namespace PhysSE.Core
                 Dimensions = Dimensions,
                 Absorption = Absorption,
                 EnableReverb = EnableReverb,
-                EnableFloor = EnableFloor
+                EnableFloor = EnableFloor,
+                FloorMaterial = FloorMaterial,
+                FloorHardness = FloorHardness,
+                FloorResonance = FloorResonance,
+                FloorRoughness = FloorRoughness,
+                FloorUnevenness = FloorUnevenness
             };
         }
     }
@@ -752,23 +768,25 @@ namespace PhysSE.Core
         }
 
         /// <summary>
-        /// 物理床 (y=0) の等価パラメータを生成する。素材は常に物体Bの物性と同期する。
+        /// 物理床 (y=0) の等価パラメータを生成する。Room の独立した床素材・物性を使用する。
         /// </summary>
         public BodyParams CreateSyncedFloorBodyParams()
         {
+            float span = Math.Max(Room.Dimensions.X, Room.Dimensions.Z);
+            float floorSize = MathEx.Clamp(span * 0.5f, 1.4f, 4.0f);
             return new BodyParams
             {
-                Label = "床 (物体B同期)",
-                Material = BodyB.Material,
-                Shape = ShapeKind.Plate,
+                Label = "床",
+                Material = Room.FloorMaterial,
+                Shape = Room.FloorMaterial == MaterialId.Water ? ShapeKind.WaterPool : ShapeKind.Plate,
                 Position = Vec3.Zero,
                 Velocity = Vec3.Zero,
-                Size = Math.Max(1.2f, BodyB.GetHorizontalCharacteristicSize()),
-                Hardness = BodyB.Hardness,
-                Resonance = BodyB.Resonance,
-                Roughness = BodyB.Roughness,
-                Unevenness = BodyB.Unevenness,
-                WaterDepth = BodyB.WaterDepth,
+                Size = floorSize,
+                Hardness = Room.FloorHardness,
+                Resonance = Room.FloorResonance,
+                Roughness = Room.FloorRoughness,
+                Unevenness = Room.FloorUnevenness,
+                WaterDepth = Room.FloorMaterial == MaterialId.Water ? 0.18f : 0.0f,
                 IsStatic = true
             };
         }

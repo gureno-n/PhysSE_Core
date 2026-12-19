@@ -373,7 +373,8 @@ namespace PhysSE.McpServer
 
         private static readonly HashSet<string> AllowedRoomKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "dimensions", "absorption", "enableReverb", "enableFloor"
+            "dimensions", "absorption", "enableReverb", "enableFloor",
+            "floorMaterial", "floorHardness", "floorResonance", "floorRoughness", "floorUnevenness"
         };
 
         private static readonly HashSet<string> AllowedSimulationKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -683,6 +684,19 @@ namespace PhysSE.McpServer
                 room.EnableReverb = rev.GetBoolean();
             if (TryGetProp(el, "enableFloor", out var flr) && (flr.ValueKind == JsonValueKind.True || flr.ValueKind == JsonValueKind.False))
                 room.EnableFloor = flr.GetBoolean();
+            if (TryGetProp(el, "floorMaterial", out var fmat) && TryParseEnum(fmat, out MaterialId parsedFloorMat))
+            {
+                room.FloorMaterial = parsedFloorMat;
+                MaterialDefinition def = MaterialLibrary.Get(parsedFloorMat);
+                room.FloorHardness = def.DefaultHardness;
+                room.FloorResonance = def.DefaultResonance;
+                room.FloorRoughness = def.DefaultRoughness;
+                room.FloorUnevenness = def.DefaultUnevenness;
+            }
+            if (TryGetProp(el, "floorHardness", out var fhard) && TryGetFloat(fhard, out float fhv)) room.FloorHardness = MathEx.Clamp01(fhv);
+            if (TryGetProp(el, "floorResonance", out var fres) && TryGetFloat(fres, out float frsv)) room.FloorResonance = MathEx.Clamp01(frsv);
+            if (TryGetProp(el, "floorRoughness", out var frough) && TryGetFloat(frough, out float frgv)) room.FloorRoughness = MathEx.Clamp01(frgv);
+            if (TryGetProp(el, "floorUnevenness", out var funev) && TryGetFloat(funev, out float fuv)) room.FloorUnevenness = MathEx.Clamp01(fuv);
         }
 
         private static void ApplySimulationPatch(SimulationOptions sim, JsonElement el, string contextPath, List<string> warnings)

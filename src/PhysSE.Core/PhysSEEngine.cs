@@ -521,16 +521,17 @@ namespace PhysSE.Core
             bool debrisIsA = timeline.FracturedBodyIndex == 0;
             MaterialId debrisMat = debrisIsA ? state.BodyA.Material : state.BodyB.Material;
             MaterialId floorMat = state.Room.EnableFloor
-                ? state.BodyB.Material
+                ? state.Room.FloorMaterial
                 : (debrisIsA ? state.BodyB.Material : state.BodyA.Material);
             float debrisHardness = debrisIsA ? state.BodyA.Hardness : state.BodyB.Hardness;
             float floorHardness = state.Room.EnableFloor
-                ? state.BodyB.Hardness
+                ? state.Room.FloorHardness
                 : (debrisIsA ? state.BodyB.Hardness : state.BodyA.Hardness);
             float debrisRes = debrisIsA ? state.BodyA.Resonance : state.BodyB.Resonance;
 
             bool landingOnWater = WaterSynthesizer.IsPoolRole(state.BodyA, state.BodyB)
-                               || WaterSynthesizer.IsPoolRole(state.BodyB, state.BodyA);
+                               || WaterSynthesizer.IsPoolRole(state.BodyB, state.BodyA)
+                               || (state.Room.EnableFloor && state.Room.FloorMaterial == MaterialId.Water);
 
             for (int i = 0; i < timeline.DebrisDrops.Count; i++)
             {

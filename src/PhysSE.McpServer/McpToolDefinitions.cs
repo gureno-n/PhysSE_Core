@@ -27,13 +27,13 @@ namespace PhysSE.McpServer
         {
           ""type"": ""object"",
           ""additionalProperties"": false,
-          ""description"": ""Physical body configuration. Note: bodyB also serves as physical floor material when room.enableFloor is true."",
+          ""description"": ""Physical body configuration."",
           ""properties"": {
             ""label"": { ""type"": ""string"" },
             ""material"": {
               ""type"": ""string"",
               ""enum"": [
-                ""Granite"", ""Sandstone"", ""Pebble"",
+                ""Concrete"", ""Granite"", ""Sandstone"", ""Pebble"",
                 ""Steel"", ""Aluminum"", ""BrassBell"", ""Gold"", ""Silver"", ""Copper"",
                 ""HardwoodOak"", ""SoftwoodCedar"", ""HollowWoodBox"",
                 ""Water"", ""Glass"", ""TemperedGlass"", ""HardPlastic"",
@@ -228,7 +228,22 @@ namespace PhysSE.McpServer
                                 ""dimensions"": " + Vec3SchemaJson + @",
                                 ""absorption"": { ""type"": ""number"", ""minimum"": 0.05, ""maximum"": 0.95 },
                                 ""enableReverb"": { ""type"": ""boolean"", ""description"": ""Note: overwritten to false if export.usagePreset is VRChatSpatialMonoDry unless also set alongside room"" },
-                                ""enableFloor"": { ""type"": ""boolean"", ""description"": ""When true, y=0 acts as a physical floor matching bodyB material for gravity rebounds"" }
+                                ""enableFloor"": { ""type"": ""boolean"", ""description"": ""When true, y=0 acts as a physical floor for gravity rebounds and rolling"" },
+                                ""floorMaterial"": {
+                                  ""type"": ""string"",
+                                  ""enum"": [
+                                    ""Concrete"", ""Granite"", ""Sandstone"", ""Pebble"",
+                                    ""Steel"", ""Aluminum"", ""BrassBell"", ""Gold"", ""Silver"", ""Copper"",
+                                    ""HardwoodOak"", ""SoftwoodCedar"", ""HollowWoodBox"",
+                                    ""Water"", ""Glass"", ""TemperedGlass"", ""HardPlastic"",
+                                    ""Rubber"", ""SoilSand"", ""FoliageLeaf"", ""ClothFabric""
+                                  ],
+                                  ""description"": ""Material of the physical floor at y=0 (default: Concrete)""
+                                },
+                                ""floorHardness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+                                ""floorResonance"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+                                ""floorRoughness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+                                ""floorUnevenness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 }
                               }
                             },
                             ""simulation"": {

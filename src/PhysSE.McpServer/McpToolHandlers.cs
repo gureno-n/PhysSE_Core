@@ -135,6 +135,7 @@ namespace PhysSE.McpServer
                             enableFriction = p.State.Simulation.EnableFriction,
                             enableDebrisOrSplash = p.State.Simulation.EnableDebrisOrSplash,
                             enableFloor = p.State.Room.EnableFloor,
+                            floorMaterial = p.State.Room.FloorMaterial.ToString(),
                             enableReverb = p.State.Room.EnableReverb
                         }
                     });
@@ -192,7 +193,7 @@ namespace PhysSE.McpServer
                         ambientScatter = "連続環境音（雨・砂利など）は generate_material の simulation.enableAmbientScatter=true（単一素材）または ambientLayers（複数プリセット／素材合成）を使用します（DenseBed は内部バランスで自動適用）。",
                         sizeAndAxis = "sizeMm/sizeM は均等サイズ、sizeMm3/sizeXMm/sizeYMm/sizeZMm は 3 軸個別サイズ。",
                         waterDepth = "waterDepth [m] は Water / WaterPool 用の水深（0.001-0.025m で浅水膜・浅水たまり、0.03m+ で深水）。",
-                        floorSync = "room.enableFloor=true のとき y=0 に bodyB と同素材の物理床を配置。",
+                        floorSurface = "room.enableFloor=true のとき y=0 に room.floorMaterial（既定: Concrete）の物理床を配置。",
                         collisionAim = "scene.aimAtBodyB=true を指定すると bodyA の速度ベクトルを bodyB 方向へ向ける。",
                         strictContacts = "simulation.strictContacts=true は形状に基づく最初の接触のみを計算します。aimAtBodyB は併用できません。",
                         spatializeEmissions = "simulation.spatializeEmissions=true は接触音イベントの位置を立体音響処理に使用します。",
