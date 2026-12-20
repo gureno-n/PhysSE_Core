@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 
 namespace PhysSE.Core
@@ -1074,6 +1075,446 @@ namespace PhysSE.Core
             }
 
             return lastEnd + 0.10f;
+        }
+
+        /// <summary>
+        /// 原子レシピ（<see cref="AtomicRecipe"/>）を各レイヤーおよび <see cref="MechanismMotionRecipe"/> 要素ごとの
+        /// 独立ステム（タイムライン開始時刻・定位付き）に分解して合成する。
+        /// 全ステムに共通の基準ゲインを適用するため、タイムライン上で加算合成すると元の相対バランスを維持する。
+        /// </summary>
+        public static IReadOnlyList<RenderedStem> RenderRecipeStems(AtomicRecipe recipe, float outputGainDb = 0f)
+        {
+            if (recipe == null) throw new ArgumentNullException(nameof(recipe));
+
+            int sampleRate = MathEx.Clamp(recipe.SampleRate, 22050, 96000);
+            bool forceMono = recipe.Channels <= 1;
+            List<RawStemBuffer> raw = AtomicRecipeSynthesizer.SynthesizeRawStems(recipe, sampleRate, forceMono);
+            return StemPackaging.PackageWithSharedGain(
+                raw,
+                recipe.AutoNormalize,
+                recipe.TargetPeakDb,
+                outputGainDb);
+        }
+
+        /// <summary>
+        /// 現在の物理シーン（原子レシピ・複合アクション・物理現象・衝突/摩擦/破片）を構成パーツごとの
+        /// 独立ステム（タイムライン開始時刻・定位付き）に分解して合成する。
+        /// </summary>
+        public static IReadOnlyList<RenderedStem> RenderStems(PhysSESceneState state)
+        {
+            if (state == null) throw new ArgumentNullException(nameof(state));
+            ValidateRenderablePhenomenon(state.Phenomenon);
+
+            // 1. AtomicRecipe: 全レイヤー＋SliderMotion をパーツ展開
+            if (state.Phenomenon == PhenomenonId.AtomicRecipe)
+            {
+                var recipe = (state.AtomicRecipe ?? new AtomicRecipe()).Clone();
+                ApplyCompoundActionModulationToRecipe(recipe, state.CompoundAction);
+                bool forceMonoDry = state.Export.UsagePreset == ExportUsagePreset.VRChatSpatialMonoDry;
+                recipe.SampleRate = MathEx.Clamp(state.Export.SampleRate, 22050, 96000);
+                recipe.Channels = forceMonoDry ? 1 : 2;
+                if (forceMonoDry) recipe.ReverbMix = 0f;
+                recipe.Seed = state.Simulation.Seed;
+                recipe.AutoNormalize = state.Export.AutoNormalize;
+                recipe.TargetPeakDb = state.Export.TargetPeakDb;
+                recipe.TrimSilence = state.Export.TrimSilence;
+                if (state.Cavity != null && state.Cavity.LengthM > CavityResonator.BypassLengthThresholdM
+                    && (recipe.Cavity == null || recipe.Cavity.LengthM <= CavityResonator.BypassLengthThresholdM))
+                {
+                    recipe.Cavity = state.Cavity.Clone();
+                }
+                return RenderRecipeStems(recipe, state.Export.OutputGainDb);
+            }
+
+            // 2. CompoundAction: 機構フェーズ／物理成分／カスタムステップごとに展開
+            if (state.Phenomenon == PhenomenonId.CompoundAction)
+            {
+                return RenderCompoundActionStems(state);
+            }
+
+            // 3. PaperSheet / SizzleCut / SpringRatchet: 物理成分ミキサー係数ごとに展開
+            if (state.Phenomenon == PhenomenonId.PaperSheet
+                || state.Phenomenon == PhenomenonId.SizzleCut
+                || state.Phenomenon == PhenomenonId.SpringRatchet)
+            {
+                return RenderComponentPhenomenonStems(state);
+            }
+
+            // 4. ContactFluid: 衝突・床バウンド・摩擦・転がり・破片/水しぶきの物理現象ごとに展開
+            if (state.Phenomenon == PhenomenonId.ContactFluid && !state.Simulation.EnableAmbientScatter)
+            {
+                return RenderContactFluidStems(state);
+            }
+
+            // 5. その他（単一連続現象・散乱など）はそのまま 1 ステムとして返す
+            RenderResult single = Render(state);
+            string fallbackName = !string.IsNullOrWhiteSpace(state.PresetName)
+                ? state.PresetName
+                : GetPhenomenonSnakeCase(state.Phenomenon);
+            return new List<RenderedStem>
+            {
+                new RenderedStem(fallbackName, 0f, 0f, single, 0)
+            };
+        }
+
+        private static IReadOnlyList<RenderedStem> RenderCompoundActionStems(PhysSESceneState state)
+        {
+            int sr = MathEx.Clamp(state.Export.SampleRate, 22050, 96000);
+            float resSup = MathEx.Clamp01(state.Simulation.ResonanceSuppression);
+            float estSec = CompoundActionSynthesizer.EstimateDurationSec(state.CompoundAction);
+            float reqSec = MathEx.Clamp(MathEx.Sanitize(state.ContinuousDurationSec, 3.0f), 0.35f, 30.0f);
+            float durSec = MathEx.Clamp(Math.Max(estSec, reqSec), 0.35f, 30.0f);
+            int totalSamples = Math.Max(64, (int)Math.Ceiling(durSec * sr));
+
+            List<RawStemBuffer> raw = CompoundActionSynthesizer.SynthesizeRawStems(
+                sr, totalSamples, state.CompoundAction, state.Simulation.Seed, resSup);
+
+            return SpatializeAndPackageMonoStems(state, raw, sr, resSup);
+        }
+
+        private static IReadOnlyList<RenderedStem> RenderComponentPhenomenonStems(PhysSESceneState state)
+        {
+            int sr = MathEx.Clamp(state.Export.SampleRate, 22050, 96000);
+            float resSup = MathEx.Clamp01(state.Simulation.ResonanceSuppression);
+            float durSec = MathEx.Clamp(MathEx.Sanitize(state.ContinuousDurationSec, 2.0f), 0.35f, 30.0f);
+            int n = Math.Max(64, (int)Math.Ceiling(durSec * sr));
+            int seed = state.Simulation.Seed;
+            var raw = new List<RawStemBuffer>();
+
+            void AddMono(string name, float[] buf)
+            {
+                var st = StemPackaging.ExtractTrimmedMonoStem(name, buf, sr);
+                if (st != null) raw.Add(st);
+            }
+
+            if (state.Phenomenon == PhenomenonId.PaperSheet && state.PaperSheet != null)
+            {
+                var p = state.PaperSheet;
+                if (p.FrictionMix > 1e-3f)
+                {
+                    var b = new float[n];
+                    var sub = p.Clone(); sub.SnapMix = 0f; sub.FlutterMix = 0f;
+                    PaperSheetSynthesizer.Synthesize(b, sr, sub, seed, resSup);
+                    AddMono("1. Sheet Friction", b);
+                }
+                if (p.SnapMix > 1e-3f)
+                {
+                    var b = new float[n];
+                    var sub = p.Clone(); sub.FrictionMix = 0f; sub.FlutterMix = 0f;
+                    PaperSheetSynthesizer.Synthesize(b, sr, sub, seed, resSup);
+                    AddMono("2. Sheet Snap", b);
+                }
+                if (p.FlutterMix > 1e-3f)
+                {
+                    var b = new float[n];
+                    var sub = p.Clone(); sub.FrictionMix = 0f; sub.SnapMix = 0f;
+                    PaperSheetSynthesizer.Synthesize(b, sr, sub, seed, resSup);
+                    AddMono("3. Sheet Flutter", b);
+                }
+            }
+            else if (state.Phenomenon == PhenomenonId.SizzleCut && state.SizzleCut != null)
+            {
+                var p = state.SizzleCut;
+                if (p.CutMix > 1e-3f)
+                {
+                    var b = new float[n];
+                    var sub = p.Clone(); sub.BoardImpactMix = 0f; sub.SizzleMix = 0f; sub.SteamMix = 0f;
+                    SizzleCutSynthesizer.Synthesize(b, sr, sub, seed, resSup);
+                    AddMono("1. Fiber Cut", b);
+                }
+                if (p.BoardImpactMix > 1e-3f)
+                {
+                    var b = new float[n];
+                    var sub = p.Clone(); sub.CutMix = 0f; sub.SizzleMix = 0f; sub.SteamMix = 0f;
+                    SizzleCutSynthesizer.Synthesize(b, sr, sub, seed, resSup);
+                    AddMono("2. Board Impact", b);
+                }
+                if (p.SizzleMix > 1e-3f)
+                {
+                    var b = new float[n];
+                    var sub = p.Clone(); sub.CutMix = 0f; sub.BoardImpactMix = 0f; sub.SteamMix = 0f;
+                    SizzleCutSynthesizer.Synthesize(b, sr, sub, seed, resSup);
+                    AddMono("3. Surface Sizzle", b);
+                }
+                if (p.SteamMix > 1e-3f)
+                {
+                    var b = new float[n];
+                    var sub = p.Clone(); sub.CutMix = 0f; sub.BoardImpactMix = 0f; sub.SizzleMix = 0f;
+                    SizzleCutSynthesizer.Synthesize(b, sr, sub, seed, resSup);
+                    AddMono("4. Steam Vapor", b);
+                }
+            }
+            else if (state.Phenomenon == PhenomenonId.SpringRatchet && state.SpringRatchet != null)
+            {
+                var p = state.SpringRatchet;
+                if (p.RatchetMix > 1e-3f)
+                {
+                    var b = new float[n];
+                    var sub = p.Clone(); sub.SpringMix = 0f; sub.FrictionMix = 0f;
+                    SpringRatchetSynthesizer.Synthesize(b, sr, sub, seed, resSup);
+                    AddMono("1. Ratchet Teeth", b);
+                }
+                if (p.SpringMix > 1e-3f)
+                {
+                    var b = new float[n];
+                    var sub = p.Clone(); sub.RatchetMix = 0f; sub.FrictionMix = 0f;
+                    SpringRatchetSynthesizer.Synthesize(b, sr, sub, seed, resSup);
+                    AddMono("2. Coil Spring", b);
+                }
+                if (p.FrictionMix > 1e-3f)
+                {
+                    var b = new float[n];
+                    var sub = p.Clone(); sub.RatchetMix = 0f; sub.SpringMix = 0f;
+                    SpringRatchetSynthesizer.Synthesize(b, sr, sub, seed, resSup);
+                    AddMono("3. Mech Friction", b);
+                }
+            }
+
+            if (raw.Count == 0)
+            {
+                RenderResult single = Render(state);
+                return new List<RenderedStem> { new RenderedStem(GetPhenomenonSnakeCase(state.Phenomenon), 0f, 0f, single, 0) };
+            }
+
+            return SpatializeAndPackageMonoStems(state, raw, sr, resSup);
+        }
+
+        private static IReadOnlyList<RenderedStem> RenderContactFluidStems(PhysSESceneState state)
+        {
+            int sr = MathEx.Clamp(state.Export.SampleRate, 22050, 96000);
+            float baseDurationSec = MathEx.Clamp(state.Simulation.DurationSec, 0.3f, 20.0f);
+            var timeline = PhysicsTrajectoryEvaluator.Evaluate(state, state.Simulation.StrictContacts);
+            var defA = MaterialLibrary.Get(state.BodyA.Material);
+            var defB = MaterialLibrary.Get(state.BodyB.Material);
+            bool hasWater = defA.IsLiquid || defB.IsLiquid;
+
+            float requiredTailSec = ComputeRequiredDryTailSec(state, timeline, defA, defB, hasWater, sr);
+            float durationSec = state.Export.TrimSilence
+                ? MathEx.Clamp(Math.Max(baseDurationSec, requiredTailSec), 0.3f, 20.0f)
+                : baseDurationSec;
+            int totalSamples = Math.Max(64, (int)(durationSec * sr));
+
+            bool hasPhysicalFracture = state.Simulation.EnableDebrisOrSplash
+                                       && timeline.PhysicalFractureSeverity > 0.001f
+                                       && timeline.FracturedBodyIndex >= 0;
+            float resSup = MathEx.Clamp01(state.Simulation.ResonanceSuppression);
+            float bubbleSup = MathEx.Clamp01(state.Simulation.BubbleToneSuppression);
+            bool brittleFracture = hasPhysicalFracture &&
+                (timeline.FracturedBodyIndex == 0 ? defA.CanBrittleFracture : defB.CanBrittleFracture);
+            float fractureDamping = 0f;
+            float fracturedIntactScale = 1f;
+            if (brittleFracture)
+            {
+                MaterialId fracturedMaterial = timeline.FracturedBodyIndex == 0 ? defA.Id : defB.Id;
+                fractureDamping = 4.60517f * timeline.PhysicalFractureSeverity /
+                    DebrisSynthesizer.FractureWindowSec(fracturedMaterial);
+                fracturedIntactScale = MathEx.Clamp01(1f - 2.8f * timeline.PhysicalFractureSeverity);
+            }
+
+            var raw = new List<RawStemBuffer>();
+
+            void TryAddMonoGroup(string name, float[] buf)
+            {
+                var st = StemPackaging.ExtractTrimmedMonoStem(name, buf, sr);
+                if (st != null) raw.Add(st);
+            }
+
+            // 1. 主衝突
+            if (timeline.Impacts.Count > 0)
+            {
+                float[] impactBuf = new float[totalSamples];
+                for (int i = 0; i < timeline.Impacts.Count; i++)
+                {
+                    var ev = timeline.Impacts[i];
+                    if (brittleFracture && i > 0)
+                    {
+                        if (fracturedIntactScale <= 0.08f) continue;
+                        ev = new ImpactEvent(ev.TimeSec, ev.Position, ev.Normal, ev.NormalSpeed,
+                            ev.TangentialSpeed, ev.ImpulseScale * fracturedIntactScale);
+                    }
+                    int evSeed = state.Simulation.Seed + i * 131;
+                    ModalSynthesizer.SynthesizeImpactPair(impactBuf, sr, ev, state.BodyA, state.BodyB,
+                        evSeed, resSup, 0f, timeline.FracturedBodyIndex == 0 ? fractureDamping : 0f,
+                        timeline.FracturedBodyIndex == 1 ? fractureDamping : 0f);
+                }
+                TryAddMonoGroup($"Impact ({state.BodyA.Material}/{state.BodyB.Material})", impactBuf);
+
+                if (hasWater)
+                {
+                    float[] waterBuf = new float[totalSamples];
+                    WaterSynthesizer.SynthesizeWaterImpact(waterBuf, sr, timeline.Impacts[0], state.BodyA, state.BodyB, state.Simulation.DebrisAmount, state.Simulation.Seed + 503, resSup, bubbleSup);
+                    TryAddMonoGroup("Water Splash", waterBuf);
+                }
+                else if (hasPhysicalFracture)
+                {
+                    float[] crackBuf = new float[totalSamples];
+                    DebrisSynthesizer.SynthesizeFractureCrack(crackBuf, sr, timeline.Impacts[0], state.BodyA, state.BodyB, state.Simulation.DebrisAmount, timeline.PhysicalFractureSeverity, timeline.FracturedBodyIndex, state.Simulation.Seed + 701);
+                    DebrisSynthesizer.SynthesizeMicroDebrisCloud(crackBuf, sr, timeline.Impacts[0], state.BodyA, state.BodyB, state.Simulation.DebrisAmount, timeline.PhysicalFractureSeverity, timeline.FracturedBodyIndex, state.Simulation.Seed + 907);
+                    TryAddMonoGroup("Fracture Crack", crackBuf);
+                }
+            }
+            else if (!hasWater && hasPhysicalFracture)
+            {
+                float[] crackBuf = new float[totalSamples];
+                float fracSpeed = Math.Max(0.5f, (timeline.EffectiveVelocityA - timeline.EffectiveVelocityB).Length);
+                var fracEv = new ImpactEvent(timeline.PredictedImpactTimeSec, timeline.PredictedImpactPoint, Vec3.UnitY, fracSpeed, 0f, 1.0f);
+                DebrisSynthesizer.SynthesizeFractureCrack(crackBuf, sr, fracEv, state.BodyA, state.BodyB, state.Simulation.DebrisAmount, timeline.PhysicalFractureSeverity, timeline.FracturedBodyIndex, state.Simulation.Seed + 701);
+                DebrisSynthesizer.SynthesizeMicroDebrisCloud(crackBuf, sr, fracEv, state.BodyA, state.BodyB, state.Simulation.DebrisAmount, timeline.PhysicalFractureSeverity, timeline.FracturedBodyIndex, state.Simulation.Seed + 907);
+                TryAddMonoGroup("Fracture Crack", crackBuf);
+            }
+
+            // 2. 床バウンド
+            if (state.Room.EnableFloor && timeline.FloorImpacts.Count > 0)
+            {
+                float intactScale = (hasPhysicalFracture && timeline.FracturedBodyIndex == 0)
+                    ? MathEx.Clamp01(1.0f - timeline.PhysicalFractureSeverity * 2.8f)
+                    : 1.0f;
+                if (intactScale > 0.08f)
+                {
+                    float[] floorBuf = new float[totalSamples];
+                    var floorBody = state.CreateSyncedFloorBodyParams();
+                    for (int i = 0; i < timeline.FloorImpacts.Count; i++)
+                    {
+                        var fev = timeline.FloorImpacts[i];
+                        var scaledFev = intactScale < 0.999f
+                            ? new ImpactEvent(fev.TimeSec, fev.Position, fev.Normal, fev.NormalSpeed, fev.TangentialSpeed, fev.ImpulseScale * intactScale)
+                            : fev;
+                        ModalSynthesizer.SynthesizeImpactPair(floorBuf, sr, scaledFev, state.BodyA, floorBody, state.Simulation.Seed + 4100 + i * 173, resSup);
+                    }
+                    TryAddMonoGroup($"Floor Bounce ({floorBody.Material})", floorBuf);
+                }
+            }
+
+            // 3. 摩擦
+            if (timeline.Frictions.Count > 0)
+            {
+                float[] fricBuf = new float[totalSamples];
+                for (int i = 0; i < timeline.Frictions.Count; i++)
+                {
+                    FrictionSynthesizer.SynthesizeFriction(fricBuf, sr, timeline.Frictions[i], state.BodyA, state.BodyB, state.Simulation.Seed + i * 257 + 19, resSup);
+                }
+                TryAddMonoGroup("Friction Slide", fricBuf);
+            }
+
+            // 4. 転がり
+            if (timeline.BodyRolls.Count > 0)
+            {
+                float[] rollBuf = new float[totalSamples];
+                var floorBody = state.CreateSyncedFloorBodyParams();
+                bool debrisIsSideA = timeline.FracturedBodyIndex == 0;
+                MaterialId debMat = debrisIsSideA ? state.BodyA.Material : state.BodyB.Material;
+                float debHard = debrisIsSideA ? state.BodyA.Hardness : state.BodyB.Hardness;
+                float debRes = debrisIsSideA ? state.BodyA.Resonance : state.BodyB.Resonance;
+                for (int i = 0; i < timeline.BodyRolls.Count; i++)
+                {
+                    var roll = timeline.BodyRolls[i];
+                    if (roll.IsDebris)
+                    {
+                        if (hasPhysicalFracture)
+                            DebrisSynthesizer.SynthesizeDebrisRoll(rollBuf, sr, roll, debMat, floorBody.Material, debHard, debRes, timeline.PhysicalFractureSeverity, resSup);
+                    }
+                    else if (state.Room.EnableFloor)
+                    {
+                        FrictionSynthesizer.SynthesizeRolling(rollBuf, sr, roll, state.BodyA, floorBody, roll.Seed, resSup);
+                    }
+                }
+                TryAddMonoGroup("Rolling", rollBuf);
+            }
+
+            // 5. 破片落下・水滴
+            if (timeline.DebrisDrops.Count > 0)
+            {
+                float[] debrisBuf = new float[totalSamples];
+                bool debrisIsA = timeline.FracturedBodyIndex == 0;
+                MaterialId debrisMat = debrisIsA ? state.BodyA.Material : state.BodyB.Material;
+                MaterialId floorMat = state.Room.EnableFloor
+                    ? state.Room.FloorMaterial
+                    : (debrisIsA ? state.BodyB.Material : state.BodyA.Material);
+                float debrisHardness = debrisIsA ? state.BodyA.Hardness : state.BodyB.Hardness;
+                float floorHardness = state.Room.EnableFloor
+                    ? state.Room.FloorHardness
+                    : (debrisIsA ? state.BodyB.Hardness : state.BodyA.Hardness);
+                float debrisRes = debrisIsA ? state.BodyA.Resonance : state.BodyB.Resonance;
+                bool landingOnWater = WaterSynthesizer.IsPoolRole(state.BodyA, state.BodyB)
+                                   || WaterSynthesizer.IsPoolRole(state.BodyB, state.BodyA)
+                                   || (state.Room.EnableFloor && state.Room.FloorMaterial == MaterialId.Water);
+
+                for (int i = 0; i < timeline.DebrisDrops.Count; i++)
+                {
+                    var drop = timeline.DebrisDrops[i];
+                    if (drop.IsWaterDrop)
+                        WaterSynthesizer.SynthesizeWaterDropHit(debrisBuf, sr, drop, landingOnWater, resSup, bubbleSup);
+                    else if (hasPhysicalFracture)
+                        DebrisSynthesizer.SynthesizeDebrisBounce(debrisBuf, sr, drop, debrisMat, floorMat, debrisHardness, floorHardness, debrisRes, timeline.PhysicalFractureSeverity, resSup);
+                }
+                TryAddMonoGroup(hasWater ? "Water Drops" : "Debris Drops", debrisBuf);
+            }
+
+            if (raw.Count == 0)
+            {
+                RenderResult single = Render(state);
+                return new List<RenderedStem> { new RenderedStem("Contact", 0f, 0f, single, 0) };
+            }
+
+            return SpatializeAndPackageMonoStems(state, raw, sr, resSup, timeline);
+        }
+
+        private static IReadOnlyList<RenderedStem> SpatializeAndPackageMonoStems(
+            PhysSESceneState state,
+            List<RawStemBuffer> monoStems,
+            int sr,
+            float resSup,
+            SimulationTimeline timeline = null)
+        {
+            if (monoStems == null || monoStems.Count == 0)
+                return new List<RenderedStem>();
+
+            Vec3 sourcePos = timeline != null ? timeline.PredictedImpactPoint : (state.BodyA != null ? state.BodyA.Position : Vec3.Zero);
+            bool forceMonoDry = state.Export.UsagePreset == ExportUsagePreset.VRChatSpatialMonoDry;
+            bool hasCavity = state.Cavity != null && state.Cavity.LengthM > CavityResonator.BypassLengthThresholdM;
+            int cavityPad = hasCavity ? (int)Math.Ceiling(CavityResonator.EstimateTailSec(state.Cavity, resSup) * sr) : 0;
+
+            var processed = new List<RawStemBuffer>(monoStems.Count);
+            for (int i = 0; i < monoStems.Count; i++)
+            {
+                var st = monoStems[i];
+                if (st?.Samples == null || st.Samples.Length == 0) continue;
+
+                float[] dry = st.Samples;
+                if (hasCavity)
+                {
+                    if (cavityPad > 0)
+                    {
+                        float[] padded = new float[dry.Length + cavityPad];
+                        Array.Copy(dry, padded, dry.Length);
+                        dry = padded;
+                    }
+                    CavityResonator.ApplyInPlace(dry, sr, state.Cavity, resSup);
+                }
+
+                float[] spatial = RoomAcousticsProcessor.ProcessToOutputChannels(
+                    dry, sr, sourcePos, state.Microphone, state.Room, forceMonoDry, out int outChannels);
+                float[] trimmed = StemPackaging.TrimTrailingSilence(spatial, outChannels, sr);
+                if (trimmed.Length == 0) continue;
+
+                processed.Add(new RawStemBuffer
+                {
+                    Name = st.Name,
+                    StartOffsetSec = st.StartOffsetSec,
+                    Pan = st.Pan,
+                    Samples = trimmed,
+                    Channels = outChannels,
+                    SampleRate = sr,
+                    SourceIndex = st.SourceIndex
+                });
+            }
+
+            return StemPackaging.PackageWithSharedGain(
+                processed,
+                state.Export.AutoNormalize,
+                state.Export.TargetPeakDb,
+                state.Export.OutputGainDb,
+                timeline);
         }
     }
 }

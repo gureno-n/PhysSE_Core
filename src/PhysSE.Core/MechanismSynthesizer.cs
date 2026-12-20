@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
 namespace PhysSE.Core
@@ -249,6 +250,147 @@ namespace PhysSE.Core
             }
 
             ApplyDcAndFade(buffer, sr, n);
+        }
+
+        internal static List<RawStemBuffer> SynthesizeStems(
+            CompoundActionKind kind,
+            int sr,
+            int totalSamples,
+            float tempo,
+            float force,
+            float tightness,
+            float resSup,
+            int seed)
+        {
+            var stems = new List<RawStemBuffer>();
+            int n = Math.Max(64, totalSamples);
+            float safeTempo = MathEx.Clamp(MathEx.Sanitize(tempo, 1.0f), 0.35f, 3.0f);
+            float safeForce = MathEx.Clamp(MathEx.Sanitize(force, 1.0f), 0.2f, 2.2f);
+            float safeSup = MathEx.Clamp01(MathEx.Sanitize(resSup, 0f));
+
+            void AddPhase(string name, Action<float[]> renderPhase)
+            {
+                float[] buf = new float[n];
+                renderPhase(buf);
+                ApplyDcAndFade(buf, sr, n);
+                var extracted = StemPackaging.ExtractTrimmedMonoStem(name, buf, sr);
+                if (extracted != null) stems.Add(extracted);
+            }
+
+            switch (kind)
+            {
+                case CompoundActionKind.KeyUnlock:
+                {
+                    float safeTight = MathEx.Clamp01(MathEx.Sanitize(tightness, 0.55f));
+                    var rng = new DeterministicRng(seed ^ 0x3A19F041);
+                    float tBolt = 0.092f / safeTempo;
+
+                    AddPhase("1. Slide", b => AddHardSlideBurst(b, sr, 0.015f / safeTempo, 0.032f / safeTempo, 2000f, 8500f, 0.62f * safeForce, rng));
+                    AddPhase("2. Cam Click", b => AddBroadbandHardClick(b, sr, 0.044f / safeTempo, 4200f, 0.90f, 1950f, 0.22f * (1f - safeSup * 0.4f), 0.95f * safeForce, rng));
+                    AddPhase("3. Bolt Release", b =>
+                    {
+                        AddBroadbandHardClick(b, sr, tBolt, 4800f, 1.05f, 1380f, 0.26f * (1f - safeSup * 0.4f), 1.55f * safeForce, rng);
+                        AddBroadbandHardClick(b, sr, tBolt + 0.0045f / safeTempo, 5800f, 0.85f, 2450f, 0.20f * (1f - safeSup * 0.4f), 1.05f * safeForce, rng);
+                        AddStructuralBodyThud(b, sr, tBolt + 0.002f, 145f, 290f, MathEx.Lerp(0.028f, 0.018f, safeTight), 0.14f * safeForce, rng);
+                    });
+                    AddPhase("4. Return Click", b => AddBroadbandHardClick(b, sr, tBolt + 0.024f / safeTempo, 4500f, 0.75f, 2150f, 0.15f, 0.52f * safeForce, rng));
+                    break;
+                }
+
+                case CompoundActionKind.GunCocking:
+                {
+                    float safeTight = MathEx.Clamp01(MathEx.Sanitize(tightness, 0.7f));
+                    var rng = new DeterministicRng(seed ^ 0x61C88647);
+                    float tPull = 0.015f / safeTempo;
+                    float tRear = tPull + 0.048f / safeTempo;
+                    float tFwd = tRear + 0.072f / safeTempo;
+                    float tLock = tFwd + 0.032f / safeTempo;
+
+                    AddPhase("1. Pull Slide", b =>
+                    {
+                        AddHardSlideBurst(b, sr, tPull, 0.045f / safeTempo, 1600f, 7800f, 0.72f * safeForce, rng);
+                        AddBroadbandHardClick(b, sr, tPull + 0.022f / safeTempo, 4800f, 0.85f, 1950f, 0.18f, 0.75f * safeForce, rng);
+                    });
+                    AddPhase("2. Rear Stop", b =>
+                    {
+                        AddBroadbandHardClick(b, sr, tRear, 3600f, 1.25f, 980f, 0.24f * (1f - safeSup * 0.4f), 1.15f * safeForce, rng);
+                        AddStructuralBodyThud(b, sr, tRear, 175f, 360f, 0.016f, 0.48f * safeForce, rng);
+                    });
+                    AddPhase("3. Return Slide", b => AddHardSlideBurst(b, sr, tFwd, 0.032f / safeTempo, 2000f, 9200f, 0.82f * safeForce, rng));
+                    AddPhase("4. Lock Impact", b =>
+                    {
+                        AddBroadbandHardClick(b, sr, tLock, 3200f, 1.45f, 720f, 0.28f * (1f - safeSup * 0.4f), 1.55f * safeForce, rng);
+                        AddBroadbandHardClick(b, sr, tLock + 0.0038f / safeTempo, 5200f, 1.10f, 1580f, 0.22f * (1f - safeSup * 0.4f), 1.25f * safeForce, rng);
+                        AddStructuralBodyThud(b, sr, tLock, 145f, 310f, MathEx.Lerp(0.022f, 0.014f, safeTight), 0.88f * safeForce, rng);
+                    });
+                    break;
+                }
+
+                case CompoundActionKind.DoorOpenClose:
+                {
+                    float safeTight = MathEx.Clamp01(MathEx.Sanitize(tightness, 0.45f));
+                    var rng = new DeterministicRng(seed ^ 0x517CC1B7);
+                    float tLatchHit = 0.88f / safeTempo;
+                    float tSlam = tLatchHit + 0.058f / safeTempo;
+
+                    AddPhase("1. Latch Release", b =>
+                    {
+                        AddHardSlideBurst(b, sr, 0.022f / safeTempo, 0.022f / safeTempo, 1800f, 6800f, 0.18f * safeForce, rng);
+                        AddBroadbandHardClick(b, sr, 0.042f / safeTempo, 3900f, 0.85f, 1650f, 0.22f, 0.42f * safeForce, rng);
+                        AddBroadbandHardClick(b, sr, 0.078f / safeTempo, 4900f, 0.80f, 2250f, 0.18f, 0.34f * safeForce, rng);
+                    });
+                    AddPhase("2. Open Airflow", b => AddAirDisplacement(b, sr, 0.14f / safeTempo, 0.42f / safeTempo, 115f, 0.28f * safeForce, rng));
+                    AddPhase("3. Close Airflow", b => AddAirDisplacement(b, sr, tLatchHit - 0.18f / safeTempo, 0.20f / safeTempo, 95f, 0.38f * safeForce, rng));
+                    AddPhase("4. Latch Strike", b =>
+                    {
+                        AddBroadbandHardClick(b, sr, tLatchHit, 3400f, 1.0f, 1250f, 0.22f, 0.58f * safeForce, rng);
+                        AddStructuralBodyThud(b, sr, tLatchHit, 110f, 240f, 0.010f, 0.28f * safeForce, rng);
+                    });
+                    AddPhase("5. Body Slam", b =>
+                    {
+                        AddStructuralBodyThud(b, sr, tSlam, 74f, 155f, MathEx.Lerp(0.048f, 0.028f, safeTight), 1.65f * safeForce, rng);
+                        AddBroadbandHardClick(b, sr, tSlam, 850f, 2.2f, 320f, 0.08f, 0.35f * safeForce, rng);
+                        AddBroadbandHardClick(b, sr, tSlam + 0.035f / safeTempo, 2200f, 1.0f, 1050f, 0.12f, 0.25f * safeForce, rng);
+                    });
+                    break;
+                }
+
+                case CompoundActionKind.GunReload:
+                {
+                    float safeTight = MathEx.Clamp01(MathEx.Sanitize(tightness, 0.7f));
+                    var rng = new DeterministicRng(seed ^ 0x4E82A19F);
+                    float tInsert = 0.38f / safeTempo;
+                    float tMagLock = tInsert + 0.105f / safeTempo;
+                    float tCockBase = 0.68f / safeTempo;
+
+                    AddPhase("1. Catch & Pull", b =>
+                    {
+                        AddBroadbandHardClick(b, sr, 0.020f / safeTempo, 4200f, 0.9f, 1850f, 0.18f, 0.85f * safeForce, rng);
+                        AddHardSlideBurst(b, sr, 0.055f / safeTempo, 0.110f / safeTempo, 1100f, 5200f, 0.55f * safeForce, rng);
+                    });
+                    AddPhase("2. Insert Slide", b => AddHardSlideBurst(b, sr, tInsert, 0.105f / safeTempo, 1200f, 5800f, 0.65f * safeForce, rng));
+                    AddPhase("3. Seat & Lock", b =>
+                    {
+                        AddBroadbandHardClick(b, sr, tMagLock, 3400f, 1.25f, 950f, 0.24f * (1f - safeSup * 0.4f), 1.35f * safeForce, rng);
+                        AddStructuralBodyThud(b, sr, tMagLock, 155f, 320f, 0.018f, 0.58f * safeForce, rng);
+                    });
+
+                    int cockOffset = (int)(tCockBase * sr);
+                    if (cockOffset < n - 32)
+                    {
+                        var cockStems = SynthesizeStems(CompoundActionKind.GunCocking, sr, n - cockOffset, safeTempo, safeForce, safeTight, safeSup, seed + 77);
+                        for (int i = 0; i < cockStems.Count; i++)
+                        {
+                            cockStems[i].StartOffsetSec += tCockBase;
+                            cockStems[i].Name = $"4.{i + 1} {cockStems[i].Name}";
+                            stems.Add(cockStems[i]);
+                        }
+                    }
+                    break;
+                }
+            }
+
+            return stems;
         }
 
         /// <summary>

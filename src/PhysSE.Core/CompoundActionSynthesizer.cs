@@ -461,5 +461,138 @@ namespace PhysSE.Core
             }
         }
 
+        internal static List<RawStemBuffer> SynthesizeRawStems(
+            int sampleRate,
+            int totalSamples,
+            CompoundActionParams parameters,
+            int seed,
+            float resonanceSuppression = 0f)
+        {
+            var stems = new List<RawStemBuffer>();
+            int sr = MathEx.Clamp(sampleRate, 8000, 192000);
+            int n = Math.Max(64, totalSamples);
+            CompoundActionParams p = parameters ?? new CompoundActionParams();
+            float resSup = MathEx.Clamp01(MathEx.Sanitize(resonanceSuppression, 0f));
+            float tempo = MathEx.Clamp(MathEx.Sanitize(p.TempoScale, 1.0f), 0.35f, 3.0f);
+            float force = MathEx.Clamp(MathEx.Sanitize(p.ForceScale, 1.0f), 0.2f, 2.2f);
+            float tightness = MathEx.Clamp01(MathEx.Sanitize(p.Tightness, 0.5f));
+
+            void AddRaw(string name, float[] buf, float scale = 1f)
+            {
+                ScaleBuffer(buf, scale);
+                var extracted = StemPackaging.ExtractTrimmedMonoStem(name, buf, sr);
+                if (extracted != null) stems.Add(extracted);
+            }
+
+            switch (p.ActionType)
+            {
+                case CompoundActionKind.KeyUnlock:
+                case CompoundActionKind.GunCocking:
+                case CompoundActionKind.DoorOpenClose:
+                case CompoundActionKind.GunReload:
+                    return MechanismSynthesizer.SynthesizeStems(p.ActionType, sr, n, tempo, force, tightness, resSup, seed);
+
+                case CompoundActionKind.PageFlip:
+                {
+                    float stiffness = MathEx.Lerp(0.45f, 0.72f, tightness);
+                    float[] bFric = new float[n];
+                    PaperSheetSynthesizer.Synthesize(bFric, sr, new PaperSheetParams { ThicknessMm = 0.12f, Stiffness = stiffness, GestureSpeed = tempo, EventCount = 2, FrictionMix = 0.95f, SnapMix = 0f, FlutterMix = 0f }, seed, resSup);
+                    AddRaw("1. Sheet Friction", bFric, force);
+
+                    float[] bSnap = new float[n];
+                    PaperSheetSynthesizer.Synthesize(bSnap, sr, new PaperSheetParams { ThicknessMm = 0.12f, Stiffness = stiffness, GestureSpeed = tempo, EventCount = 2, FrictionMix = 0f, SnapMix = 1.0f, FlutterMix = 0f }, seed, resSup);
+                    AddRaw("2. Sheet Snap", bSnap, force);
+
+                    float[] bFlut = new float[n];
+                    PaperSheetSynthesizer.Synthesize(bFlut, sr, new PaperSheetParams { ThicknessMm = 0.12f, Stiffness = stiffness, GestureSpeed = tempo, EventCount = 2, FrictionMix = 0f, SnapMix = 0f, FlutterMix = 0.90f }, seed, resSup);
+                    AddRaw("3. Sheet Flutter", bFlut, force);
+                    return stems;
+                }
+
+                case CompoundActionKind.VegetableChop:
+                {
+                    float intensity = MathEx.Clamp01(0.68f * force);
+                    float crisp = MathEx.Lerp(0.55f, 0.88f, tightness);
+                    float[] bCut = new float[n];
+                    SizzleCutSynthesizer.Synthesize(bCut, sr, new SizzleCutParams { Intensity = intensity, Crispness = crisp, ChopCount = 4, CutMix = 1.0f, BoardImpactMix = 0f, SizzleMix = 0f, SteamMix = 0f }, seed, resSup);
+                    AddRaw("1. Fiber Cut", bCut);
+
+                    float[] bBoard = new float[n];
+                    SizzleCutSynthesizer.Synthesize(bBoard, sr, new SizzleCutParams { Intensity = intensity, Crispness = crisp, ChopCount = 4, CutMix = 0f, BoardImpactMix = 0.92f, SizzleMix = 0f, SteamMix = 0f }, seed, resSup);
+                    AddRaw("2. Board Impact", bBoard);
+                    return stems;
+                }
+
+                case CompoundActionKind.FishSizzle:
+                {
+                    float intensity = MathEx.Clamp01(0.75f * force);
+                    float crisp = MathEx.Lerp(0.50f, 0.85f, tightness);
+                    float popRate = 115f * tempo;
+                    float[] bSiz = new float[n];
+                    SizzleCutSynthesizer.Synthesize(bSiz, sr, new SizzleCutParams { Intensity = intensity, Crispness = crisp, PopRateHz = popRate, SizzleMix = 1.0f, SteamMix = 0f, CutMix = 0f, BoardImpactMix = 0f }, seed, resSup);
+                    AddRaw("1. Surface Sizzle", bSiz);
+
+                    float[] bSteam = new float[n];
+                    SizzleCutSynthesizer.Synthesize(bSteam, sr, new SizzleCutParams { Intensity = intensity, Crispness = crisp, PopRateHz = popRate, SizzleMix = 0f, SteamMix = 0.70f, CutMix = 0f, BoardImpactMix = 0f }, seed, resSup);
+                    AddRaw("2. Steam Vapor", bSteam);
+                    return stems;
+                }
+
+                case CompoundActionKind.PaperTear:
+                case CompoundActionKind.ClockworkWind:
+                case CompoundActionKind.SpringBoing:
+                {
+                    float[] bAll = new float[n];
+                    Synthesize(bAll, sr, p, seed, resSup);
+                    AddRaw(p.ActionType.ToString(), bAll);
+                    return stems;
+                }
+            }
+
+            if (p.Steps == null || p.Steps.Count == 0) return stems;
+
+            var rng = new DeterministicRng(seed ^ 0x73B91C45);
+            for (int i = 0; i < p.Steps.Count; i++)
+            {
+                var st = p.Steps[i];
+                if (st == null) continue;
+                float tSec = Math.Max(0f, st.TimeSec) / tempo;
+                float durSec = Math.Max(0.012f, st.DurationSec) / tempo;
+                float amp = MathEx.Clamp(st.Intensity, 0f, 3.0f) * force;
+                if (amp <= 1e-4f) continue;
+
+                float clipSec = MathEx.Clamp(durSec + 0.35f, 0.05f, 20.0f);
+                int clipLen = Math.Max(32, (int)(clipSec * sr));
+                float[] stepBuf = new float[clipLen];
+                ExecutePhysicalStep(stepBuf, sr, 0f, durSec, st, amp, tightness, resSup, seed + i * 313, rng);
+
+                float dcAlpha = DspPrimitives.ComputeOnePoleAlpha(20f, sr);
+                float dcState = 0f;
+                for (int s = 0; s < stepBuf.Length; s++)
+                {
+                    float v = stepBuf[s];
+                    dcState += dcAlpha * (v - dcState);
+                    if (Math.Abs(dcState) < DenormalGuard) dcState = 0f;
+                    stepBuf[s] = MathEx.IsFinite(v - dcState) ? (v - dcState) : 0f;
+                }
+
+                float[] trimmed = StemPackaging.TrimTrailingSilence(stepBuf, 1, sr);
+                if (trimmed.Length == 0) continue;
+
+                stems.Add(new RawStemBuffer
+                {
+                    Name = $"#{i + 1} {st.Kind}",
+                    StartOffsetSec = tSec,
+                    Pan = 0f,
+                    Samples = trimmed,
+                    Channels = 1,
+                    SampleRate = sr,
+                    SourceIndex = i
+                });
+            }
+
+            return stems;
+        }
+
     }
 }

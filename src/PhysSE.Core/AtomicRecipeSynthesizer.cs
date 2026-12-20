@@ -152,62 +152,86 @@ namespace PhysSE.Core
                     float panL = ch == 2 ? (float)Math.Cos(panAngle) : 1.0f;
                     float panR = ch == 2 ? (float)Math.Sin(panAngle) : 1.0f;
 
-                    var rng = new FastDeterministicRng(baseSeed ^ unchecked(i * 16777619 + 0x51F15E));
-
-                    switch (layer.Kind)
-                    {
-                        case AtomicPrimitiveKind.HardClick:
-                            RenderHardClick(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, ref rng);
-                            break;
-                        case AtomicPrimitiveKind.ModalBody:
-                            RenderModalBody(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, ref rng);
-                            break;
-                        case AtomicPrimitiveKind.FrictionSlide:
-                            RenderFrictionSlide(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, ref rng);
-                            break;
-                        case AtomicPrimitiveKind.VortexTone:
-                            RenderVortexTone(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, ref rng);
-                            break;
-                        case AtomicPrimitiveKind.ShockPulse:
-                            RenderShockPulse(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, ref rng);
-                            break;
-                        case AtomicPrimitiveKind.BubbleChirp:
-                            RenderBubbleChirp(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, ref rng);
-                            break;
-                        case AtomicPrimitiveKind.GrainBurst:
-                            RenderGrainBurst(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, tempo, ref rng);
-                            break;
-                        case AtomicPrimitiveKind.TonalOsc:
-                            RenderTonalOsc(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, ref rng);
-                            break;
-                        case AtomicPrimitiveKind.MaterialImpact:
-                            RenderMaterialImpact(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, baseSeed ^ unchecked(i * 9187 + 13));
-                            break;
-                        case AtomicPrimitiveKind.MaterialFriction:
-                            RenderMaterialFriction(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, baseSeed ^ unchecked(i * 9187 + 29));
-                            break;
-                        case AtomicPrimitiveKind.MechLatch:
-                            RenderMechLatch(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, ref rng);
-                            break;
-                        case AtomicPrimitiveKind.RailSlide:
-                            RenderRailSlide(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, ref rng);
-                            break;
-                        case AtomicPrimitiveKind.RatchetTrain:
-                            RenderRatchetTrain(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, tempo, baseSeed ^ unchecked(i * 9187 + 43));
-                            break;
-                        case AtomicPrimitiveKind.CoilSpring:
-                            RenderCoilSpring(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, baseSeed ^ unchecked(i * 9187 + 59), ref rng);
-                            break;
-                        case AtomicPrimitiveKind.RotorHousing:
-                            RenderRotorHousing(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, ref rng);
-                            break;
-                    }
+                    RenderSingleLayer(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, i, gain, panL, panR, pitchScale, tempo, baseSeed);
                 }
             }
 
             if (recipe.SliderMotion != null)
                 RenderSliderMotion(interleavedBuffer, ch, totalFrames, sr, recipe.SliderMotion, tempo, pitchScale, baseSeed);
 
+            ApplyPostChain(interleavedBuffer, ch, totalFrames, sr, recipe);
+        }
+
+        private static void RenderSingleLayer(
+            float[] interleavedBuffer,
+            int ch,
+            int totalFrames,
+            int sr,
+            int startFrame,
+            int durFrames,
+            AtomicLayer layer,
+            int layerIndex,
+            float gain,
+            float panL,
+            float panR,
+            float pitchScale,
+            float tempo,
+            int baseSeed)
+        {
+            var rng = new FastDeterministicRng(baseSeed ^ unchecked(layerIndex * 16777619 + 0x51F15E));
+
+            switch (layer.Kind)
+            {
+                case AtomicPrimitiveKind.HardClick:
+                    RenderHardClick(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, ref rng);
+                    break;
+                case AtomicPrimitiveKind.ModalBody:
+                    RenderModalBody(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, ref rng);
+                    break;
+                case AtomicPrimitiveKind.FrictionSlide:
+                    RenderFrictionSlide(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, ref rng);
+                    break;
+                case AtomicPrimitiveKind.VortexTone:
+                    RenderVortexTone(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, ref rng);
+                    break;
+                case AtomicPrimitiveKind.ShockPulse:
+                    RenderShockPulse(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, ref rng);
+                    break;
+                case AtomicPrimitiveKind.BubbleChirp:
+                    RenderBubbleChirp(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, ref rng);
+                    break;
+                case AtomicPrimitiveKind.GrainBurst:
+                    RenderGrainBurst(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, tempo, ref rng);
+                    break;
+                case AtomicPrimitiveKind.TonalOsc:
+                    RenderTonalOsc(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, ref rng);
+                    break;
+                case AtomicPrimitiveKind.MaterialImpact:
+                    RenderMaterialImpact(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, baseSeed ^ unchecked(layerIndex * 9187 + 13));
+                    break;
+                case AtomicPrimitiveKind.MaterialFriction:
+                    RenderMaterialFriction(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, baseSeed ^ unchecked(layerIndex * 9187 + 29));
+                    break;
+                case AtomicPrimitiveKind.MechLatch:
+                    RenderMechLatch(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, ref rng);
+                    break;
+                case AtomicPrimitiveKind.RailSlide:
+                    RenderRailSlide(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, ref rng);
+                    break;
+                case AtomicPrimitiveKind.RatchetTrain:
+                    RenderRatchetTrain(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, tempo, baseSeed ^ unchecked(layerIndex * 9187 + 43));
+                    break;
+                case AtomicPrimitiveKind.CoilSpring:
+                    RenderCoilSpring(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, baseSeed ^ unchecked(layerIndex * 9187 + 59), ref rng);
+                    break;
+                case AtomicPrimitiveKind.RotorHousing:
+                    RenderRotorHousing(interleavedBuffer, ch, totalFrames, sr, startFrame, durFrames, layer, gain, panL, panR, pitchScale, ref rng);
+                    break;
+            }
+        }
+
+        private static void ApplyPostChain(float[] interleavedBuffer, int ch, int totalFrames, int sr, AtomicRecipe recipe)
+        {
             // 1D 空洞共鳴（指定時のみ）
             if (recipe.Cavity != null && recipe.Cavity.LengthM > CavityResonator.BypassLengthThresholdM)
             {
@@ -261,6 +285,183 @@ namespace PhysSE.Core
                     interleavedBuffer[idx] = MathEx.IsFinite(oL) ? oL : 0f;
                     interleavedBuffer[idx + 1] = MathEx.IsFinite(oR) ? oR : 0f;
                 }
+            }
+        }
+
+        internal static List<RawStemBuffer> SynthesizeRawStems(AtomicRecipe recipe, int sampleRate, bool forceMono)
+        {
+            var stems = new List<RawStemBuffer>();
+            if (recipe == null) return stems;
+
+            int sr = MathEx.Clamp(sampleRate, 8000, 192000);
+            float tempo = MathEx.Clamp(MathEx.Sanitize(recipe.TempoScale, 1.0f), 0.25f, 4.0f);
+            float pitchScale = MathEx.Clamp(MathEx.Sanitize(recipe.PitchScale, 1.0f), 0.25f, 4.0f);
+            int baseSeed = recipe.Seed;
+            float cavityTailSec = (recipe.Cavity != null && recipe.Cavity.LengthM > CavityResonator.BypassLengthThresholdM)
+                ? CavityResonator.EstimateTailSec(recipe.Cavity, 0f)
+                : 0f;
+
+            if (recipe.Layers != null && recipe.Layers.Count > 0)
+            {
+                int count = Math.Min(recipe.Layers.Count, MaxLayers);
+                for (int i = 0; i < count; i++)
+                {
+                    var layer = recipe.Layers[i];
+                    if (layer == null) continue;
+
+                    float gain = MathEx.Clamp(MathEx.Sanitize(layer.Gain, 0.8f), 0f, 3.0f);
+                    if (gain <= 1e-4f) continue;
+
+                    float startSec = Math.Max(0f, MathEx.Sanitize(layer.TimeSec, 0f)) / tempo;
+                    float durSec = Math.Max(0.005f, MathEx.Sanitize(layer.DurationSec, 0.25f)) / tempo;
+                    if (layer.Kind == AtomicPrimitiveKind.RailSlide)
+                        durSec = MathEx.Clamp(durSec, RailSlideMinDurationSec, RailSlideMaxDurationSec);
+
+                    float tailSec = EstimateLayerTailSec(layer) + cavityTailSec + 0.05f;
+                    float clipSec = MathEx.Clamp(durSec + tailSec, 0.04f, 30.0f);
+                    int totalFrames = Math.Max(16, (int)Math.Ceiling(clipSec * sr));
+                    int durFrames = Math.Max(8, Math.Min(totalFrames, (int)Math.Ceiling(durSec * sr)));
+
+                    // 各ステムはモノラル波形（中央定位）として合成し、layer.Pan はタイムライン定位属性へ渡す
+                    float[] monoBuf = new float[totalFrames];
+                    RenderSingleLayer(monoBuf, 1, totalFrames, sr, 0, durFrames, layer, i, gain, 1.0f, 1.0f, pitchScale, tempo, baseSeed);
+                    ApplyPostChain(monoBuf, 1, totalFrames, sr, recipe);
+
+                    float[] trimmed = StemPackaging.TrimTrailingSilence(monoBuf, 1, sr);
+                    if (trimmed.Length == 0) continue;
+
+                    float pan = forceMono ? 0f : MathEx.Clamp(MathEx.Sanitize(layer.Pan, 0f), -1f, 1f);
+                    stems.Add(new RawStemBuffer
+                    {
+                        Name = BuildLayerStemName(layer, i),
+                        StartOffsetSec = startSec,
+                        Pan = pan,
+                        Samples = trimmed,
+                        Channels = 1,
+                        SampleRate = sr,
+                        SourceIndex = i
+                    });
+                }
+            }
+
+            if (recipe.SliderMotion != null)
+            {
+                var motion = recipe.SliderMotion;
+                var timeline = motion.Compile();
+                if (timeline.HasMotion)
+                {
+                    var slide = motion.Friction;
+                    if (slide != null)
+                    {
+                        float gain = MathEx.Clamp(MathEx.Sanitize(slide.Gain, 0.8f), 0f, 3f);
+                        float segStartSec = timeline.Segments[timeline.FirstMoving].Start / tempo;
+                        float segEndSec = timeline.Segments[timeline.LastMoving].End / tempo;
+                        float spanSec = segEndSec - segStartSec;
+                        if (gain > 1e-4f && spanSec > 1e-4f)
+                        {
+                            float fullSec = MathEx.Clamp(segEndSec + cavityTailSec + 0.08f, 0.05f, 30f);
+                            int fullFrames = Math.Max(16, (int)Math.Ceiling(fullSec * sr));
+                            int startF = (int)Math.Floor(segStartSec * sr);
+                            int endF = Math.Min(fullFrames, (int)Math.Ceiling(segEndSec * sr));
+                            float[] monoBuf = new float[fullFrames];
+                            var rng = new FastDeterministicRng(baseSeed ^ 0x547B76B);
+                            RenderRailSlide(monoBuf, 1, fullFrames, sr, startF, Math.Max(1, endF - startF), slide, gain, 1f, 1f, pitchScale, ref rng, timeline, tempo);
+                            ApplyPostChain(monoBuf, 1, fullFrames, sr, recipe);
+                            float pan = forceMono ? 0f : MathEx.Clamp(MathEx.Sanitize(slide.Pan, 0f), -1f, 1f);
+                            var extracted = StemPackaging.ExtractTrimmedMonoStem("Motion Slide", monoBuf, sr, 0f, pan, -1);
+                            if (extracted != null) stems.Add(extracted);
+                        }
+                    }
+
+                    var stop = motion.EndContact?.Clone();
+                    if (stop != null)
+                    {
+                        float stopGain = MathEx.Clamp(MathEx.Sanitize(stop.Gain, 0.8f), 0f, 3f);
+                        if (stopGain > 1e-4f)
+                        {
+                            int stopFrames = (int)Math.Ceiling(MathEx.Clamp(MathEx.Sanitize(stop.DurationSec, 0.12f) / tempo, 0.005f, 30f) * sr);
+                            float tailSec = EstimateLayerTailSec(stop) + cavityTailSec + 0.06f;
+                            int clipFrames = Math.Max(stopFrames + 16, (int)Math.Ceiling(((float)stopFrames / sr + tailSec) * sr));
+                            var stopRng = new FastDeterministicRng(baseSeed ^ 0x625B19C);
+                            int stopIdx = 0;
+                            for (int i = 0; i < timeline.Segments.Length; i++)
+                            {
+                                var segment = timeline.Segments[i];
+                                float speed = segment.SpeedMs * tempo;
+                                if (!segment.ArrivesAtStop || speed < motion.MinImpactSpeedMs) continue;
+                                stopIdx++;
+                                stop.SpeedMs = speed;
+                                float legacyMin = stop.Kind == AtomicPrimitiveKind.MaterialImpact ? 0.1f : 0.05f;
+                                float gain = stopGain * MathEx.Clamp01(speed / legacyMin);
+
+                                float[] monoBuf = new float[clipFrames];
+                                if (stop.Kind == AtomicPrimitiveKind.MaterialImpact)
+                                    RenderMaterialImpact(monoBuf, 1, clipFrames, sr, 0, stopFrames, stop, gain, 1f, 1f, pitchScale, baseSeed ^ unchecked(0x114FE27 + i * 9187));
+                                else
+                                    RenderMechLatch(monoBuf, 1, clipFrames, sr, 0, stopFrames, stop, gain, 1f, 1f, pitchScale, ref stopRng);
+                                ApplyPostChain(monoBuf, 1, clipFrames, sr, recipe);
+
+                                float[] trimmed = StemPackaging.TrimTrailingSilence(monoBuf, 1, sr);
+                                if (trimmed.Length == 0) continue;
+
+                                float pan = forceMono ? 0f : MathEx.Clamp(MathEx.Sanitize(stop.Pan, 0f), -1f, 1f);
+                                stems.Add(new RawStemBuffer
+                                {
+                                    Name = $"Motion Stop #{stopIdx}",
+                                    StartOffsetSec = Math.Max(0f, segment.End / tempo),
+                                    Pan = pan,
+                                    Samples = trimmed,
+                                    Channels = 1,
+                                    SampleRate = sr,
+                                    SourceIndex = -1
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            return stems;
+        }
+
+        private static float EstimateLayerTailSec(AtomicLayer layer)
+        {
+            if (layer == null) return 0.1f;
+            return layer.Kind == AtomicPrimitiveKind.ModalBody
+                ? MathEx.Clamp(ResolveModalDecayMs(layer) * 0.0045f, 0.03f, 2.5f)
+                : (layer.Kind == AtomicPrimitiveKind.MaterialImpact
+                    ? (layer.EffectiveWallThicknessB > 0f ? Math.Max(0.45f, EstimateMechLatchTailSec(layer)) : 0.65f)
+                    : (layer.Kind == AtomicPrimitiveKind.MaterialFriction
+                        ? 0.35f
+                        : (layer.Kind == AtomicPrimitiveKind.CoilSpring
+                            ? MathEx.Clamp(ResolvePositive(layer.DecayMs, 75f) * 0.006f, 0.08f, 2.5f)
+                            : (layer.Kind == AtomicPrimitiveKind.RatchetTrain
+                                ? 0.22f
+                                : (layer.Kind == AtomicPrimitiveKind.MechLatch
+                                    ? EstimateMechLatchTailSec(layer)
+                                    : (layer.Kind == AtomicPrimitiveKind.RotorHousing
+                                        ? 0.25f
+                                        : (layer.Kind == AtomicPrimitiveKind.ShockPulse
+                                            ? MathEx.Clamp(ResolvePositive(layer.DecayMs, 110f) * 0.003f, 0.02f, 1.0f)
+                                            : 0.08f)))))));
+        }
+
+        private static string BuildLayerStemName(AtomicLayer layer, int index)
+        {
+            int num = index + 1;
+            switch (layer.Kind)
+            {
+                case AtomicPrimitiveKind.MaterialImpact:
+                case AtomicPrimitiveKind.MaterialFriction:
+                case AtomicPrimitiveKind.MechLatch:
+                case AtomicPrimitiveKind.RailSlide:
+                case AtomicPrimitiveKind.RatchetTrain:
+                case AtomicPrimitiveKind.RotorHousing:
+                    return $"#{num} {layer.Kind} ({layer.MaterialA}/{layer.MaterialB})";
+                default:
+                    if (layer.FreqStartHz > 0f)
+                        return $"#{num} {layer.Kind} ({Math.Round(layer.FreqStartHz)}Hz)";
+                    return $"#{num} {layer.Kind}";
             }
         }
 
