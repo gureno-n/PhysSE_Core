@@ -545,7 +545,7 @@ namespace PhysSE.Core
     public sealed class RealtimeCombustionStreamer
     {
         private const float DenormalGuard = 1e-24f;
-        private const float NominalOutputScale = 0.56f;
+        private const float NominalOutputScale = 0.54f;
 
         private struct PulseVoice
         {
@@ -575,6 +575,10 @@ namespace PhysSE.Core
         private double _samplesUntilNextPulse;
         private double _cycleTimeSec;
         private int _filterUpdateCountdown;
+        private float _slowModAlpha;
+        private float _fastModAlpha;
+        private float _turbHpAlpha;
+        private float _dcAlpha;
         private float _startupGain;
         private bool _smoothingInitialized;
 
@@ -640,6 +644,7 @@ namespace PhysSE.Core
             _samplesUntilNextPulse = Math.Max(32.0, 0.008 * _sampleRate);
             _cycleTimeSec = 0.0;
             _filterUpdateCountdown = 0;
+            _slowModAlpha = _fastModAlpha = _turbHpAlpha = _dcAlpha = 0f;
             _startupGain = 0f;
             _smoothingInitialized = false;
 
@@ -751,9 +756,8 @@ namespace PhysSE.Core
                 }
 
                 float energyFreqScale = MathEx.Clamp((float)Math.Pow(120.0 / Math.Max(0.1f, _sEnergyJ), 0.22), 0.22f, 2.8f);
-                // 物理エネルギー（熱放出率）に応じた音圧スケーリング（連続乱流火炎と過渡パルスの双方を安全レンジで追従）
-                float energyAmp = MathEx.Clamp((float)Math.Pow(Math.Max(0.1f, _sEnergyJ) / 28.0, 0.78), 0.20f, 3.8f);
-                float pulseEnergyAmp = MathEx.Clamp((float)Math.Pow(Math.Max(0.1f, _sEnergyJ) / 28.0, 0.48), 0.25f, 2.15f);
+                // 物理エネルギー（熱放出率）の平方根則 (p ∝ √E) で乱流・過渡パルスを同一比率スケーリング
+                float energyAmp = MathEx.Clamp((float)Math.Pow(Math.Max(0.1f, _sEnergyJ) / 120.0, 0.50), 0.20f, 2.4f);
 
                 _cycleTimeSec += invSr;
                 if (_cycleTimeSec >= cycleDur) _cycleTimeSec -= cycleDur;
@@ -775,7 +779,7 @@ namespace PhysSE.Core
                             sr,
                             safeRate,
                             energyFreqScale,
-                            pulseEnergyAmp,
+                            energyAmp,
                             _sRegularity,
                             _sExpansionMs * 0.001f,
                             _sPulseMix,
@@ -807,7 +811,7 @@ namespace PhysSE.Core
                 }
                 ActiveVoiceCount = activeCount;
 
-                // 2. 連続乱流燃焼ベッド（32 サンプル毎に SVF 係数を安全更新）
+                // 2. 連続乱流燃焼ベッドと DC 除去のフィルタ係数を 32 サンプルごとに更新
                 if (_filterUpdateCountdown <= 0)
                 {
                     _filterUpdateCountdown = 32;
@@ -820,20 +824,21 @@ namespace PhysSE.Core
                     _rumbleSvfR.SetCoefficients(rumHz, 0.72f, sr);
                     _midSvfL.SetCoefficients(midHz, 0.95f, sr);
                     _midSvfR.SetCoefficients(midHz, 0.95f, sr);
+                    _slowModAlpha = DspPrimitives.ComputeOnePoleAlpha(MathEx.Lerp(1.5f, 4.2f, _sRegularity), sr);
+                    _fastModAlpha = DspPrimitives.ComputeOnePoleAlpha(MathEx.Lerp(6.5f, 15.0f, _sRegularity), sr);
+                    _turbHpAlpha = DspPrimitives.ComputeOnePoleAlpha(MathEx.Lerp(95f, 28f, _sRegularity), sr);
+                    _dcAlpha = DspPrimitives.ComputeOnePoleAlpha(MathEx.Lerp(78f, 18f, _sRegularity), sr);
                 }
                 _filterUpdateCountdown--;
 
                 if (_sTurbulenceMix > 1e-4f)
                 {
-                    float slowModAlpha = DspPrimitives.ComputeOnePoleAlpha(MathEx.Lerp(1.5f, 4.2f, _sRegularity), sr);
-                    float fastModAlpha = DspPrimitives.ComputeOnePoleAlpha(MathEx.Lerp(6.5f, 15.0f, _sRegularity), sr);
                     float modDepth = MathEx.Lerp(0.62f, 0.14f, _sRegularity);
-                    float regularityNoiseAtten = MathEx.Lerp(1.0f, 0.36f, _sRegularity);
-                    float turbGain = MathEx.Lerp(0.68f, 0.34f, _sRegularity) * _sTurbulenceMix * energyAmp * regularityNoiseAtten;
-                    float rumbleWeight = MathEx.Lerp(0.55f, 1.35f, _sRegularity);
-                    float midWeight = MathEx.Lerp(0.72f, 0.38f, _sRegularity);
-                    float turbHpAlpha = DspPrimitives.ComputeOnePoleAlpha(MathEx.Lerp(82f, 28f, _sRegularity), sr);
-                    float rateBoost = MathEx.Clamp(0.60f + (float)Math.Sqrt(Math.Max(0.0, instRate) / 6.0) * 0.48f, 0.65f, 2.25f);
+                    float regularityNoiseAtten = MathEx.Lerp(1.0f, 0.42f, _sRegularity);
+                    float turbGain = MathEx.Lerp(0.15f, 0.24f, _sRegularity) * _sTurbulenceMix * energyAmp * regularityNoiseAtten;
+                    float rumbleWeight = MathEx.Lerp(0.35f, 1.35f, _sRegularity);
+                    float midWeight = MathEx.Lerp(0.55f, 0.38f, _sRegularity);
+                    float rateBoost = MathEx.Clamp(0.75f + (float)Math.Sqrt(Math.Max(0.0, instRate)) * 0.06f, 0.75f, 1.35f);
 
                     float wCommon = _rng.NextGaussian();
                     float wSide = _rng.NextGaussian();
@@ -855,10 +860,10 @@ namespace PhysSE.Core
                     float smInR = MathEx.Lerp(smInL, _rng.NextGaussian(), _sStereoWidth * 0.55f);
                     float fmInR = MathEx.Lerp(fmInL, _rng.NextGaussian(), _sStereoWidth * 0.55f);
 
-                    _slowModL += slowModAlpha * (smInL - _slowModL);
-                    _fastModL += fastModAlpha * (fmInL - _fastModL);
-                    _slowModR += slowModAlpha * (smInR - _slowModR);
-                    _fastModR += fastModAlpha * (fmInR - _fastModR);
+                    _slowModL += _slowModAlpha * (smInL - _slowModL);
+                    _fastModL += _fastModAlpha * (fmInL - _fastModL);
+                    _slowModR += _slowModAlpha * (smInR - _slowModR);
+                    _fastModR += _fastModAlpha * (fmInR - _fastModR);
                     if (Math.Abs(_slowModL) < DenormalGuard) _slowModL = 0f;
                     if (Math.Abs(_fastModL) < DenormalGuard) _fastModL = 0f;
                     if (Math.Abs(_slowModR) < DenormalGuard) _slowModR = 0f;
@@ -870,8 +875,8 @@ namespace PhysSE.Core
                     float tL = (rumL * rumbleWeight + midL * midWeight) * envModL * rateBoost * turbGain;
                     float tR = (rumR * rumbleWeight + midR * midWeight) * envModR * rateBoost * turbGain;
 
-                    _turbHpStateL += turbHpAlpha * (tL - _turbHpStateL);
-                    _turbHpStateR += turbHpAlpha * (tR - _turbHpStateR);
+                    _turbHpStateL += _turbHpAlpha * (tL - _turbHpStateL);
+                    _turbHpStateR += _turbHpAlpha * (tR - _turbHpStateR);
                     if (Math.Abs(_turbHpStateL) < DenormalGuard) _turbHpStateL = 0f;
                     if (Math.Abs(_turbHpStateR) < DenormalGuard) _turbHpStateR = 0f;
 
@@ -880,9 +885,8 @@ namespace PhysSE.Core
                 }
 
                 // 3. DC / 超低域除去・ゲイン適用・滑らかなソフトリミッター（クリップ完全防止）
-                float dcAlpha = DspPrimitives.ComputeOnePoleAlpha(MathEx.Lerp(78f, 18f, _sRegularity), sr);
-                _dcStateL += dcAlpha * (sumL - _dcStateL);
-                _dcStateR += dcAlpha * (sumR - _dcStateR);
+                _dcStateL += _dcAlpha * (sumL - _dcStateL);
+                _dcStateR += _dcAlpha * (sumR - _dcStateR);
                 if (Math.Abs(_dcStateL) < DenormalGuard) _dcStateL = 0f;
                 if (Math.Abs(_dcStateR) < DenormalGuard) _dcStateR = 0f;
 
@@ -943,7 +947,7 @@ namespace PhysSE.Core
             tPlus *= MathEx.Clamp(1.0f + _rng.Range(-widthJitter, widthJitter), 0.45f, 1.65f);
 
             float pulseAmp = MathEx.Clamp(1.0f + _rng.Range(-ampJitter, ampJitter), 0.2f, 1.85f);
-            float densityNorm = 1.0f / (float)Math.Sqrt(Math.Max(1.0, safeRate * 0.14));
+            float densityNorm = 1.0f / (float)Math.Sqrt(Math.Max(1.0, safeRate * 0.12));
             float finalAmp = pulseAmp * energyAmp * MathEx.Clamp(densityNorm, 0.24f, 1.0f);
 
             float pan = _rng.Range(-1f, 1f) * stereoWidth * MathEx.Lerp(0.75f, 0.20f, regularity);
@@ -952,14 +956,14 @@ namespace PhysSE.Core
             float gainR = (float)Math.Sin(angle) * 1.41421356f;
 
             float crackDecay = regularity < 0.45f
-                ? MathEx.Clamp(tPlus * 0.18f, 0.00045f, 0.0032f)
-                : MathEx.Clamp(tPlus * 0.25f, 0.00055f, 0.0055f);
+                ? MathEx.Clamp(tPlus * 0.18f, 0.0004f, 0.0032f)
+                : MathEx.Clamp(tPlus * 0.25f, 0.0005f, 0.0055f);
             float crackCenterHz = regularity < 0.45f
-                ? MathEx.Clamp(2500f * energyFreqScale * _rng.Range(0.70f, 1.35f), 700f, sr * 0.32f)
+                ? MathEx.Clamp(2600f * energyFreqScale * _rng.Range(0.70f, 1.35f), 700f, sr * 0.34f)
                 : MathEx.Clamp(950f * energyFreqScale * _rng.Range(0.85f, 1.15f), 260f, sr * 0.28f);
 
-            bool emitSharpCrackle = regularity >= 0.45f || _rng.NextFloat() < 0.45f;
-            float crackWeight = emitSharpCrackle ? MathEx.Lerp(0.36f, 0.09f, regularity) * crackleMix : 0f;
+            bool emitSharpCrackle = regularity >= 0.45f || _rng.NextFloat() < 0.42f;
+            float crackWeight = emitSharpCrackle ? MathEx.Lerp(0.68f, 0.09f, regularity) * crackleMix : 0f;
 
             float bodyHz = MathEx.Clamp((0.68f / Math.Max(0.0015f, tPlus)) * energyFreqScale * 0.45f, 38f, 260f);
             float bodyWeight = MathEx.Lerp(0.06f, 0.48f, regularity) * MathEx.Lerp(1.0f, 0.68f, resSup);

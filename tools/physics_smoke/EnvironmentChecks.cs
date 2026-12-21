@@ -8,6 +8,7 @@ internal static class EnvironmentChecks
         CheckFlowingWater();
         CheckWindCanopy();
         CheckWindVortexSweep();
+        CheckRealtimeCombustionParity();
     }
 
     private const int Rate = 24000;
@@ -128,6 +129,171 @@ internal static class EnvironmentChecks
             hi = Math.Max(hi, rms);
         }
         Require(lo > 0f && hi / lo < 4f, "Crossing the old 240 Hz threshold stays continuous without silent gaps");
+    }
+
+    private static void CheckRealtimeCombustionParity()
+    {
+        const int sr = 48000;
+        var camp = new CombustionParams
+        {
+            ReleaseEnergyJ = 28f,
+            PulseRateStartHz = 5.5f,
+            PulseRateEndHz = 6.5f,
+            Regularity = 0f,
+            ExpansionMs = 14f,
+            TurbulenceMix = 0.62f,
+            PulseMix = 0.65f,
+            CrackleMix = 0.675f
+        };
+
+        float[] offline = new float[sr * 4];
+        CombustionSynthesizer.Synthesize(offline, sr, PhenomenonId.FlameCombustion, camp, 12345, 0f);
+        for (int i = 0; i < offline.Length; i++) offline[i] *= 0.48f;
+        var offStats = AnalyzeCombustion(offline, 1, sr);
+
+        var streamer = new RealtimeCombustionStreamer(12345, sr, maxVoices: 48);
+        streamer.UpdateParams(camp, 0f, 0.85f, 1.0f, 6.0f);
+        float[] streamBuf = new float[sr * 4 * 2];
+        streamer.RenderBlock(streamBuf.AsSpan(), 2, sr);
+        var strStats = AnalyzeCombustion(streamBuf, 2, sr);
+
+        // Simulate 1.6s linked drag (tempo 1.0->1.84x, force 1.0->1.72x) across 16 seeds
+        double dragAvgDiff = 0.0;
+        double dragMinDiff = double.PositiveInfinity;
+        var dragStatsSample = default(CombustionStats);
+        int[] seeds = { 1, 7, 42, 99, 100, 256, 512, 777, 1000, 1234, 1337, 2026, 3141, 4096, 8192, 12345 };
+        foreach (int seed in seeds)
+        {
+            var sd = new RealtimeCombustionStreamer(seed, sr, maxVoices: 48);
+            sd.UpdateParams(camp, 0f, 0.85f, 1.0f, 6.0f);
+            float[] warm = new float[sr * 2];
+            sd.RenderBlock(warm.AsSpan(), 2, sr);
+
+            const int steps = 80;
+            int blkFrames = (int)((1.60 * sr) / steps);
+            float[] all = new float[steps * blkFrames * 2];
+            float[] blk = new float[blkFrames * 2];
+            for (int st = 0; st < steps; st++)
+            {
+                double u = st / (double)(steps - 1);
+                float tempo = (float)(1.0 + 0.84 * u);
+                float force = (float)(1.0 + 0.72 * u);
+                var cp = new CombustionParams
+                {
+                    ReleaseEnergyJ = 28f * force,
+                    PulseRateStartHz = 5.5f * tempo,
+                    PulseRateEndHz = 6.5f * tempo,
+                    Regularity = 0f,
+                    ExpansionMs = 14f,
+                    TurbulenceMix = 0.62f,
+                    PulseMix = 0.65f,
+                    CrackleMix = 0.675f
+                };
+                sd.UpdateParams(cp, 0f, 0.85f, 1.0f, 6.0f);
+                sd.RenderBlock(blk.AsSpan(), 2, sr);
+                Array.Copy(blk, 0, all, st * blk.Length, blk.Length);
+            }
+            int half = all.Length / 2;
+            double eDb = ToDb(Rms(all, 0, half));
+            double lDb = ToDb(Rms(all, half, all.Length));
+            double diff = lDb - eDb;
+            dragAvgDiff += diff;
+            if (diff < dragMinDiff) dragMinDiff = diff;
+            if (seed == 12345) dragStatsSample = AnalyzeCombustion(all, 2, sr);
+        }
+        dragAvgDiff /= seeds.Length;
+
+        var engine = new CombustionParams
+        {
+            ReleaseEnergyJ = 68f,
+            PulseRateStartHz = 26f,
+            PulseRateEndHz = 48f,
+            Regularity = 0.88f,
+            ExpansionMs = 10f,
+            TurbulenceMix = 0.48f,
+            PulseMix = 1.0f,
+            CrackleMix = 0.27f
+        };
+        var engStreamer = new RealtimeCombustionStreamer(12345, sr, maxVoices: 48);
+        engStreamer.UpdateParams(engine, 0f, 0.85f, 1.0f, 4.5f);
+        float[] engBuf = new float[sr * 3 * 2];
+        engStreamer.RenderBlock(engBuf.AsSpan(), 2, sr);
+        var engStats = AnalyzeCombustion(engBuf, 2, sr);
+
+        Console.WriteLine($"  Combustion Offline(*0.48): Peak={offStats.PeakDb:F2} RMS={offStats.RmsDb:F2} Crest={offStats.CrestDb:F2} P10={offStats.P10Db:F2} P25={offStats.P25Db:F2} P90={offStats.P90Db:F2} Dyn={offStats.P90Db - offStats.P10Db:F2}");
+        Console.WriteLine($"  Combustion Streamer 28J  : Peak={strStats.PeakDb:F2} RMS={strStats.RmsDb:F2} Crest={strStats.CrestDb:F2} P10={strStats.P10Db:F2} P25={strStats.P25Db:F2} P90={strStats.P90Db:F2} Dyn={strStats.P90Db - strStats.P10Db:F2} MaxJump={strStats.MaxJump:F4} Large={strStats.LargeJumps}");
+        Console.WriteLine($"  Combustion Drag 28->48J  : Peak={dragStatsSample.PeakDb:F2} RMS={dragStatsSample.RmsDb:F2} Crest={dragStatsSample.CrestDb:F2} P25={dragStatsSample.P25Db:F2} Dyn={dragStatsSample.P90Db - dragStatsSample.P10Db:F2} MaxJump={dragStatsSample.MaxJump:F4} Large={dragStatsSample.LargeJumps} AvgRise={dragAvgDiff:+0.00;-0.00}dB MinRise={dragMinDiff:+0.00;-0.00}dB");
+        Console.WriteLine($"  Combustion Engine 68J    : Peak={engStats.PeakDb:F2} RMS={engStats.RmsDb:F2} Crest={engStats.CrestDb:F2} P25={engStats.P25Db:F2} MaxJump={engStats.MaxJump:F4} Large={engStats.LargeJumps}");
+
+        Require(Math.Abs(strStats.P25Db - offStats.P25Db) < 5.0,
+            $"Realtime combustion floor should match offline parity (stream P25={strStats.P25Db:F2}, offline P25={offStats.P25Db:F2})");
+        Require(strStats.CrestDb > 18.0, $"Random combustion must preserve crackle crest factor ({strStats.CrestDb:F2} dB)");
+        Require(strStats.PeakDb - strStats.P25Db > 28.0, $"Peak-to-floor ratio must keep noise bed recessed ({strStats.PeakDb - strStats.P25Db:F2} dB)");
+        Require(strStats.P90Db - strStats.P10Db > 10.0, $"20ms dynamic range must not flatten into constant noise ({strStats.P90Db - strStats.P10Db:F2} dB)");
+        Require(strStats.LargeJumps == 0 && strStats.Clipped == 0, "Realtime combustion idle must have zero large jumps or clips");
+        Require(dragStatsSample.LargeJumps == 0 && dragStatsSample.Clipped == 0, "Realtime combustion drag must have zero large jumps or clips");
+        Require(engStats.RmsDb > -38.0 && engStats.LargeJumps == 0 && engStats.Clipped == 0, "Periodic combustion engine must be audible and clean");
+    }
+
+    private struct CombustionStats
+    {
+        public double PeakDb, RmsDb, CrestDb, P10Db, P25Db, P50Db, P90Db, MaxJump;
+        public int LargeJumps, Clipped;
+    }
+
+    private static double ToDb(double x) => 20.0 * Math.Log10(Math.Max(1e-9, x));
+
+    private static CombustionStats AnalyzeCombustion(float[] samples, int ch, int sr)
+    {
+        int frames = samples.Length / ch;
+        var mono = new float[frames];
+        double pk = 0.0, sumSq = 0.0, maxJump = 0.0;
+        int large = 0, clipped = 0;
+        for (int f = 0; f < frames; f++)
+        {
+            float l = samples[f * ch];
+            float r = ch > 1 ? samples[f * ch + 1] : l;
+            Require(float.IsFinite(l) && float.IsFinite(r), "Combustion samples must be finite");
+            mono[f] = 0.5f * (l + r);
+            double al = Math.Abs(l), ar = Math.Abs(r);
+            if (al > pk) pk = al;
+            if (ar > pk) pk = ar;
+            if (al > 0.9999 || ar > 0.9999) clipped++;
+            sumSq += 0.5 * (l * l + r * r);
+            if (f > 0)
+            {
+                double jl = Math.Abs(l - samples[(f - 1) * ch]);
+                double jr = ch > 1 ? Math.Abs(r - samples[(f - 1) * ch + 1]) : 0.0;
+                double j = Math.Max(jl, jr);
+                if (j > maxJump) maxJump = j;
+                if (j > 0.25) large++;
+            }
+        }
+        int win = Math.Max(1, (int)(0.020 * sr));
+        int step = Math.Max(1, win / 2);
+        var wrms = new System.Collections.Generic.List<double>();
+        for (int i = 0; i <= frames - win; i += step)
+        {
+            double s = 0.0;
+            for (int k = 0; k < win; k++) { double v = mono[i + k]; s += v * v; }
+            wrms.Add(Math.Sqrt(s / win));
+        }
+        wrms.Sort();
+        double pkDb = ToDb(pk);
+        double rmsDb = ToDb(Math.Sqrt(sumSq / Math.Max(1, frames)));
+        return new CombustionStats
+        {
+            PeakDb = pkDb,
+            RmsDb = rmsDb,
+            CrestDb = pkDb - rmsDb,
+            P10Db = ToDb(wrms[(int)(0.10 * wrms.Count)]),
+            P25Db = ToDb(wrms[(int)(0.25 * wrms.Count)]),
+            P50Db = ToDb(wrms[(int)(0.50 * wrms.Count)]),
+            P90Db = ToDb(wrms[(int)(0.90 * wrms.Count)]),
+            MaxJump = maxJump,
+            LargeJumps = large,
+            Clipped = clipped
+        };
     }
 
     private static bool Equal(float[] a, float[] b)
