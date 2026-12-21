@@ -136,11 +136,12 @@ namespace PhysSE.Core
                 windowFit = (float)Math.Exp(-0.95 * du * du - 0.55 * du);
             }
 
-            // 小水滴 (1..9.5mm) と高速衝突では Regular Entrainment 領域外の単一純音気泡を絞り、
-            // 10mm+ の低〜中速滴（重力キャビティ領域・基準蛇口水滴）へ滑らかに連続接続する
+            // 小水滴 (毛管支配域 Bo≲4) と高速衝突では Regular Entrainment 領域外の単一純音気泡を絞り、
+            // Bond 数に基づく連続遷移で重力キャビティ域 (Bo>>4) へ滑らかに接続する
             float capillaryDomain = MathEx.Clamp01((0.0098f - diameterM) / 0.0052f);
             float highSpeedDropShear = MathEx.Clamp01((speedMs - 3.05f) / 2.15f);
-            float gravitySizeGate = 1.0f - MathEx.Clamp01((diameterM - 0.0105f) / 0.010f);
+            double bond = (RhoWater * Gravity * diameterM * diameterM) / SigmaSurface;
+            float gravitySizeGate = (float)(1.0 / (1.0 + Math.Pow(bond / 4.2, 2.5)));
             float regimeWeight = MathEx.Clamp01(capillaryDomain * 0.72f + highSpeedDropShear * gravitySizeGate * 0.78f);
 
             float baseEntrain = MathEx.Lerp(1.0f, windowFit, regimeWeight) * (1.0f - 0.92f * shallowFilmStrength);
@@ -157,7 +158,7 @@ namespace PhysSE.Core
             entrainmentStrength = MathEx.Clamp(baseEntrain * smoothFactor, 0.02f, 1.0f);
 
             float highWeNorm = MathEx.Clamp01((float)(weber - 140.0) / 1400.0f);
-            float sheetDriveFromDrop = highWeNorm * MathEx.Clamp01(capillaryDomain * 0.75f + highSpeedDropShear * 0.65f + shallowFilmStrength * 0.50f);
+            float sheetDriveFromDrop = highWeNorm * MathEx.Clamp01(capillaryDomain * 0.75f + highSpeedDropShear * gravitySizeGate * 0.65f + shallowFilmStrength * 0.50f);
             sheetSplashDrive = MathEx.Clamp01(Math.Max(shallowFilmStrength, sheetDriveFromDrop));
         }
 
@@ -260,22 +261,26 @@ namespace PhysSE.Core
         {
             if (buffer == null || buffer.Length < 16) return;
 
-            var rng = new DeterministicRng(seed);
+            var rngHydro = new DeterministicRng(seed);
+            var rngEntry = new DeterministicRng(seed ^ 0x13579B);
+            var rngBubble = new DeterministicRng(seed ^ 0x2468AC);
+            var rngPlume = new DeterministicRng(seed ^ 0x3579BD);
+            var rngSlosh = new DeterministicRng(seed ^ 0x468ACE);
             int impactSample = MathEx.Clamp((int)(ev.TimeSec * sampleRate), 0, Math.Max(0, buffer.Length - 1));
 
-            var hydro = RunHydrodynamicEntrySolver(impactor, targetWater, ev.NormalSpeed, splashAmount, waterDepthM, seed, rng, resonanceSuppression, bubbleToneSuppression);
+            var hydro = RunHydrodynamicEntrySolver(impactor, targetWater, ev.NormalSpeed, splashAmount, waterDepthM, seed, rngHydro, resonanceSuppression, bubbleToneSuppression);
 
             // 1. 流体付加質量運動量交換パルス (Added-Mass Dipole Slap) ＋ 開放キャビティ Helmholtz 共鳴
-            AddEntryDipoleAndCavity(buffer, sampleRate, impactSample, hydro, splashAmount, rng);
+            AddEntryDipoleAndCavity(buffer, sampleRate, impactSample, hydro, splashAmount, rngEntry);
 
             // 2. Xue et al. (2023) 結合気泡群 ODE（N=1 の時は Strasberg 凹型単一気泡と一致、N>1 で集合低音と有機バブリングを創発）
-            SolveCoupledBubbleCloud(buffer, sampleRate, impactSample, hydro, rng);
+            SolveCoupledBubbleCloud(buffer, sampleRate, impactSample, hydro, rngBubble);
 
             // 3. Langlois et al. (2016) オーディオ領域べき乗則マイクロバブル群（飛沫・クラウン崩壊・シャワー）
-            AddPowerLawMicroBubblePlume(buffer, sampleRate, impactSample, hydro, splashAmount, rng);
+            AddPowerLawMicroBubblePlume(buffer, sampleRate, impactSample, hydro, splashAmount, rngPlume);
 
             // 4. 2D 浅水波反射スロッシュ連動：水面の波揺れ・チャプつき・ウェイク気泡崩壊テール
-            AddSurfaceWaveAndSloshTail(buffer, sampleRate, impactSample, hydro, splashAmount, targetWater.Resonance, rng);
+            AddSurfaceWaveAndSloshTail(buffer, sampleRate, impactSample, hydro, splashAmount, targetWater.Resonance, rngSlosh);
         }
 
         /// <summary>
@@ -1803,6 +1808,14 @@ namespace PhysSE.Core
             float rMaxA = MathEx.Lerp(MathEx.Lerp(0.00135f, 0.00205f, sheetMix), 0.00230f, breakup);
             float gammaA = MathEx.Lerp(1.24f, 1.32f, sheetMix);
             float turbA = MathEx.Lerp(MathEx.Lerp(2.15f, 2.75f, sheetMix), 1.75f, breakup);
+            // Phase A/B/C を独立サブ RNG に分離し、要素数の丸め変化が後段フェーズの位相・時刻をシャッフルしないようにする
+            int plumeSeedA = unchecked((int)(rng.NextUInt64() ^ 0x11A1B2C3UL));
+            int plumeSeedB = unchecked((int)(rng.NextUInt64() ^ 0x22B2C3D4UL));
+            int plumeSeedC = unchecked((int)(rng.NextUInt64() ^ 0x33C3D4E5UL));
+            var rngA = new DeterministicRng(plumeSeedA);
+            var rngB = new DeterministicRng(plumeSeedB);
+            var rngC = new DeterministicRng(plumeSeedC);
+
             SynthesizePowerLawMicroBubbleWindow(
                 buffer, sampleRate, impactSample,
                 durSec: entryDur,
@@ -1812,7 +1825,7 @@ namespace PhysSE.Core
                 gammaSkew: MathEx.Lerp(gammaA, 1.06f, shallowRain),
                 turbBroaden: MathEx.Lerp(turbA, 2.08f, shallowRain),
                 gain: entryGain,
-                rng,
+                rngA,
                 hydro.EffectiveBubbleSuppression);
 
             if (breakup < 0.08f && sheetMix < 0.10f && splashAmount < 0.08f) return;
@@ -1839,7 +1852,7 @@ namespace PhysSE.Core
                     gammaSkew: MathEx.Lerp(gammaB, 1.06f, shallowRain),
                     turbBroaden: MathEx.Lerp(turbB, 2.05f, shallowRain),
                     gain: colGain,
-                    rng,
+                    rngB,
                     hydro.EffectiveBubbleSuppression);
             }
 
@@ -1863,7 +1876,7 @@ namespace PhysSE.Core
                     rMinM: 0.00034f,
                     rMaxM: 0.00225f,
                     gain: shGain,
-                    rng);
+                    rngC);
             }
         }
 
@@ -2029,19 +2042,22 @@ namespace PhysSE.Core
             float norm = 1.0f / (float)Math.Sqrt(Math.Max(1.8f, densityPerMs * 0.72f));
             float ampScale = gain * norm;
 
+            // 各バブル i ごとに独立シード RNG を導出し、count 変化やスキップで既存バブルの位相・時刻が再抽選されるのを防ぐ
+            int winSeed = unchecked((int)(rng.NextUInt64() ^ 0x9E3779B97F4A7C15UL));
             for (int i = 0; i < count; i++)
             {
-                float tNorm = (float)Math.Pow(rng.NextFloat(), 1.25f);
+                var bRng = new FastDeterministicRng(winSeed ^ unchecked((int)((uint)i * 2654435761u)));
+                float tNorm = (float)Math.Pow(bRng.NextFloat(), 1.25f);
                 float tOff = durSec * tNorm;
                 int gStart = startSample + (int)(tOff * sampleRate);
                 if (gStart < 0 || gStart >= buffer.Length - 6) continue;
 
                 // べき乗則 N(r) ∝ r^{-gamma}: 小径ほど確率密度が高く、高域の濡れた泡感を作る
-                float uR = rng.NextFloat();
+                float uR = bRng.NextFloat();
                 double r = rMinM * Math.Pow(rMaxM / rMinM, Math.Pow(uR, gammaSkew));
                 double pEq = P0Atm + (2.0 * SigmaSurface) / r;
                 double f0 = (1.0 / (2.0 * Math.PI * r)) * Math.Sqrt((3.0 * GammaGas * pEq) / RhoWater);
-                if (f0 > maxFreq) f0 = maxFreq * rng.Range(0.72f, 0.98f);
+                if (f0 > maxFreq) f0 = maxFreq * bRng.Range(0.72f, 0.98f);
 
                 // 物理減衰 (放射＋粘性＋熱) ＋ 自由表面乱流による寿命短縮（鈴音化防止＆BubbleToneSuppression 連動）
                 double deltaRad = (2.0 * Math.PI * f0 * r) / SpeedSoundWater;
@@ -2052,7 +2068,7 @@ namespace PhysSE.Core
 
                 int len = Math.Min(buffer.Length - gStart, Math.Max(6, (int)((4.8 / beta) * sampleRate)));
                 float envTime = MathEx.Clamp01(tOff / Math.Max(0.0012f, durSec * 0.14f)) * (float)Math.Exp(-3.0 * tNorm);
-                float amp = ampScale * envTime * rng.Range(0.45f, 1.35f) * (float)Math.Pow(r / 0.00085, 0.65);
+                float amp = ampScale * envTime * bRng.Range(0.45f, 1.35f) * (float)Math.Pow(r / 0.00085, 0.65);
                 if (amp < 1e-4f) continue;
 
                 // 複素回転漸化式 (Math.Sin をサンプルループ内で呼ばない高速生成)
@@ -2060,7 +2076,7 @@ namespace PhysSE.Core
                 double decPerSample = Math.Exp(-beta * invSr);
                 double cosW = Math.Cos(omega) * decPerSample;
                 double sinW = Math.Sin(omega) * decPerSample;
-                double ph = rng.Range(0f, 6.28318f);
+                double ph = bRng.Range(0f, 6.28318f);
                 double toneAmp = amp * toneGainMult;
                 double c = Math.Cos(ph) * toneAmp;
                 double s = Math.Sin(ph) * toneAmp;
@@ -2077,7 +2093,7 @@ namespace PhysSE.Core
                     double pop = 0.0;
                     if (k < popLen)
                     {
-                        popLp += popAlpha * (rng.NextGaussian() - popLp);
+                        popLp += popAlpha * (bRng.NextGaussian() - popLp);
                         double popEnv = Math.Sin(Math.PI * (k + 1) / (popLen + 1));
                         pop = popLp * popEnv * popAmp;
                     }
