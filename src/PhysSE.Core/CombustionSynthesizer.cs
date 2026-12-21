@@ -534,4 +534,508 @@ namespace PhysSE.Core
         }
 
     }
+
+    /// <summary>
+    /// 連続燃焼（ランダム焚き火・準周期燃焼等）をスライダー連続操作に遅延ゼロで追従させる
+    /// 純粋 C# リアルタイムストリーマー（GC ゼロ・ロックフリー・ゼロバイアス汎用物理モデル）。
+    /// <see cref="CombustionSynthesizer"/> の連続モデル（Friedlander 圧力パルス＋減衰ボディ＋
+    /// バンドパス鋭クラックル＋2 次 SVF 乱流燃焼ノイズ＋DC 除去）と同一の物理方程式を
+    /// 毎サンプル指数スムージング付きでブロック合成する。
+    /// </summary>
+    public sealed class RealtimeCombustionStreamer
+    {
+        private const float DenormalGuard = 1e-24f;
+        private const float NominalOutputScale = 0.56f;
+
+        private struct PulseVoice
+        {
+            public bool Active;
+            public int SampleIndex;
+            public int LengthSamples;
+            public float TPlus;
+            public float RiseSec;
+            public float DecayB;
+            public float Amp;
+            public float GainL;
+            public float GainR;
+            public float PulseMix;
+            public float Regularity;
+            public float BodyHz;
+            public float BodyWeight;
+            public float BodyPhase;
+            public float CrackWeight;
+            public float CrackDecay;
+            public SvfFilter CrackBp;
+            public FastDeterministicRng Rng;
+        }
+
+        private readonly PulseVoice[] _voices;
+        private FastDeterministicRng _rng;
+        private int _sampleRate;
+        private double _samplesUntilNextPulse;
+        private double _cycleTimeSec;
+        private int _filterUpdateCountdown;
+        private float _startupGain;
+        private bool _smoothingInitialized;
+
+        // 乱流燃焼ベッド用フィルタ・変調器（ステレオ L/R 2 系統）
+        private SvfFilter _prePinkLpL;
+        private SvfFilter _prePinkLpR;
+        private SvfFilter _rumbleSvfL;
+        private SvfFilter _rumbleSvfR;
+        private SvfFilter _midSvfL;
+        private SvfFilter _midSvfR;
+        private float _slowModL;
+        private float _slowModR;
+        private float _fastModL;
+        private float _fastModR;
+        private float _turbHpStateL;
+        private float _turbHpStateR;
+        private float _dcStateL;
+        private float _dcStateR;
+
+        // UI スレッドからロックフリーで書き込む目標物理パラメータ
+        private volatile float _targetEnergyJ = 28f;
+        private volatile float _targetRateStartHz = 5.5f;
+        private volatile float _targetRateEndHz = 6.5f;
+        private volatile float _targetRegularity = 0f;
+        private volatile float _targetExpansionMs = 14f;
+        private volatile float _targetTurbulenceMix = 0.62f;
+        private volatile float _targetPulseMix = 0.65f;
+        private volatile float _targetCrackleMix = 0.65f;
+        private volatile float _targetResSup = 0f;
+        private volatile float _targetStereoWidth = 0.85f;
+        private volatile float _targetMasterGain = 1.0f;
+        private volatile float _targetCycleDurationSec = 6.0f;
+
+        // オーディオスレッド専有の平滑化済みパラメータ（ジッパーノイズ防止）
+        private float _sEnergyJ;
+        private float _sRateStartHz;
+        private float _sRateEndHz;
+        private float _sRegularity;
+        private float _sExpansionMs;
+        private float _sTurbulenceMix;
+        private float _sPulseMix;
+        private float _sCrackleMix;
+        private float _sResSup;
+        private float _sStereoWidth;
+        private float _sMasterGain;
+
+        public bool IsReady => true;
+        public int ActiveVoiceCount { get; private set; }
+
+        public RealtimeCombustionStreamer(int seed, int initialSampleRate = 48000, int maxVoices = 48)
+        {
+            _voices = new PulseVoice[MathEx.Clamp(maxVoices, 8, 96)];
+            _sampleRate = MathEx.Clamp(initialSampleRate, 8000, 192000);
+            ResetState(seed);
+        }
+
+        public void ResetState(int seed)
+        {
+            _rng = new FastDeterministicRng(seed ^ 0x2F6E2B1);
+            for (int i = 0; i < _voices.Length; i++)
+                _voices[i].Active = false;
+
+            _samplesUntilNextPulse = Math.Max(32.0, 0.008 * _sampleRate);
+            _cycleTimeSec = 0.0;
+            _filterUpdateCountdown = 0;
+            _startupGain = 0f;
+            _smoothingInitialized = false;
+
+            _prePinkLpL = default;
+            _prePinkLpR = default;
+            _rumbleSvfL = default;
+            _rumbleSvfR = default;
+            _midSvfL = default;
+            _midSvfR = default;
+            _slowModL = _slowModR = 0f;
+            _fastModL = _fastModR = 0f;
+            _turbHpStateL = _turbHpStateR = 0f;
+            _dcStateL = _dcStateR = 0f;
+            ActiveVoiceCount = 0;
+        }
+
+        /// <summary>
+        /// UI スレッドからロックフリーで連続燃焼パラメータを更新する。
+        /// </summary>
+        public void UpdateParams(
+            CombustionParams parameters,
+            float resonanceSuppression,
+            float stereoWidth,
+            float masterGain,
+            float cycleDurationSec = 6.0f)
+        {
+            CombustionParams p = parameters ?? new CombustionParams();
+            _targetEnergyJ = MathEx.Clamp(MathEx.Sanitize(p.ReleaseEnergyJ, 28f), 0.1f, 1e6f);
+            _targetRateStartHz = MathEx.Clamp(MathEx.Sanitize(p.PulseRateStartHz, 5.5f), 0.25f, 300f);
+            _targetRateEndHz = MathEx.Clamp(MathEx.Sanitize(p.PulseRateEndHz, _targetRateStartHz), 0.25f, 300f);
+            _targetRegularity = MathEx.Clamp01(MathEx.Sanitize(p.Regularity, 0f));
+            _targetExpansionMs = MathEx.Clamp(MathEx.Sanitize(p.ExpansionMs, 14f), 0.5f, 500f);
+            _targetTurbulenceMix = MathEx.Clamp01(MathEx.Sanitize(p.TurbulenceMix, 0.62f));
+            _targetPulseMix = MathEx.Clamp01(MathEx.Sanitize(p.PulseMix, 0.65f));
+            _targetCrackleMix = MathEx.Clamp01(MathEx.Sanitize(p.CrackleMix, 0.65f));
+            _targetResSup = MathEx.Clamp01(MathEx.Sanitize(resonanceSuppression, 0f));
+            _targetStereoWidth = MathEx.Clamp01(MathEx.Sanitize(stereoWidth, 0.85f));
+            _targetMasterGain = MathEx.Clamp(MathEx.Sanitize(masterGain, 1.0f), 0f, 4.0f);
+            _targetCycleDurationSec = MathEx.Clamp(MathEx.Sanitize(cycleDurationSec, 6.0f), 0.5f, 60.0f);
+        }
+
+        public void RenderBlock(Span<float> interleavedOutput, int channels, int sampleRate)
+        {
+            if (interleavedOutput.Length == 0 || channels <= 0) return;
+
+            int sr = MathEx.Clamp(sampleRate, 8000, 192000);
+            if (sr != _sampleRate)
+            {
+                _sampleRate = sr;
+                _filterUpdateCountdown = 0;
+            }
+
+            int frames = interleavedOutput.Length / channels;
+            if (frames <= 0) return;
+
+            // ロックフリーで目標値をスナップショット
+            float tEnergyJ = _targetEnergyJ;
+            float tRateStart = _targetRateStartHz;
+            float tRateEnd = _targetRateEndHz;
+            float tReg = _targetRegularity;
+            float tExpMs = _targetExpansionMs;
+            float tTurbMix = _targetTurbulenceMix;
+            float tPulseMix = _targetPulseMix;
+            float tCrackMix = _targetCrackleMix;
+            float tResSup = _targetResSup;
+            float tStereoWidth = channels >= 2 ? _targetStereoWidth : 0f;
+            float tMasterGain = _targetMasterGain;
+            float cycleDur = _targetCycleDurationSec;
+
+            if (!_smoothingInitialized)
+            {
+                _sEnergyJ = tEnergyJ;
+                _sRateStartHz = tRateStart;
+                _sRateEndHz = tRateEnd;
+                _sRegularity = tReg;
+                _sExpansionMs = tExpMs;
+                _sTurbulenceMix = tTurbMix;
+                _sPulseMix = tPulseMix;
+                _sCrackleMix = tCrackMix;
+                _sResSup = tResSup;
+                _sStereoWidth = tStereoWidth;
+                _sMasterGain = tMasterGain;
+                _smoothingInitialized = true;
+                _filterUpdateCountdown = 0;
+            }
+
+            float invSr = 1.0f / sr;
+            float paramSmooth = 1.0f - (float)Math.Exp(-1.0 / (0.015 * sr));
+            float startupStep = 1.0f / Math.Max(1f, 0.012f * sr);
+
+            for (int f = 0; f < frames; f++)
+            {
+                _sEnergyJ += paramSmooth * (tEnergyJ - _sEnergyJ);
+                _sRateStartHz += paramSmooth * (tRateStart - _sRateStartHz);
+                _sRateEndHz += paramSmooth * (tRateEnd - _sRateEndHz);
+                _sRegularity += paramSmooth * (tReg - _sRegularity);
+                _sExpansionMs += paramSmooth * (tExpMs - _sExpansionMs);
+                _sTurbulenceMix += paramSmooth * (tTurbMix - _sTurbulenceMix);
+                _sPulseMix += paramSmooth * (tPulseMix - _sPulseMix);
+                _sCrackleMix += paramSmooth * (tCrackMix - _sCrackleMix);
+                _sResSup += paramSmooth * (tResSup - _sResSup);
+                _sStereoWidth += paramSmooth * (tStereoWidth - _sStereoWidth);
+                _sMasterGain += paramSmooth * (tMasterGain - _sMasterGain);
+
+                if (_startupGain < 1.0f)
+                {
+                    _startupGain += startupStep;
+                    if (_startupGain > 1.0f) _startupGain = 1.0f;
+                }
+
+                float energyFreqScale = MathEx.Clamp((float)Math.Pow(120.0 / Math.Max(0.1f, _sEnergyJ), 0.22), 0.22f, 2.8f);
+                // 物理エネルギー（熱放出率）に応じた音圧スケーリング（連続乱流火炎と過渡パルスの双方を安全レンジで追従）
+                float energyAmp = MathEx.Clamp((float)Math.Pow(Math.Max(0.1f, _sEnergyJ) / 28.0, 0.78), 0.20f, 3.8f);
+                float pulseEnergyAmp = MathEx.Clamp((float)Math.Pow(Math.Max(0.1f, _sEnergyJ) / 28.0, 0.48), 0.25f, 2.15f);
+
+                _cycleTimeSec += invSr;
+                if (_cycleTimeSec >= cycleDur) _cycleTimeSec -= cycleDur;
+                float cycleU = 0.5f - 0.5f * (float)Math.Cos(2.0 * Math.PI * (_cycleTimeSec / Math.Max(0.5f, cycleDur)));
+                float instRate = MathEx.Lerp(_sRateStartHz, _sRateEndHz, cycleU);
+                float safeRate = Math.Max(0.25f, instRate);
+
+                // 急激にレートを上げた場合も次パルス待機を即座に追従させる
+                double maxWaitSamples = (2.5 / safeRate) * sr;
+                if (_samplesUntilNextPulse > maxWaitSamples)
+                    _samplesUntilNextPulse = maxWaitSamples;
+
+                _samplesUntilNextPulse -= 1.0;
+                if (_samplesUntilNextPulse <= 0.0)
+                {
+                    if (_sPulseMix > 1e-4f || _sCrackleMix > 1e-4f)
+                    {
+                        SpawnPulseVoice(
+                            sr,
+                            safeRate,
+                            energyFreqScale,
+                            pulseEnergyAmp,
+                            _sRegularity,
+                            _sExpansionMs * 0.001f,
+                            _sPulseMix,
+                            _sCrackleMix,
+                            _sResSup,
+                            _sStereoWidth);
+                    }
+
+                    float timingJitterStd = MathEx.Lerp(0.28f, 0.016f, _sRegularity);
+                    float periodicBlend = (float)Math.Pow(_sRegularity, 0.7);
+                    float uRand = Math.Max(1e-6f, 1.0f - _rng.NextFloat());
+                    float dtPoisson = (float)(-Math.Log(uRand) / safeRate);
+                    float dtPeriodic = (1.0f / safeRate) * MathEx.Clamp(1.0f + _rng.NextGaussian() * timingJitterStd, 0.70f, 1.30f);
+                    float dt = Math.Max(0.0014f, MathEx.Lerp(dtPoisson, dtPeriodic, periodicBlend));
+                    _samplesUntilNextPulse = dt * sr;
+                }
+
+                // 1. アクティブな燃焼パルス・クラックルボイスを加算
+                float sumL = 0f;
+                float sumR = 0f;
+                int activeCount = 0;
+                for (int v = 0; v < _voices.Length; v++)
+                {
+                    if (!_voices[v].Active) continue;
+                    activeCount++;
+                    float vs = StepPulseVoice(ref _voices[v], invSr);
+                    sumL += vs * _voices[v].GainL;
+                    sumR += vs * _voices[v].GainR;
+                }
+                ActiveVoiceCount = activeCount;
+
+                // 2. 連続乱流燃焼ベッド（32 サンプル毎に SVF 係数を安全更新）
+                if (_filterUpdateCountdown <= 0)
+                {
+                    _filterUpdateCountdown = 32;
+                    float preHz = MathEx.Clamp(780f * energyFreqScale, 240f, 1800f);
+                    float rumHz = MathEx.Clamp(155f * energyFreqScale, 48f, 420f);
+                    float midHz = MathEx.Clamp(420f * energyFreqScale, 140f, 1100f);
+                    _prePinkLpL.SetCoefficients(preHz, 0.62f, sr);
+                    _prePinkLpR.SetCoefficients(preHz, 0.62f, sr);
+                    _rumbleSvfL.SetCoefficients(rumHz, 0.72f, sr);
+                    _rumbleSvfR.SetCoefficients(rumHz, 0.72f, sr);
+                    _midSvfL.SetCoefficients(midHz, 0.95f, sr);
+                    _midSvfR.SetCoefficients(midHz, 0.95f, sr);
+                }
+                _filterUpdateCountdown--;
+
+                if (_sTurbulenceMix > 1e-4f)
+                {
+                    float slowModAlpha = DspPrimitives.ComputeOnePoleAlpha(MathEx.Lerp(1.5f, 4.2f, _sRegularity), sr);
+                    float fastModAlpha = DspPrimitives.ComputeOnePoleAlpha(MathEx.Lerp(6.5f, 15.0f, _sRegularity), sr);
+                    float modDepth = MathEx.Lerp(0.62f, 0.14f, _sRegularity);
+                    float regularityNoiseAtten = MathEx.Lerp(1.0f, 0.36f, _sRegularity);
+                    float turbGain = MathEx.Lerp(0.68f, 0.34f, _sRegularity) * _sTurbulenceMix * energyAmp * regularityNoiseAtten;
+                    float rumbleWeight = MathEx.Lerp(0.55f, 1.35f, _sRegularity);
+                    float midWeight = MathEx.Lerp(0.72f, 0.38f, _sRegularity);
+                    float turbHpAlpha = DspPrimitives.ComputeOnePoleAlpha(MathEx.Lerp(82f, 28f, _sRegularity), sr);
+                    float rateBoost = MathEx.Clamp(0.60f + (float)Math.Sqrt(Math.Max(0.0, instRate) / 6.0) * 0.48f, 0.65f, 2.25f);
+
+                    float wCommon = _rng.NextGaussian();
+                    float wSide = _rng.NextGaussian();
+                    float sideAmt = _sStereoWidth * 0.42f;
+                    float commonAmt = (float)Math.Sqrt(Math.Max(0.1, 1.0 - sideAmt * sideAmt));
+                    float wL = wCommon * commonAmt + wSide * sideAmt;
+                    float wR = wCommon * commonAmt - wSide * sideAmt;
+
+                    float warmL = _prePinkLpL.ProcessLowPass(wL);
+                    float rumL = _rumbleSvfL.ProcessLowPass(warmL);
+                    float midL = _midSvfL.ProcessBandPass(warmL);
+
+                    float warmR = _prePinkLpR.ProcessLowPass(wR);
+                    float rumR = _rumbleSvfR.ProcessLowPass(warmR);
+                    float midR = _midSvfR.ProcessBandPass(warmR);
+
+                    float smInL = _rng.NextGaussian();
+                    float fmInL = _rng.NextGaussian();
+                    float smInR = MathEx.Lerp(smInL, _rng.NextGaussian(), _sStereoWidth * 0.55f);
+                    float fmInR = MathEx.Lerp(fmInL, _rng.NextGaussian(), _sStereoWidth * 0.55f);
+
+                    _slowModL += slowModAlpha * (smInL - _slowModL);
+                    _fastModL += fastModAlpha * (fmInL - _fastModL);
+                    _slowModR += slowModAlpha * (smInR - _slowModR);
+                    _fastModR += fastModAlpha * (fmInR - _fastModR);
+                    if (Math.Abs(_slowModL) < DenormalGuard) _slowModL = 0f;
+                    if (Math.Abs(_fastModL) < DenormalGuard) _fastModL = 0f;
+                    if (Math.Abs(_slowModR) < DenormalGuard) _slowModR = 0f;
+                    if (Math.Abs(_fastModR) < DenormalGuard) _fastModR = 0f;
+
+                    float envModL = MathEx.Clamp(1.0f + (_slowModL * 2.4f + _fastModL * 0.9f) * modDepth, 0.22f, 2.0f);
+                    float envModR = MathEx.Clamp(1.0f + (_slowModR * 2.4f + _fastModR * 0.9f) * modDepth, 0.22f, 2.0f);
+
+                    float tL = (rumL * rumbleWeight + midL * midWeight) * envModL * rateBoost * turbGain;
+                    float tR = (rumR * rumbleWeight + midR * midWeight) * envModR * rateBoost * turbGain;
+
+                    _turbHpStateL += turbHpAlpha * (tL - _turbHpStateL);
+                    _turbHpStateR += turbHpAlpha * (tR - _turbHpStateR);
+                    if (Math.Abs(_turbHpStateL) < DenormalGuard) _turbHpStateL = 0f;
+                    if (Math.Abs(_turbHpStateR) < DenormalGuard) _turbHpStateR = 0f;
+
+                    sumL += tL - _turbHpStateL;
+                    sumR += tR - _turbHpStateR;
+                }
+
+                // 3. DC / 超低域除去・ゲイン適用・滑らかなソフトリミッター（クリップ完全防止）
+                float dcAlpha = DspPrimitives.ComputeOnePoleAlpha(MathEx.Lerp(78f, 18f, _sRegularity), sr);
+                _dcStateL += dcAlpha * (sumL - _dcStateL);
+                _dcStateR += dcAlpha * (sumR - _dcStateR);
+                if (Math.Abs(_dcStateL) < DenormalGuard) _dcStateL = 0f;
+                if (Math.Abs(_dcStateR) < DenormalGuard) _dcStateR = 0f;
+
+                float scale = NominalOutputScale * _sMasterGain * _startupGain;
+                float outL = SoftLimit((sumL - _dcStateL) * scale);
+                float outR = SoftLimit((sumR - _dcStateR) * scale);
+
+                if (channels == 1)
+                {
+                    interleavedOutput[f] = 0.5f * (outL + outR);
+                }
+                else
+                {
+                    int idx = f * channels;
+                    interleavedOutput[idx] = outL;
+                    interleavedOutput[idx + 1] = outR;
+                    for (int c = 2; c < channels; c++)
+                        interleavedOutput[idx + c] = 0f;
+                }
+            }
+        }
+
+        private void SpawnPulseVoice(
+            int sr,
+            float safeRate,
+            float energyFreqScale,
+            float energyAmp,
+            float regularity,
+            float expSec,
+            float pulseMix,
+            float crackleMix,
+            float resSup,
+            float stereoWidth)
+        {
+            int slot = -1;
+            int oldestIdx = 0;
+            int oldestAge = -1;
+            for (int i = 0; i < _voices.Length; i++)
+            {
+                if (!_voices[i].Active)
+                {
+                    slot = i;
+                    break;
+                }
+                if (_voices[i].SampleIndex > oldestAge)
+                {
+                    oldestAge = _voices[i].SampleIndex;
+                    oldestIdx = i;
+                }
+            }
+            if (slot < 0) slot = oldestIdx;
+
+            float ampJitter = MathEx.Lerp(0.72f, 0.09f, regularity);
+            float widthJitter = MathEx.Lerp(0.45f, 0.06f, regularity);
+            float periodSec = 1.0f / safeRate;
+            float maxPulseTPlus = MathEx.Clamp(periodSec * 0.42f, 0.0005f, 0.08f);
+            float tPlus = Math.Min(MathEx.Clamp(expSec * 0.55f, 0.0006f, 0.08f), maxPulseTPlus);
+            tPlus *= MathEx.Clamp(1.0f + _rng.Range(-widthJitter, widthJitter), 0.45f, 1.65f);
+
+            float pulseAmp = MathEx.Clamp(1.0f + _rng.Range(-ampJitter, ampJitter), 0.2f, 1.85f);
+            float densityNorm = 1.0f / (float)Math.Sqrt(Math.Max(1.0, safeRate * 0.14));
+            float finalAmp = pulseAmp * energyAmp * MathEx.Clamp(densityNorm, 0.24f, 1.0f);
+
+            float pan = _rng.Range(-1f, 1f) * stereoWidth * MathEx.Lerp(0.75f, 0.20f, regularity);
+            float angle = (pan * 0.5f + 0.5f) * (float)(Math.PI * 0.5);
+            float gainL = (float)Math.Cos(angle) * 1.41421356f;
+            float gainR = (float)Math.Sin(angle) * 1.41421356f;
+
+            float crackDecay = regularity < 0.45f
+                ? MathEx.Clamp(tPlus * 0.18f, 0.00045f, 0.0032f)
+                : MathEx.Clamp(tPlus * 0.25f, 0.00055f, 0.0055f);
+            float crackCenterHz = regularity < 0.45f
+                ? MathEx.Clamp(2500f * energyFreqScale * _rng.Range(0.70f, 1.35f), 700f, sr * 0.32f)
+                : MathEx.Clamp(950f * energyFreqScale * _rng.Range(0.85f, 1.15f), 260f, sr * 0.28f);
+
+            bool emitSharpCrackle = regularity >= 0.45f || _rng.NextFloat() < 0.45f;
+            float crackWeight = emitSharpCrackle ? MathEx.Lerp(0.36f, 0.09f, regularity) * crackleMix : 0f;
+
+            float bodyHz = MathEx.Clamp((0.68f / Math.Max(0.0015f, tPlus)) * energyFreqScale * 0.45f, 38f, 260f);
+            float bodyWeight = MathEx.Lerp(0.06f, 0.48f, regularity) * MathEx.Lerp(1.0f, 0.68f, resSup);
+
+            float pulseDur = Math.Min(tPlus * 7.5f, 0.35f);
+            int lenSamples = Math.Max(8, (int)(pulseDur * sr));
+
+            ref PulseVoice voice = ref _voices[slot];
+            voice.Active = true;
+            voice.SampleIndex = 0;
+            voice.LengthSamples = lenSamples;
+            voice.TPlus = tPlus;
+            voice.RiseSec = MathEx.Clamp(tPlus * 0.18f, 0.00022f, 0.0025f);
+            voice.DecayB = MathEx.Lerp(2.75f, 1.65f, regularity);
+            voice.Amp = finalAmp;
+            voice.GainL = gainL;
+            voice.GainR = gainR;
+            voice.PulseMix = pulseMix;
+            voice.Regularity = regularity;
+            voice.BodyHz = bodyHz;
+            voice.BodyWeight = bodyWeight;
+            voice.BodyPhase = 0f;
+            voice.CrackWeight = crackWeight;
+            voice.CrackDecay = crackDecay;
+            voice.CrackBp = default;
+            voice.CrackBp.SetCoefficients(crackCenterHz, regularity < 0.45f ? 1.4f : 1.1f, sr);
+            voice.Rng = new FastDeterministicRng((int)(_rng.NextFloat() * 1e7f) ^ (slot * 7919 + 31337));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float StepPulseVoice(ref PulseVoice voice, float invSr)
+        {
+            int k = voice.SampleIndex;
+            if (k >= voice.LengthSamples)
+            {
+                voice.Active = false;
+                return 0f;
+            }
+            voice.SampleIndex = k + 1;
+
+            float t = k * invSr;
+            float tau = t / voice.TPlus;
+            float attack = t < voice.RiseSec
+                ? (0.5f - 0.5f * (float)Math.Cos(Math.PI * t / Math.Max(1e-6f, voice.RiseSec)))
+                : 1.0f;
+            float friedlander = attack * (1.0f - tau) * (float)Math.Exp(-voice.DecayB * tau);
+
+            float bodyEnv = (float)Math.Exp(-t / Math.Max(0.002f, voice.TPlus * 2.3f));
+            voice.BodyPhase += 2.0f * (float)Math.PI * voice.BodyHz * invSr;
+            if (voice.BodyPhase > 2.0f * (float)Math.PI) voice.BodyPhase -= 2.0f * (float)Math.PI;
+            float body = ((float)Math.Sin(voice.BodyPhase) + voice.Regularity * 0.32f * (float)Math.Sin(voice.BodyPhase * 2.0f)) * bodyEnv * voice.BodyWeight;
+
+            float crack = 0f;
+            if (voice.CrackWeight > 1e-4f && t < voice.CrackDecay * 6.5f)
+            {
+                // 0.45ms のコサイン立ち上がりで乾燥したパチッ感を保ちつつ不連続スパイクを完全防止
+                float cAtk = t < 0.00045f ? (0.5f - 0.5f * (float)Math.Cos(Math.PI * t / 0.00045f)) : 1.0f;
+                float w = voice.Rng.NextGaussian();
+                crack = voice.CrackBp.ProcessBandPass(w) * cAtk * (float)Math.Exp(-t / voice.CrackDecay) * voice.CrackWeight;
+            }
+
+            float s = ((friedlander * 0.72f + body) * voice.PulseMix + crack) * voice.Amp;
+            return MathEx.IsFinite(s) ? s : 0f;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float SoftLimit(float x)
+        {
+            if (!MathEx.IsFinite(x)) return 0f;
+            const float knee = 0.72f;
+            const float range = 0.17f; // 天井 0.89f (-1.01 dBFS)
+            float ax = x < 0f ? -x : x;
+            if (ax <= knee) return x;
+            float excess = (ax - knee) / range;
+            float limited = knee + range * (float)Math.Tanh(excess);
+            return x < 0f ? -limited : limited;
+        }
+    }
 }
