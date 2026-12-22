@@ -24,7 +24,7 @@ namespace PhysSE.McpServer
                 return plus > 0 ? info.Substring(0, plus) : info;
             }
             Version? v = asm.GetName().Version;
-            return v != null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "0.5.1";
+            return v != null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "0.6.0";
         }
 
         public McpStdioServer(McpToolHandlers handlers)

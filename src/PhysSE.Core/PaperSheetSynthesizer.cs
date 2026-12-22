@@ -38,7 +38,6 @@ namespace PhysSE.Core
 
             if (frictionMix <= 1e-4f && snapMix <= 1e-4f && flutterMix <= 1e-4f) return;
 
-            var rng = new DeterministicRng(seed ^ 0x51A7E291);
             int n = monoBuffer.Length;
             float invSr = 1.0f / sr;
             float durationSec = n * invSr;
@@ -48,9 +47,10 @@ namespace PhysSE.Core
 
             if (flipCount == 1)
             {
+                var eventRng = new DeterministicRng(unchecked(seed ^ 0x51A7E291));
                 float tStart = Math.Min(0.03f, durationSec * 0.05f);
                 float maxAvail = Math.Max(0.12f, durationSec - tStart - 0.015f);
-                float baseDur = (0.68f / speed) * rng.Range(0.95f, 1.05f);
+                float baseDur = (0.68f / speed) * eventRng.Range(0.95f, 1.05f);
                 float gestureDur = MathEx.Clamp(baseDur, 0.12f, Math.Min(1.45f, maxAvail));
 
                 int startIdx = (int)(tStart * sr);
@@ -60,31 +60,34 @@ namespace PhysSE.Core
                     SynthesizeSlowPageTurn(
                         monoBuffer, sr, startIdx, len,
                         thickScale, stiffness, speed,
-                        frictionMix, snapMix, flutterMix, resSup, rng);
+                        frictionMix, snapMix, flutterMix, resSup, eventRng);
                 }
             }
             else
             {
+                // 各ページのノイズ生成量が次のページの開始時刻や長さに影響しないようにする。
+                var schedRng = new DeterministicRng(unchecked(seed ^ 0x2C74B5D3));
                 float usableSec = Math.Max(0.22f, durationSec - 0.08f);
                 float spacing = usableSec / flipCount;
                 for (int e = 0; e < flipCount; e++)
                 {
                     float tStart = MathEx.Clamp(
-                        0.025f + e * spacing + rng.Range(-spacing * 0.07f, spacing * 0.07f),
+                        0.025f + e * spacing + schedRng.Range(-spacing * 0.07f, spacing * 0.07f),
                         0.01f,
                         Math.Max(0.015f, durationSec - 0.14f));
                     float maxAvail = Math.Max(0.10f, durationSec - tStart - 0.01f);
-                    float baseDur = (0.52f / speed) * rng.Range(0.92f, 1.08f);
+                    float baseDur = (0.52f / speed) * schedRng.Range(0.92f, 1.08f);
                     float gestureDur = MathEx.Clamp(baseDur, 0.10f, Math.Min(0.90f, Math.Min(maxAvail, spacing * 1.08f)));
 
                     int startIdx = (int)(tStart * sr);
                     int len = Math.Min(n - startIdx, Math.Max(32, (int)(gestureDur * sr)));
                     if (len <= 32) continue;
 
+                    var eventRng = new DeterministicRng(unchecked(seed ^ 0x51A7E291 ^ (e * (int)0x9E3779B1)));
                     SynthesizeSlowPageTurn(
                         monoBuffer, sr, startIdx, len,
                         thickScale, stiffness, speed,
-                        frictionMix, snapMix, flutterMix, resSup, rng);
+                        frictionMix, snapMix, flutterMix, resSup, eventRng);
                 }
             }
 
@@ -113,7 +116,7 @@ namespace PhysSE.Core
             float snapMix,
             float flutterMix,
             float resSup,
-            DeterministicRng rng)
+            DeterministicRng eventRng)
         {
             float invSr = 1.0f / sr;
             float speedAmp = MathEx.Clamp((float)Math.Pow(speed, 0.45), 0.55f, 1.55f);
@@ -146,7 +149,7 @@ namespace PhysSE.Core
             var squeezeLp = new SvfFilter();
 
             // 1回の自然な紙のしなり返し (0.48〜0.66u) の減衰曲げモード＋紙面緊張シフト
-            float flexCenterU = rng.Range(0.53f, 0.59f);
+            float flexCenterU = eventRng.Range(0.53f, 0.59f);
             float flexHalfDurSec = MathEx.Clamp(0.011f + (1.0f - stiffness) * 0.007f, 0.008f, 0.022f);
             float flexFreqHz = MathEx.Clamp((98f + 78f * stiffness) * thickScale, 65f, 250f);
             var flexMode = new DampedMode();
@@ -157,7 +160,7 @@ namespace PhysSE.Core
             flexMidLp.SetCoefficients(MathEx.Clamp(1750f * thickScale, 1000f, 2900f), 0.60f, sr);
 
             // 着地時のスクイーズフィルム終端・柔らかいページ束クッション着地（0.80u付近）
-            float landCenterU = rng.Range(0.79f, 0.84f);
+            float landCenterU = eventRng.Range(0.79f, 0.84f);
             float landHalfDurSec = MathEx.Clamp(0.010f / Math.Max(0.45f, speed), 0.006f, 0.018f);
             float landFreqHz = MathEx.Clamp((78f + 42f * stiffness) * thickScale, 52f, 165f);
             var landMode = new DampedMode();
@@ -234,9 +237,9 @@ namespace PhysSE.Core
                     squeezeLp.SetCoefficients(sqFc, 0.64f, sr);
                 }
 
-                // 独立した2系統のガウス白色ノイズから多段ピンク・ブラウニアンノイズを生成
-                float w1 = rng.NextGaussian();
-                float w2 = rng.NextGaussian();
+                // Mix に関係なく毎サンプル同じ順で両系統のノイズを生成する。
+                float w1 = eventRng.NextGaussian();
+                float w2 = eventRng.NextGaussian();
 
                 float pinkF = pinkFriction.Process(w1);
                 float pinkA = pinkAir.Process(w2);

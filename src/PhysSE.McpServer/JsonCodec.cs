@@ -5,6 +5,7 @@ using System.IO;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using PhysSE.Core;
@@ -17,7 +18,8 @@ namespace PhysSE.McpServer
         public const int MaxCompoundActionSteps = 64;
         private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
 
-        public static readonly JsonSerializerOptions SceneJsonOptions = CreateSceneJsonOptions(writeIndented: true);
+        public static readonly JsonSerializerOptions SceneJsonOptions = CreateSceneJsonOptions(snakeCasePhenomenon: true);
+        public static readonly JsonSerializerOptions PhysseDocumentJsonOptions = CreateSceneJsonOptions(snakeCasePhenomenon: false);
         public static readonly JsonSerializerOptions McpResultOptions = new JsonSerializerOptions
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -43,7 +45,7 @@ namespace PhysSE.McpServer
             Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
         };
 
-        private static JsonSerializerOptions CreateSceneJsonOptions(bool writeIndented)
+        private static JsonSerializerOptions CreateSceneJsonOptions(bool snakeCasePhenomenon)
         {
             var resolver = new DefaultJsonTypeInfoResolver();
             resolver.Modifiers.Add(static typeInfo =>
@@ -58,19 +60,19 @@ namespace PhysSE.McpServer
                 }
             });
 
-            return new JsonSerializerOptions
+            var options = new JsonSerializerOptions
             {
                 IncludeFields = true,
                 PropertyNameCaseInsensitive = true,
-                WriteIndented = writeIndented,
-                TypeInfoResolver = resolver,
-                Converters =
-                {
-                    new PhenomenonIdStjConverter(),
-                    new JsonStringEnumConverter(),
-                    new Vec3StjConverter()
-                }
+                WriteIndented = true,
+                TypeInfoResolver = resolver
             };
+            // PhysSE_3D reads .physse documents using the original enum names.
+            if (snakeCasePhenomenon)
+                options.Converters.Add(new PhenomenonIdStjConverter());
+            options.Converters.Add(new JsonStringEnumConverter());
+            options.Converters.Add(new Vec3StjConverter());
+            return options;
         }
 
         public static string ToPhenomenonSnakeCase(PhenomenonId id)
@@ -242,12 +244,157 @@ namespace PhysSE.McpServer
         }
 
         public static void SaveSceneToFile(string filePath, PhysSESceneState state)
+            => WriteSceneJson(filePath, SerializeScene(state));
+
+        private static void WriteSceneJson(string filePath, string json)
         {
             string? dir = Path.GetDirectoryName(filePath);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
                 Directory.CreateDirectory(dir);
-            File.WriteAllText(filePath, SerializeScene(state), Utf8NoBom);
+            File.WriteAllText(filePath, json, Utf8NoBom);
         }
+
+        public static string SerializePhysseDocumentForScene(PhysSESceneState state)
+            => JsonSerializer.Serialize(state, PhysseDocumentJsonOptions);
+
+        public static void SavePhysseDocumentForScene(string filePath, PhysSESceneState state)
+            => WriteSceneJson(filePath, SerializePhysseDocumentForScene(state));
+
+        public static void SavePhysseDocumentForRecipe(
+            string filePath, AtomicRecipe recipe, IReadOnlyList<ActionPartPlacement>? placements,
+            IReadOnlyList<ActionPartExpandedRange>? partRanges, WavBitDepth bitDepth = WavBitDepth.Pcm16)
+            => WriteSceneJson(filePath, SerializePhysseDocumentForRecipe(recipe, placements, partRanges, bitDepth));
+
+        public static string SerializePhysseDocumentForRecipe(
+            AtomicRecipe recipe, IReadOnlyList<ActionPartPlacement>? placements,
+            IReadOnlyList<ActionPartExpandedRange>? partRanges, WavBitDepth bitDepth = WavBitDepth.Pcm16)
+        {
+            var state = new PhysSESceneState
+            {
+                Phenomenon = PhenomenonId.AtomicRecipe,
+                SynthesisMode = SynthesisMode.Compound,
+                AtomicRecipe = recipe.Clone(),
+                Simulation = { Seed = recipe.Seed },
+                Export =
+                {
+                    SampleRate = recipe.SampleRate,
+                    BitDepth = bitDepth,
+                    AutoNormalize = recipe.AutoNormalize,
+                    TargetPeakDb = recipe.TargetPeakDb,
+                    TrimSilence = recipe.TrimSilence,
+                    UsagePreset = recipe.Channels <= 1
+                        ? ExportUsagePreset.VRChatSpatialMonoDry
+                        : ExportUsagePreset.StandaloneStereoWet
+                }
+            };
+            if (recipe.Cavity != null)
+                state.Cavity = recipe.Cavity.Clone();
+
+            string json = SerializePhysseDocumentForScene(state);
+            if (placements is not { Count: > 0 } || partRanges is not { Count: > 0 })
+                return json;
+            if (placements.Count != partRanges.Count)
+                throw new ArgumentException("Each action part placement requires one expanded range.", nameof(partRanges));
+
+            var root = JsonNode.Parse(json)!.AsObject();
+            root["actionPartTracks"] = BuildActionPartTracks(state.AtomicRecipe.Layers, placements, partRanges);
+            return root.ToJsonString(PhysseDocumentJsonOptions);
+        }
+
+        private static JsonArray BuildActionPartTracks(
+            IReadOnlyList<AtomicLayer> layers, IReadOnlyList<ActionPartPlacement> placements,
+            IReadOnlyList<ActionPartExpandedRange> partRanges)
+        {
+            var tracks = new JsonArray();
+            var covered = new bool[layers.Count];
+            for (int i = 0; i < partRanges.Count; i++)
+            {
+                var range = partRanges[i];
+                var placement = placements[i];
+                var def = ActionPartCatalog.FindById(range.PartId)
+                    ?? throw new ArgumentException($"Unknown action part '{range.PartId}'.", nameof(partRanges));
+                var primitives = new List<object>(range.LayerCount);
+                for (int j = 0; j < range.LayerCount; j++)
+                {
+                    int layerIdx = range.LayerStartIndex + j;
+                    var layer = layers[layerIdx];
+                    covered[layerIdx] = true;
+                    primitives.Add(new
+                    {
+                        Name = layer.Kind.ToString(),
+                        RelativeOffsetSec = Math.Max(0f, layer.TimeSec - placement.TimeSec),
+                        layer.Pan,
+                        GainDb = 0f,
+                        SourceIndex = layerIdx,
+                        RigKind = InferRigKind(layer.Kind),
+                        Layer = layer.Clone()
+                    });
+                }
+
+                float gainDb = placement.Gain > 1e-4f ? 20f * MathF.Log10(placement.Gain) : -60f;
+                tracks.Add(JsonSerializer.SerializeToNode(new
+                {
+                    Name = def.DisplayNameJa,
+                    ActionPartId = range.PartId,
+                    ActionPartDisplayName = range.DisplayNameJa,
+                    ActionPartGroupId = i + 1,
+                    RigKind = def.VisualKind == ActionPartVisualKind.LockSwitch ? "LatchStriker" : def.VisualKind.ToString(),
+                    placement.MaterialA,
+                    placement.MaterialB,
+                    placement.ShapeA,
+                    placement.ShapeB,
+                    placement.TempoScale,
+                    placement.ForceScale,
+                    placement.Tightness,
+                    OffsetSec = Math.Max(0f, placement.TimeSec),
+                    GainDb = Math.Clamp(gainDb, -24f, 12f),
+                    placement.Pan,
+                    PitchScale = 1f,
+                    IsMuted = false,
+                    IsSolo = false,
+                    TrimStartSec = 0f,
+                    TrimEndSec = (float?)null,
+                    FadeInSec = 0f,
+                    FadeOutSec = 0f,
+                    IsExpandedStem = true,
+                    IsDecomposedPrimitive = false,
+                    StemSourceIndex = range.LayerStartIndex,
+                    DecomposedLayer = (AtomicLayer?)null,
+                    Primitives = primitives
+                }, PhysseDocumentJsonOptions));
+            }
+
+            // Explicit layers in a hybrid recipe remain independently editable.
+            int nextGroupId = partRanges.Count + 1;
+            for (int layerIdx = 0; layerIdx < layers.Count; layerIdx++)
+            {
+                if (covered[layerIdx]) continue;
+                var layer = layers[layerIdx];
+                tracks.Add(JsonSerializer.SerializeToNode(new
+                {
+                    Name = layer.Kind.ToString(),
+                    ActionPartGroupId = nextGroupId++,
+                    RigKind = InferRigKind(layer.Kind),
+                    OffsetSec = Math.Max(0f, layer.TimeSec),
+                    layer.Pan,
+                    IsExpandedStem = true,
+                    IsDecomposedPrimitive = true,
+                    StemSourceIndex = layerIdx,
+                    DecomposedLayer = layer,
+                    Primitives = Array.Empty<object>()
+                }, PhysseDocumentJsonOptions));
+            }
+            return tracks;
+        }
+
+        private static string InferRigKind(AtomicPrimitiveKind kind) => kind switch
+        {
+            AtomicPrimitiveKind.RailSlide or AtomicPrimitiveKind.FrictionSlide or AtomicPrimitiveKind.MaterialFriction => "SlideRail",
+            AtomicPrimitiveKind.CoilSpring => "CoilSpring",
+            AtomicPrimitiveKind.RatchetTrain or AtomicPrimitiveKind.RotorHousing => "RatchetGear",
+            AtomicPrimitiveKind.MechLatch or AtomicPrimitiveKind.HardClick or AtomicPrimitiveKind.MaterialImpact => "LatchStriker",
+            _ => "ResonatorPulse"
+        };
 
         public static PhysSESceneState DeserializeScene(string json)
         {
@@ -1175,17 +1322,22 @@ namespace PhysSE.McpServer
             => ParseAtomicRecipeWithMeta(el, out _);
 
         public static AtomicRecipe ParseAtomicRecipeWithMeta(JsonElement el, out List<ActionPartExpandedRange>? partRanges)
+            => ParseAtomicRecipeWithMeta(el, out partRanges, out _);
+
+        public static AtomicRecipe ParseAtomicRecipeWithMeta(
+            JsonElement recipeEl, out List<ActionPartExpandedRange>? partRanges, out List<ActionPartPlacement>? placements)
         {
             partRanges = null;
-            if (el.ValueKind != JsonValueKind.Object)
+            placements = null;
+            if (recipeEl.ValueKind != JsonValueKind.Object)
                 throw new ArgumentException("'recipe' は JSON オブジェクトである必要があります。");
 
-            bool hasMotion = TryGetProp(el, "sliderMotion", out var motionEl);
-            bool hasActionParts = TryGetProp(el, "actionParts", out var partsEl);
+            bool hasMotion = TryGetProp(recipeEl, "sliderMotion", out var motionEl);
+            bool hasActionParts = TryGetProp(recipeEl, "actionParts", out var partsEl);
             if (hasActionParts && (partsEl.ValueKind != JsonValueKind.Array || partsEl.GetArrayLength() is < 1 or > 32))
                 throw new ArgumentException("'recipe.actionParts' must be an array with 1–32 entries.");
 
-            bool hasLayers = TryGetProp(el, "layers", out var layersEl);
+            bool hasLayers = TryGetProp(recipeEl, "layers", out var layersEl);
             int layerCount = 0;
             if (hasLayers)
             {
@@ -1201,7 +1353,7 @@ namespace PhysSE.McpServer
                 throw new ArgumentException("'recipe.actionParts', 'recipe.layers' or 'recipe.sliderMotion' is required.");
             }
 
-            var r = ReadAtomicRecipeOptions(el);
+            var r = ReadAtomicRecipeOptions(recipeEl);
             var extraLayers = new List<AtomicLayer>(layerCount);
             if (hasLayers)
             {
@@ -1213,7 +1365,7 @@ namespace PhysSE.McpServer
 
             if (hasActionParts)
             {
-                var placements = new List<ActionPartPlacement>(partsEl.GetArrayLength());
+                placements = new List<ActionPartPlacement>(partsEl.GetArrayLength());
                 foreach (var item in partsEl.EnumerateArray())
                     placements.Add(ParseActionPartPlacement(item, $"recipe.actionParts[{placements.Count}]"));
 

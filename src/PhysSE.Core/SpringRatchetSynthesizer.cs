@@ -42,7 +42,6 @@ namespace PhysSE.Core
 
             if (ratchetMix <= 1e-4f && springMix <= 1e-4f && frictionMix <= 1e-4f) return;
 
-            var rng = new DeterministicRng(seed ^ 0x2F9C41E7);
             int n = monoBuffer.Length;
             float invSr = 1.0f / sr;
             float durationSec = n * invSr;
@@ -52,6 +51,7 @@ namespace PhysSE.Core
             // 1. 実物理 ModalSynthesizer による機械式ラチェット歯車クリック列（ネジ巻き・ダイヤル）
             if (ratchetMix > 1e-4f && (rateStart > 0.1f || rateEnd > 0.1f))
             {
+                var ratchetRng = new DeterministicRng(unchecked(seed ^ 0x2F9C41E7));
                 float tCur = 0.015f;
                 int clickIdx = 0;
                 int maxClicks = Math.Min(400, Math.Max(8, (int)(Math.Max(rateStart, rateEnd) * durationSec * 1.6f) + 16));
@@ -91,11 +91,11 @@ namespace PhysSE.Core
                     float instRate = MathEx.Lerp(rateStart, rateEnd, u) * MathEx.Clamp(strokeEnv, 0.45f, 1.15f);
                     float safeRate = Math.Max(2.0f, instRate);
 
-                    float clickAmp = rng.Range(0.75f, 1.15f) * (0.72f + 0.38f * u) * ratchetMix;
+                    float clickAmp = ratchetRng.Range(0.75f, 1.15f) * (0.72f + 0.38f * u) * ratchetMix;
                     var ev = new ImpactEvent(tCur, Vec3.Zero, Vec3.UnitY, 2.2f * clickAmp, 0.45f, 0.65f * clickAmp);
                     ModalSynthesizer.SynthesizeImpactPair(monoBuffer, sr, ev, pawlBody, housingBody, seed + clickIdx * 97, effSup);
 
-                    float dt = (1.0f / safeRate) * rng.Range(0.93f, 1.07f);
+                    float dt = (1.0f / safeRate) * ratchetRng.Range(0.93f, 1.07f);
                     tCur += Math.Max(0.012f, dt);
                     clickIdx++;
                 }
@@ -104,6 +104,7 @@ namespace PhysSE.Core
             // 2. 金属コイルバネの分散チャープ共鳴（「ビヨーン・ボィン」）
             if (springMix > 1e-4f)
             {
+                var springRng = new DeterministicRng(unchecked(seed ^ 0x6B4D29A5));
                 bool isStandaloneSpring = ratchetMix < 0.05f || (rateStart <= 0.1f && rateEnd <= 0.1f);
                 int springStart = isStandaloneSpring ? Math.Min(n / 16, (int)(0.012f * sr)) : Math.Min(n / 4, (int)(0.02f * sr));
                 int springLen = n - springStart;
@@ -121,7 +122,7 @@ namespace PhysSE.Core
                     SynthesizeDispersiveSpring(
                         monoBuffer, sr, springStart, springLen,
                         baseCoilHz, tension, isStandaloneSpring ? 1.0f : 0.28f,
-                        springMix, resSup, rng);
+                        springMix, resSup, springRng);
                 }
             }
 

@@ -40,7 +40,6 @@ namespace PhysSE.Core
 
             if (sizzleMix <= 1e-4f && steamMix <= 1e-4f && cutMix <= 1e-4f && boardMix <= 1e-4f) return;
 
-            var rng = new DeterministicRng(seed ^ 0x6C83A1B9);
             int n = monoBuffer.Length;
             float invSr = 1.0f / sr;
             float durationSec = n * invSr;
@@ -48,6 +47,7 @@ namespace PhysSE.Core
             // --- 1. 油ハネ・マイクロ気泡破裂（魚を焼くパチパチ・ジュージュー） ---
             if (sizzleMix > 1e-4f && popRateHz > 0.5f)
             {
+                var sizzleRng = new DeterministicRng(unchecked(seed ^ 0x6C83A1B9));
                 float tCur = 0.003f;
                 int maxPops = Math.Min(60000, Math.Max(32, (int)(popRateHz * durationSec * 2.5f) + 64));
                 int count = 0;
@@ -55,16 +55,16 @@ namespace PhysSE.Core
                 while (tCur < durationSec - 0.005f && count < maxPops)
                 {
                     int idx = (int)(tCur * sr);
-                    bool isBigPop = rng.NextFloat() < (0.10f + 0.08f * intensity);
+                    bool isBigPop = sizzleRng.NextFloat() < (0.10f + 0.08f * intensity);
                     float popFreq = isBigPop
-                        ? MathEx.Clamp(rng.Range(1800f, 4200f) * (0.85f + 0.3f * crispness), 1200f, sr * 0.40f)
-                        : MathEx.Clamp(rng.Range(3500f, 8200f) * (0.85f + 0.3f * crispness), 2000f, sr * 0.42f);
-                    float popDecay = isBigPop ? rng.Range(0.0012f, 0.0034f) : rng.Range(0.00025f, 0.00095f);
-                    float popAmp = (isBigPop ? rng.Range(0.55f, 1.15f) : rng.Range(0.14f, 0.48f)) * (0.55f + 0.65f * intensity) * sizzleMix;
+                        ? MathEx.Clamp(sizzleRng.Range(1800f, 4200f) * (0.85f + 0.3f * crispness), 1200f, sr * 0.40f)
+                        : MathEx.Clamp(sizzleRng.Range(3500f, 8200f) * (0.85f + 0.3f * crispness), 2000f, sr * 0.42f);
+                    float popDecay = isBigPop ? sizzleRng.Range(0.0012f, 0.0034f) : sizzleRng.Range(0.00025f, 0.00095f);
+                    float popAmp = (isBigPop ? sizzleRng.Range(0.55f, 1.15f) : sizzleRng.Range(0.14f, 0.48f)) * (0.55f + 0.65f * intensity) * sizzleMix;
 
-                    AddMicroBubblePop(monoBuffer, sr, idx, popFreq, popDecay, popAmp, rng);
+                    AddMicroBubblePop(monoBuffer, sr, idx, popFreq, popDecay, popAmp, sizzleRng);
 
-                    float u = Math.Max(1e-6f, 1.0f - rng.NextFloat());
+                    float u = Math.Max(1e-6f, 1.0f - sizzleRng.NextFloat());
                     float dt = (float)(-Math.Log(u) / Math.Max(1.0f, popRateHz));
                     tCur += Math.Max(0.0003f, dt);
                     count++;
@@ -74,6 +74,7 @@ namespace PhysSE.Core
             // --- 2. 蒸発・加熱蒸気シュー音（焼き魚のジュワァァ下地） ---
             if (steamMix > 1e-4f)
             {
+                var steamRng = new DeterministicRng(unchecked(seed ^ 0x3A91C4D7));
                 var hp = new SvfFilter();
                 var bp1 = new SvfFilter();
                 var bp2 = new SvfFilter();
@@ -87,13 +88,13 @@ namespace PhysSE.Core
 
                 for (int i = 0; i < n; i++)
                 {
-                    modState += modAlpha * (rng.NextGaussian() - modState);
+                    modState += modAlpha * (steamRng.NextGaussian() - modState);
                     if (Math.Abs(modState) < DenormalGuard) modState = 0f;
                     float env = MathEx.Clamp(0.85f + modState * 0.65f, 0.35f, 1.45f);
                     if (i < fadeSamples) env *= (float)i / Math.Max(1, fadeSamples);
                     else if (i >= n - fadeSamples) env *= (float)(n - 1 - i) / Math.Max(1, fadeSamples);
 
-                    float w = rng.NextGaussian();
+                    float w = steamRng.NextGaussian();
                     float h = hp.ProcessHighPass(w);
                     float s = (bp1.ProcessBandPass(h) * 0.65f + bp2.ProcessBandPass(h) * 0.50f) * env * (0.14f + 0.14f * intensity) * steamMix;
                     if (MathEx.IsFinite(s)) monoBuffer[i] += s;
@@ -101,39 +102,61 @@ namespace PhysSE.Core
             }
 
             // --- 3 & 4. 脆性繊維の切断（包丁で野菜を切る「ザクッ」）＋ まな板着地（「トンッ」） ---
+            // ステム合算と丸め順を揃えるため、切断音とまな板音は DC 除去後に加算する。
+            float[] boardBuffer = cutMix > 1e-4f && boardMix > 1e-4f ? new float[n] : monoBuffer;
             if (cutMix > 1e-4f || boardMix > 1e-4f)
             {
+                var chopSchedRng = new DeterministicRng(unchecked(seed ^ 0x51F4B2C3));
+                Span<float> chopTimes = stackalloc float[chopCount];
+                Span<float> sliceDurations = stackalloc float[chopCount];
                 float usableSec = Math.Max(0.20f, durationSec - 0.10f);
                 float spacing = chopCount > 1 ? (usableSec / chopCount) : 0f;
 
                 for (int c = 0; c < chopCount; c++)
                 {
-                    float tChop = chopCount == 1
+                    chopTimes[c] = chopCount == 1
                         ? 0.02f
-                        : MathEx.Clamp(0.02f + c * spacing + rng.Range(-spacing * 0.08f, spacing * 0.08f), 0.008f, Math.Max(0.01f, durationSec - 0.12f));
+                        : MathEx.Clamp(0.02f + c * spacing + chopSchedRng.Range(-spacing * 0.08f, spacing * 0.08f), 0.008f, Math.Max(0.01f, durationSec - 0.12f));
+                    sliceDurations[c] = MathEx.Clamp(0.048f * chopSchedRng.Range(0.82f, 1.18f), 0.024f, 0.095f);
+                }
 
-                    float sliceDur = MathEx.Clamp(0.048f * rng.Range(0.82f, 1.18f), 0.024f, 0.095f);
-                    int sliceStart = (int)(tChop * sr);
+                for (int c = 0; c < chopCount; c++)
+                {
+                    float tChop = chopTimes[c];
+                    float sliceDur = sliceDurations[c];
 
                     // 3. 繊維の連続マイクロ破断（ザクッ・シャキッ）
                     if (cutMix > 1e-4f)
                     {
-                        SynthesizeFibrousSlice(monoBuffer, sr, sliceStart, sliceDur, crispness, intensity, cutMix, rng);
+                        int sliceStart = (int)(tChop * sr);
+                        var cutRng = new DeterministicRng(unchecked(seed ^ 0x19E7A621 ^ (c * (int)0x9E3779B1)));
+                        SynthesizeFibrousSlice(monoBuffer, sr, sliceStart, sliceDur, crispness, intensity, cutMix, cutRng);
                     }
 
                     // 4. まな板（硬木）への刃の着地インパクト（トンッ）
                     if (boardMix > 1e-4f)
                     {
                         int boardIdx = (int)((tChop + sliceDur * 0.88f) * sr);
-                        SynthesizeCuttingBoardThud(monoBuffer, sr, boardIdx, intensity, boardMix, resSup, rng);
+                        var boardRng = new DeterministicRng(unchecked(seed ^ 0x4D28F913 ^ (c * (int)0x85EBCA6B)));
+                        SynthesizeCuttingBoardThud(boardBuffer, sr, boardIdx, intensity, boardMix, resSup, boardRng);
                     }
                 }
             }
 
             // DC 除去
             float dcAlpha = DspPrimitives.ComputeOnePoleAlpha(22f, sr);
+            RemoveDc(monoBuffer, dcAlpha);
+            if (boardBuffer != monoBuffer)
+            {
+                RemoveDc(boardBuffer, dcAlpha);
+                for (int i = 0; i < n; i++) monoBuffer[i] += boardBuffer[i];
+            }
+        }
+
+        private static void RemoveDc(float[] monoBuffer, float dcAlpha)
+        {
             float dcState = 0f;
-            for (int i = 0; i < n; i++)
+            for (int i = 0; i < monoBuffer.Length; i++)
             {
                 float s = monoBuffer[i];
                 dcState += dcAlpha * (s - dcState);

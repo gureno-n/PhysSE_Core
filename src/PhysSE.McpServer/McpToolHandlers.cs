@@ -43,6 +43,16 @@ namespace PhysSE.McpServer
             return JsonCodec.TryGetProp(args, "overwrite", out var ovEl) && ovEl.ValueKind == JsonValueKind.True;
         }
 
+        private static bool ReadWritePhysseFlag(JsonElement args)
+            => !JsonCodec.TryGetProp(args, "writePhysse", out var flag) || flag.ValueKind != JsonValueKind.False;
+
+        private static string BuildCompanionPhyssePath(string wavPath)
+            => Path.ChangeExtension(wavPath, ".physse");
+
+        // McpResultOptions omits CLR nulls. Preserve an explicit JSON null on opt-out.
+        private static object PhyssePathForResponse(string? path)
+            => path is null ? JsonSerializer.SerializeToElement<string?>(null) : path;
+
         public object Dispatch(string toolName, JsonElement args)
         {
             return toolName switch
@@ -349,6 +359,16 @@ namespace PhysSE.McpServer
                 ? saveJsonEl.GetString()
                 : null;
             bool allowOverwrite = ReadOverwriteFlag(args);
+            bool writePhysse = ReadWritePhysseFlag(args);
+
+            (string Wav, string? Physse) PlanMaterialOutput(PathGuard.WritePlan plan, string role, string rawPath)
+            {
+                string wav = plan.AddOutput(role, rawPath, OutputFileKind.Wav);
+                string? physse = writePhysse
+                    ? plan.AddOutput($"{role}.physsePath", BuildCompanionPhyssePath(wav), OutputFileKind.Physse)
+                    : null;
+                return (wav, physse);
+            }
 
             string? outputPath = JsonCodec.TryGetProp(args, "outputPath", out var opEl) && opEl.ValueKind == JsonValueKind.String
                 ? opEl.GetString()
@@ -418,7 +438,7 @@ namespace PhysSE.McpServer
                 }
 
                 var ambPlan = _pathGuard.CreatePlan();
-                string ambientPath = ambPlan.AddOutput("outputPath", ambientRawPath, OutputFileKind.Wav);
+                var (ambientPath, ambPhyssePath) = PlanMaterialOutput(ambPlan, "outputPath", ambientRawPath);
                 string? ambSaveJson = !string.IsNullOrWhiteSpace(saveSceneJsonPathRaw)
                     ? ambPlan.AddOutput("saveSceneJsonPath", saveSceneJsonPathRaw!, OutputFileKind.Json)
                     : null;
@@ -428,8 +448,7 @@ namespace PhysSE.McpServer
                     JsonCodec.SaveSceneToFile(ambSaveJson, state);
 
                 RenderResult ambRes = PhysSEEngine.RenderAmbientScatterMultiLayer(state, layers);
-                EnsureParentDirectory(ambientPath);
-                WavEncoder.WriteWavFile(ambientPath, ambRes, state.Export.BitDepth);
+                WriteMaterialFiles(state, ambRes, ambientPath, ambPhyssePath);
                 ComputeSignalHealth(ambRes.Samples, out bool ambSilent, out bool ambClipped);
                 int ambImpactCount = ComputeImpactCount(state, ambRes);
 
@@ -437,6 +456,7 @@ namespace PhysSE.McpServer
                     ? new
                     {
                         path = ambientPath,
+                        physsePath = PhyssePathForResponse(ambPhyssePath),
                         durationSec = ambRes.DurationSec,
                         impactCount = ambImpactCount,
                         isSilent = ambSilent,
@@ -445,6 +465,7 @@ namespace PhysSE.McpServer
                     : new
                     {
                         path = ambientPath,
+                        physsePath = PhyssePathForResponse(ambPhyssePath),
                         durationSec = ambRes.DurationSec,
                         impactCount = ambImpactCount,
                         isSilent = ambSilent,
@@ -455,6 +476,7 @@ namespace PhysSE.McpServer
                 return new
                 {
                     mode = "ambient_multilayer",
+                    physsePath = PhyssePathForResponse(ambPhyssePath),
                     generatedCount = 1,
                     warnings = warnings.Count > 0 ? warnings : null,
                     files = new[] { ambEntry }
@@ -481,30 +503,45 @@ namespace PhysSE.McpServer
                 }
 
                 string batchDir = _pathGuard.ResolveOutputDirectory(outputDir);
-                if (!string.IsNullOrWhiteSpace(saveSceneJsonPathRaw))
+                var batchPlan = _pathGuard.CreatePlan();
+                string? batchSaveJson = !string.IsNullOrWhiteSpace(saveSceneJsonPathRaw)
+                    ? batchPlan.AddOutput("saveSceneJsonPath", saveSceneJsonPathRaw!, OutputFileKind.Json)
+                    : null;
+                string batchPrefix = SanitizeFileName(string.IsNullOrWhiteSpace(state.Export.FileNamePrefix) ? "PhysSE" : state.Export.FileNamePrefix);
+                var batchOutputs = new List<(string Wav, string? Physse)>(steps * varsPerStep);
+                for (int step = 0; step < steps; step++)
                 {
-                    var batchPlan = _pathGuard.CreatePlan();
-                    string batchSaveJson = batchPlan.AddOutput("saveSceneJsonPath", saveSceneJsonPathRaw!, OutputFileKind.Json);
-                    batchPlan.Validate(allowOverwrite);
-                    JsonCodec.SaveSceneToFile(batchSaveJson, state);
+                    string tag = steps == 3 ? (step switch { 0 => "weak", 1 => "mid", _ => "strong" }) : $"v{step + 1}";
+                    for (int variation = 0; variation < varsPerStep; variation++)
+                    {
+                        string rawPath = Path.Combine(batchDir, $"{batchPrefix}_{tag}_{variation + 1:00}.wav");
+                        batchOutputs.Add(PlanMaterialOutput(batchPlan, $"velocityBatch[{batchOutputs.Count}]", rawPath));
+                    }
                 }
-                BatchExportSummary summary = BatchExporter.ExportVelocityVariations(state, batchDir);
-                var batchFiles = new List<object>(summary.GeneratedFiles.Count);
-                for (int i = 0; i < summary.GeneratedFiles.Count; i++)
+                batchPlan.Validate(allowOverwrite);
+                if (batchSaveJson != null)
+                    JsonCodec.SaveSceneToFile(batchSaveJson, state);
+
+                var batchFiles = new List<object>(batchOutputs.Count);
+                for (int i = 0; i < batchOutputs.Count; i++)
                 {
-                    string f = summary.GeneratedFiles[i];
-                    int impactCount = i < summary.ImpactCounts.Count ? summary.ImpactCounts[i] : 0;
-                    WavAudioData wav = WavDecoder.ReadWavFile(f);
+                    var (wavPath, physsePath) = batchOutputs[i];
+                    var variant = CreateVelocityBatchState(state, steps, i / varsPerStep, i % varsPerStep);
+                    var result = PhysSEEngine.Render(variant);
+                    int impactCount = ComputeImpactCount(variant, result);
+                    WriteMaterialFiles(variant, result, wavPath, physsePath);
+                    WavAudioData wav = WavDecoder.ReadWavFile(wavPath);
                     ComputeSignalHealth(wav.Samples, out bool isSilent, out bool clipped);
                     float onsetSec = 0f, peakTimeSec = 0f;
                     if (includeDetails)
                         AudioProcessor.MeasureTiming(wav.Samples, wav.Channels, wav.SampleRate, out onsetSec, out peakTimeSec);
-                    batchFiles.Add(BuildVelocityBatchEntry(wav, impactCount, isSilent, clipped, onsetSec, peakTimeSec, f, includeDetails));
+                    batchFiles.Add(BuildVelocityBatchEntry(wav, impactCount, isSilent, clipped, onsetSec, peakTimeSec,
+                        wavPath, physsePath, includeDetails));
                 }
                 return new
                 {
                     mode = "velocity_batch",
-                    outputDirectory = summary.OutputDirectory,
+                    outputDirectory = batchDir,
                     generatedCount = batchFiles.Count,
                     sharedSceneSummary = includeDetails ? BuildSharedSceneSummary(state) : null,
                     warnings = warnings.Count > 0 ? warnings : null,
@@ -534,13 +571,13 @@ namespace PhysSE.McpServer
                     : SanitizeFileName(string.IsNullOrWhiteSpace(state.Export.FileNamePrefix) ? "PhysSE" : state.Export.FileNamePrefix);
 
                 var varPlan = _pathGuard.CreatePlan();
-                var plannedOutFiles = new List<string>(count);
+                var plannedOutFiles = new List<(string Wav, string? Physse)>(count);
                 for (int i = 0; i < count; i++)
                 {
                     string rawOutFile = (count == 1 && !string.IsNullOrWhiteSpace(outputPath))
                         ? outputPath!
                         : Path.Combine(resolvedDir, $"{baseStem}_{i + 1:00}.wav");
-                    plannedOutFiles.Add(varPlan.AddOutput($"variations[{i}]", rawOutFile, OutputFileKind.Wav));
+                    plannedOutFiles.Add(PlanMaterialOutput(varPlan, $"variations[{i}]", rawOutFile));
                 }
                 string? varSaveJson = !string.IsNullOrWhiteSpace(saveSceneJsonPathRaw)
                     ? varPlan.AddOutput("saveSceneJsonPath", saveSceneJsonPathRaw!, OutputFileKind.Json)
@@ -601,9 +638,9 @@ namespace PhysSE.McpServer
                     if (TryReadRange(varEl, "debrisAmountRange", out float minDb, out float maxDb))
                         variedDebris = st.Simulation.DebrisAmount = MathEx.Clamp01(rng.Range(minDb, maxDb));
 
-                    string outFile = plannedOutFiles[i];
-
-                        generated.Add(RenderAndWriteFile(st, outFile, compact: !includeDetails, variedParams: includeDetails ? null : new
+                    var (outFile, physsePath) = plannedOutFiles[i];
+                    generated.Add(RenderAndWriteFile(st, outFile, physsePath, compact: !includeDetails,
+                        variedParams: includeDetails ? null : new
                         {
                             bodyASizeM = variedSizeA,
                             bodyBSizeM = variedSizeB,
@@ -640,7 +677,7 @@ namespace PhysSE.McpServer
             }
 
             var singlePlan = _pathGuard.CreatePlan();
-            string singlePath = singlePlan.AddOutput("outputPath", singleRawPath, OutputFileKind.Wav);
+            var (singlePath, singlePhyssePath) = PlanMaterialOutput(singlePlan, "outputPath", singleRawPath);
             string? singleSaveJson = !string.IsNullOrWhiteSpace(saveSceneJsonPathRaw)
                 ? singlePlan.AddOutput("saveSceneJsonPath", saveSceneJsonPathRaw!, OutputFileKind.Json)
                 : null;
@@ -648,10 +685,11 @@ namespace PhysSE.McpServer
             if (singleSaveJson != null)
                 JsonCodec.SaveSceneToFile(singleSaveJson, state);
 
-            object rendered = RenderAndWriteFile(state, singlePath, compact: !includeDetails, warnings: warnings);
+            object rendered = RenderAndWriteFile(state, singlePath, singlePhyssePath, compact: !includeDetails, warnings: warnings);
             return new
             {
                 mode = "single",
+                physsePath = PhyssePathForResponse(singlePhyssePath),
                 generatedCount = 1,
                 warnings = warnings.Count > 0 ? warnings : null,
                 files = new[] { rendered }
@@ -1069,6 +1107,20 @@ namespace PhysSE.McpServer
             };
         }
 
+        // Match BatchExporter.ExportVelocityVariations while retaining the exact scene for each WAV.
+        private static PhysSESceneState CreateVelocityBatchState(PhysSESceneState state, int steps, int step, int variation)
+        {
+            var variant = state.Clone();
+            float speedScale = steps == 1 ? 1f : MathEx.Lerp(0.45f, 1.55f, (float)step / (steps - 1));
+            var rng = new DeterministicRng(state.Simulation.Seed + step * 1009 + variation * 97 + 13);
+            variant.BodyA.Velocity *= speedScale * rng.Range(0.95f, 1.05f);
+            variant.BodyB.Velocity *= speedScale * rng.Range(0.95f, 1.05f);
+            variant.BodyA.Hardness = MathEx.Clamp01(variant.BodyA.Hardness + rng.Range(-0.04f, 0.04f));
+            variant.BodyA.ScaleUniformlyTo(variant.BodyA.GetEquivalentSize() * rng.Range(0.97f, 1.03f));
+            variant.Simulation.Seed = state.Simulation.Seed + step * 313 + variation * 57;
+            return variant;
+        }
+
         private static object BuildVelocityBatchEntry(
             WavAudioData wav,
             int impactCount,
@@ -1077,6 +1129,7 @@ namespace PhysSE.McpServer
             float onsetSec,
             float peakTimeSec,
             string path,
+            string? physsePath,
             bool includeDetails)
         {
             if (!includeDetails)
@@ -1084,6 +1137,7 @@ namespace PhysSE.McpServer
                 return new
                 {
                     path,
+                    physsePath = PhyssePathForResponse(physsePath),
                     durationSec = wav.DurationSec,
                     impactCount,
                     isSilent,
@@ -1094,6 +1148,7 @@ namespace PhysSE.McpServer
             return new
             {
                 path,
+                physsePath = PhyssePathForResponse(physsePath),
                 durationSec = wav.DurationSec,
                 impactCount,
                 isSilent,
@@ -1103,7 +1158,16 @@ namespace PhysSE.McpServer
             };
         }
 
-        private static object RenderAndWriteFile(PhysSESceneState state, string outFile, bool compact, object? variedParams = null, List<string>? warnings = null)
+        private static void WriteMaterialFiles(PhysSESceneState state, RenderResult result, string wavPath, string? physsePath)
+        {
+            EnsureParentDirectory(wavPath);
+            WavEncoder.WriteWavFile(wavPath, result, state.Export.BitDepth);
+            if (physsePath != null)
+                JsonCodec.SavePhysseDocumentForScene(physsePath, state);
+        }
+
+        private static object RenderAndWriteFile(PhysSESceneState state, string outFile, string? physsePath,
+            bool compact, object? variedParams = null, List<string>? warnings = null)
         {
             RenderResult res = PhysSEEngine.Render(state);
             int impactCount = ComputeImpactCount(state, res);
@@ -1112,8 +1176,7 @@ namespace PhysSE.McpServer
             {
                 warnings.Add($"{Path.GetFileName(outFile)}: impactCount={impactCount} (willCollideNaturally=false).");
             }
-            EnsureParentDirectory(outFile);
-            WavEncoder.WriteWavFile(outFile, res, state.Export.BitDepth);
+            WriteMaterialFiles(state, res, outFile, physsePath);
             ComputeSignalHealth(res.Samples, out bool isSilent, out bool clipped);
 
             if (compact)
@@ -1121,6 +1184,7 @@ namespace PhysSE.McpServer
                 return new
                 {
                     path = outFile,
+                    physsePath = PhyssePathForResponse(physsePath),
                     durationSec = res.DurationSec,
                     impactCount,
                     isSilent,
@@ -1137,6 +1201,7 @@ namespace PhysSE.McpServer
             return new
             {
                 path = outFile,
+                physsePath = PhyssePathForResponse(physsePath),
                 durationSec = res.DurationSec,
                 impactCount,
                 isSilent,
@@ -1640,7 +1705,9 @@ namespace PhysSE.McpServer
             if (!JsonCodec.TryGetProp(args, "recipe", out var recipeEl) || recipeEl.ValueKind != JsonValueKind.Object)
                 throw new ArgumentException("必須パラメータ 'recipe' が指定されていません。");
 
-            AtomicRecipe recipe = JsonCodec.ParseAtomicRecipeWithMeta(recipeEl, out List<ActionPartExpandedRange>? partRanges);
+            AtomicRecipe recipe = JsonCodec.ParseAtomicRecipeWithMeta(recipeEl,
+                out List<ActionPartExpandedRange>? partRanges, out List<ActionPartPlacement>? placements);
+            bool writePhysse = ReadWritePhysseFlag(args);
             bool returnExpandedRecipe = JsonCodec.TryGetProp(args, "returnExpandedRecipe", out var reEl) && reEl.ValueKind == JsonValueKind.True;
 
             WavBitDepth bitDepth = WavBitDepth.Pcm16;
@@ -1666,17 +1733,23 @@ namespace PhysSE.McpServer
 
             var plan = _pathGuard.CreatePlan();
             string outputPath = plan.AddOutput("outputPath", rawOutputPath!, OutputFileKind.Wav);
+            string? physsePath = writePhysse
+                ? plan.AddOutput("physsePath", BuildCompanionPhyssePath(outputPath), OutputFileKind.Physse)
+                : null;
             plan.Validate(allowOverwrite);
             EnsureParentDirectory(outputPath);
 
             RenderResult result = PhysSEEngine.RenderRecipe(recipe);
             WavEncoder.WriteWavFile(outputPath, result, bitDepth);
+            if (physsePath != null)
+                JsonCodec.SavePhysseDocumentForRecipe(physsePath, recipe, placements, partRanges, bitDepth);
             ComputeSignalHealth(result.Samples, out bool recipeSilent, out bool recipeClipped);
 
             return new
             {
                 name = recipe.Name,
                 outputPath,
+                physsePath = PhyssePathForResponse(physsePath),
                 durationSec = Math.Round(result.DurationSec, 4),
                 isSilent = recipeSilent,
                 clipped = recipeClipped,

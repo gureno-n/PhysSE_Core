@@ -466,7 +466,8 @@ namespace PhysSE.Core
             int totalSamples,
             CompoundActionParams parameters,
             int seed,
-            float resonanceSuppression = 0f)
+            float resonanceSuppression = 0f,
+            bool trimTrailingSilence = true)
         {
             var stems = new List<RawStemBuffer>();
             int sr = MathEx.Clamp(sampleRate, 8000, 192000);
@@ -480,7 +481,7 @@ namespace PhysSE.Core
             void AddRaw(string name, float[] buf, float scale = 1f)
             {
                 ScaleBuffer(buf, scale);
-                var extracted = StemPackaging.ExtractTrimmedMonoStem(name, buf, sr);
+                var extracted = StemPackaging.ExtractTrimmedMonoStem(name, buf, sr, trimTrailingSilence: trimTrailingSilence);
                 if (extracted != null) stems.Add(extracted);
             }
 
@@ -576,7 +577,7 @@ namespace PhysSE.Core
                     stepBuf[s] = MathEx.IsFinite(v - dcState) ? (v - dcState) : 0f;
                 }
 
-                float[] trimmed = StemPackaging.TrimTrailingSilence(stepBuf, 1, sr);
+                float[] trimmed = trimTrailingSilence ? StemPackaging.TrimTrailingSilence(stepBuf, 1, sr) : stepBuf;
                 if (trimmed.Length == 0) continue;
 
                 stems.Add(new RawStemBuffer

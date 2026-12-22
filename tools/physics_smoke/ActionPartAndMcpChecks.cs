@@ -14,6 +14,7 @@ internal static class ActionPartAndMcpChecks
         CheckAll17PartsRenderCleanly();
         CheckZeroBiasAcrossCatalogAndMcpDefinitions();
         CheckMcpThreePatternsEndToEnd();
+        CheckVegetableChopStemSync();
         Console.WriteLine("ActionPart & MCP hybrid checks passed.");
     }
 
@@ -135,6 +136,7 @@ internal static class ActionPartAndMcpChecks
             var locator = new PresetLocator(null);
             var handlers = new McpToolHandlers(locator, tempDir, tempDir);
             var server = new McpStdioServer(handlers);
+            Check(McpStdioServer.GetServerVersion() == "0.6.0", "Phase 8 requires MCP server version 0.6.0.");
 
             // 0. initialize & tools/list
             using (var initDoc = SendRpc(server, new { jsonrpc = "2.0", id = 1, method = "initialize", @params = new { protocolVersion = "2024-11-05" } }))
@@ -192,7 +194,21 @@ internal static class ActionPartAndMcpChecks
                 Check(layers[0].GetProperty("materialA").GetString() == "BrassBell", "Expanded layer must reflect requested materialA.");
             }
 
-            // Pattern B1: Direct actionParts composition + layerOverrides + returnExpandedRecipe
+            // Phase 8: action parts alone, with and without the companion document.
+            var partsOnly = new { actionParts = new[] { new { partId = "latch_engage" } } };
+            string partsWav = Path.Combine(tempDir, "parts_only.wav");
+            using (var partsDoc = CallTool(server, 10, "synthesize_recipe", new { outputPath = partsWav, recipe = partsOnly }))
+            {
+                CheckCompanion(partsDoc.RootElement, partsWav, "AtomicRecipe", expectedTracks: 1);
+            }
+            string recipeWavOnly = Path.Combine(tempDir, "recipe_wav_only.wav");
+            using (var wavOnly = CallTool(server, 11, "synthesize_recipe",
+                new { outputPath = recipeWavOnly, recipe = partsOnly, writePhysse = false }))
+            {
+                CheckWavOnly(wavOnly.RootElement, recipeWavOnly);
+            }
+
+            // Pattern B1: Direct actionParts composition + layerOverrides + an independent layer
             string wavB1 = Path.Combine(tempDir, "pattern_b1_assembly.wav");
             using (var b1Doc = CallTool(server, 5, "synthesize_recipe", new
             {
@@ -222,16 +238,20 @@ internal static class ActionPartAndMcpChecks
                             }
                         },
                         new { partId = "spring_release", timeSec = 0.25, gain = 0.8, materialA = "Steel", materialB = "Steel" }
+                    },
+                    layers = new[]
+                    {
+                        new { kind = "ModalBody", timeSec = 0.30, durationSec = 0.15, gain = 0.2, freqStartHz = 880.0, decayMs = 60.0 }
                     }
                 }
             }))
             {
-                Check(File.Exists(wavB1), "Pattern B1 WAV file was not written.");
+                CheckCompanion(b1Doc.RootElement, wavB1, "AtomicRecipe", expectedTracks: 4);
                 Check(!b1Doc.RootElement.GetProperty("isSilent").GetBoolean(), "Pattern B1 must not be silent.");
                 Check(!b1Doc.RootElement.GetProperty("clipped").GetBoolean(), "Pattern B1 must not clip.");
                 Check(b1Doc.RootElement.GetProperty("partRanges").GetArrayLength() == 3, "Pattern B1 expected 3 partRanges.");
                 int expandedLayers = b1Doc.RootElement.GetProperty("expandedLayerCount").GetInt32();
-                Check(expandedLayers == 6, $"Pattern B1 expected 6 expanded layers, got {expandedLayers}.");
+                Check(expandedLayers == 7, $"Pattern B1 expected 7 expanded layers, got {expandedLayers}.");
 
                 WavAudioData wav = WavDecoder.ReadWavFile(wavB1);
                 AssertAudioHealthy(wav.Samples, wav.Channels, "MCP Pattern B1");
@@ -278,7 +298,7 @@ internal static class ActionPartAndMcpChecks
                 }
             }))
             {
-                Check(File.Exists(wavB2), "Pattern B2 WAV file was not written.");
+                CheckCompanion(b2Doc.RootElement, wavB2, "AtomicRecipe");
                 Check(!b2Doc.RootElement.GetProperty("isSilent").GetBoolean(), "Pattern B2 must not be silent.");
                 Check(!b2Doc.RootElement.GetProperty("clipped").GetBoolean(), "Pattern B2 must not clip.");
                 WavAudioData wav = WavDecoder.ReadWavFile(wavB2);
@@ -305,7 +325,7 @@ internal static class ActionPartAndMcpChecks
                 }
             }))
             {
-                Check(File.Exists(wavC), "Pattern C WAV file was not written.");
+                CheckCompanion(cDoc.RootElement, wavC, "AtomicRecipe");
                 Check(!cDoc.RootElement.GetProperty("isSilent").GetBoolean(), "Pattern C must not be silent.");
                 Check(!cDoc.RootElement.GetProperty("clipped").GetBoolean(), "Pattern C must not clip.");
                 WavAudioData wav = WavDecoder.ReadWavFile(wavC);
@@ -319,11 +339,188 @@ internal static class ActionPartAndMcpChecks
                 Check(!safety.GetProperty("isSilent").GetBoolean(), "analyze_audio reported silent for Pattern B1.");
                 Check(!safety.GetProperty("clipped").GetBoolean(), "analyze_audio reported clipped for Pattern B1.");
             }
+
+            CheckMaterialCompanions(server, tempDir);
         }
         finally
         {
             if (Directory.Exists(tempDir))
                 Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static void CheckCompanion(JsonElement entry, string wavPath, string phenomenon,
+        int expectedTracks = 0, int? expectedSeed = null)
+    {
+        string path = Path.ChangeExtension(wavPath, ".physse");
+        Check(File.Exists(wavPath), $"Missing WAV: {wavPath}");
+        Check(entry.GetProperty("physsePath").GetString() == path, $"Incorrect physsePath for {wavPath}.");
+        Check(File.Exists(path), $"Missing companion: {path}");
+        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        var root = doc.RootElement;
+        Check(root.GetProperty("Phenomenon").GetString() == phenomenon, $"Expected Phenomenon={phenomenon} in {path}.");
+        bool hasTracks = root.TryGetProperty("actionPartTracks", out var tracks);
+        Check(expectedTracks == 0 ? !hasTracks : hasTracks && tracks.GetArrayLength() == expectedTracks,
+            $"Unexpected actionPartTracks in {path}, expected {expectedTracks} tracks.");
+        if (expectedSeed.HasValue)
+            Check(root.GetProperty("Simulation").GetProperty("Seed").GetInt32() == expectedSeed.Value,
+                $"Incorrect per-file seed in {path}.");
+    }
+
+    private static void CheckWavOnly(JsonElement entry, string wavPath)
+    {
+        Check(File.Exists(wavPath), $"Missing WAV: {wavPath}");
+        Check(entry.GetProperty("physsePath").ValueKind == JsonValueKind.Null, $"Expected null physsePath for {wavPath}.");
+        Check(!File.Exists(Path.ChangeExtension(wavPath, ".physse")), $"Unexpected companion for {wavPath}.");
+    }
+
+    private static void CheckMaterialCompanions(McpStdioServer server, string outputDir)
+    {
+        var scene = new
+        {
+            simulation = new { seed = 100, durationSec = 1.0, enableAmbientScatter = false },
+            export = new { sampleRate = 24000, batchVelocitySteps = 2, batchVariationsPerStep = 1 }
+        };
+
+        void CheckFiles(int id, object arguments, string mode, params int[] seeds)
+        {
+            using var doc = CallTool(server, id, "generate_material", arguments);
+            var root = doc.RootElement;
+            var files = root.GetProperty("files");
+            Check(root.GetProperty("mode").GetString() == mode && files.GetArrayLength() == seeds.Length,
+                $"Unexpected generate_material response for {mode}.");
+            for (int i = 0; i < seeds.Length; i++)
+            {
+                var file = files[i];
+                string wav = file.GetProperty("path").GetString()!;
+                CheckCompanion(file, wav, "ContactFluid", expectedSeed: seeds[i]);
+                if (seeds.Length == 1)
+                    Check(root.GetProperty("physsePath").GetString() == Path.ChangeExtension(wav, ".physse"),
+                        $"Incorrect top-level physsePath for {mode}.");
+            }
+        }
+
+        CheckFiles(12, new { phenomenon = "contact_fluid", scene, outputPath = Path.Combine(outputDir, "single.wav") },
+            "single", 100);
+        CheckFiles(13, new
+        {
+            phenomenon = "contact_fluid", scene, outputPath = Path.Combine(outputDir, "ambient.wav"),
+            ambientLayers = new[] { new { weight = 1.0 }, new { weight = 0.5 } }, includeDetails = true
+        }, "ambient_multilayer", 100);
+        CheckFiles(14, new
+        {
+            phenomenon = "contact_fluid", scene, outputDir, fileNamePrefix = "varied",
+            variations = new { count = 2, seedStart = 200 }, writePhysse = true
+        }, "variations", 200, 279);
+        CheckFiles(15, new
+        {
+            phenomenon = "contact_fluid", scene, outputDir, fileNamePrefix = "batch",
+            velocityBatch = true, includeDetails = true
+        }, "velocity_batch", 100, 413);
+
+        string outputPath = Path.Combine(outputDir, "material_wav_only.wav");
+        using var wavOnly = CallTool(server, 16, "generate_material",
+            new { phenomenon = "contact_fluid", scene, outputPath, writePhysse = false });
+        CheckWavOnly(wavOnly.RootElement.GetProperty("files")[0], outputPath);
+        Check(wavOnly.RootElement.GetProperty("physsePath").ValueKind == JsonValueKind.Null,
+            "Expected null top-level physsePath when writePhysse is false.");
+    }
+
+    private static void CheckVegetableChopStemSync()
+    {
+        var state = new PhysSESceneState
+        {
+            Phenomenon = PhenomenonId.CompoundAction,
+            CompoundAction = { ActionType = CompoundActionKind.VegetableChop },
+            ContinuousDurationSec = 3.0f,
+            Export = { TrimSilence = false, SampleRate = 48000, UsagePreset = ExportUsagePreset.VRChatSpatialMonoDry }
+        };
+        var single = PhysSEEngine.Render(state);
+        var stems = PhysSEEngine.RenderStems(state);
+        Check(stems.Count >= 2, "VegetableChop must expand into cut and board stems.");
+        float stemsMaxEnd = stems.Max(s => s.StartOffsetSec + s.Render.DurationSec);
+        Check(Math.Abs(single.DurationSec - 3.0f) <= 0.02f && Math.Abs(stemsMaxEnd - 3.0f) <= 0.02f
+            && Math.Abs(stemsMaxEnd - single.DurationSec) <= 0.02f,
+            $"VegetableChop duration mismatch: single={single.DurationSec:F4}s, stems={stemsMaxEnd:F4}s.");
+
+        int rate = single.SampleRate;
+        Check(single.Channels == 1 && stems.All(s => s.Render.Channels == 1 && s.Render.SampleRate == rate),
+            "VegetableChop needs matching mono buffers.");
+        int StartFrame(RenderedStem stem) => (int)Math.Round(stem.StartOffsetSec * rate);
+        var mix = new float[stems.Max(s => StartFrame(s) + s.Render.Samples.Length)];
+        foreach (var stem in stems)
+        {
+            int start = StartFrame(stem);
+            for (int i = 0; i < stem.Render.Samples.Length; i++)
+                mix[start + i] += stem.Render.Samples[i];
+        }
+
+        // The single render's soft limiter can give several oscillations the same peak magnitude.
+        int rmsFrames = rate * 5 / 1000;
+        int maxLag = rate * 20 / 1000;
+        int RmsPeakFrame(float[] samples, int start, int end, int cut)
+        {
+            // Fixed-length windows have the same peak for RMS and sum of squares.
+            double energy = 0, peakEnergy = 0;
+            float maxAmplitude = 0;
+            int peak = start;
+            for (int i = start; i < end; i++)
+            {
+                maxAmplitude = Math.Max(maxAmplitude, Math.Abs(samples[i]));
+                energy += (double)samples[i] * samples[i];
+                if (i >= start + rmsFrames)
+                    energy -= (double)samples[i - rmsFrames] * samples[i - rmsFrames];
+                if (i >= start + rmsFrames - 1 && energy > peakEnergy)
+                {
+                    peakEnergy = energy;
+                    peak = i + 1 - rmsFrames / 2;
+                }
+            }
+            Check(maxAmplitude > 0.01f, $"Missing VegetableChop cut {cut + 1}.");
+            return peak;
+        }
+
+        int CorrelationPeakLag(int start, int end)
+        {
+            double best = double.NegativeInfinity;
+            int bestLag = 0;
+            for (int lag = -maxLag; lag <= maxLag; lag++)
+            {
+                // Compare only the overlap inside this cut. Positive lag means the stems are late.
+                int first = Math.Max(start, start - lag);
+                int last = Math.Min(end, end - lag);
+                double xy = 0, xx = 0, yy = 0;
+                for (int i = first; i < last; i++)
+                {
+                    double x = single.Samples[i], y = mix[i + lag];
+                    xy += x * y;
+                    xx += x * x;
+                    yy += y * y;
+                }
+                if (xx == 0 || yy == 0) continue;
+                double correlation = xy / Math.Sqrt(xx * yy);
+                if (correlation > best)
+                {
+                    best = correlation;
+                    bestLag = lag;
+                }
+            }
+            Check(double.IsFinite(best), "VegetableChop correlation is undefined.");
+            return bestLag;
+        }
+
+        // Center each window on its nominal cut so jitter cannot split an event across windows.
+        int interval = single.Samples.Length / 4;
+        for (int cut = 0; cut < 4; cut++)
+        {
+            int start = Math.Max(0, cut * interval - interval / 2);
+            int end = Math.Min(Math.Min(single.Samples.Length, mix.Length), cut * interval + interval / 2);
+            int original = RmsPeakFrame(single.Samples, start, end, cut);
+            int expanded = RmsPeakFrame(mix, start, end, cut);
+            int lag = CorrelationPeakLag(start, end);
+            Check(Math.Abs(lag) * 1000 <= rate && Math.Abs(expanded - original) * 1000 <= rate,
+                $"VegetableChop cut {cut + 1}: correlation lag={1000.0 * lag / rate:F3}ms, " +
+                $"5ms RMS peaks: single={1000.0 * original / rate:F3}ms, stems={1000.0 * expanded / rate:F3}ms.");
         }
     }
 

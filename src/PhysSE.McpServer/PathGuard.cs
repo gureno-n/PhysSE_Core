@@ -9,7 +9,8 @@ namespace PhysSE.McpServer
     {
         Wav,
         Json,
-        Png
+        Png,
+        Physse
     }
 
     /// <summary>
@@ -184,6 +185,7 @@ namespace PhysSE.McpServer
                 OutputFileKind.Wav => ".wav",
                 OutputFileKind.Json => ".json",
                 OutputFileKind.Png => ".png",
+                OutputFileKind.Physse => ".physse",
                 _ => throw new ArgumentOutOfRangeException(nameof(kind))
             };
 

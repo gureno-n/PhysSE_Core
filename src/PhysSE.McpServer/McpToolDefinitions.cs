@@ -283,13 +283,14 @@ namespace PhysSE.McpServer
                 new
                 {
                     name = "generate_material",
-                    description = "Synthesize deterministic physical audio WAV file(s) from PhysSE.Core using a base preset and/or explicit physical scene parameters. Supports continuous 3D particle scattering with a single material or multiple ambient layers. Suppression parameters are fixed automatically per preset/material pair. Normal responses return only output path, duration, impact count, and failure flags (isSilent, clipped).",
+                    description = "Synthesize deterministic physical audio WAV file(s) from PhysSE.Core using a base preset and/or explicit physical scene parameters. Supports continuous 3D particle scattering with a single material or multiple ambient layers. Suppression parameters are fixed automatically per preset/material pair. Normal responses return only output path, duration, impact count, and failure flags (isSilent, clipped). By default, each WAV comes with a .physse file in the same directory with the same base name that you can open and edit directly in PhysSE_3D.",
                     inputSchema = ParseSchema(@"
                     {
                       ""type"": ""object"",
                       ""properties"": {
                         ""outputPath"": { ""type"": ""string"", ""description"": ""Output .wav file path for single generation (or base name for variations)"" },
                         ""outputDir"": { ""type"": ""string"", ""description"": ""Output directory when generating multiple variations or auto-naming"" },
+                        ""writePhysse"": { ""type"": ""boolean"", ""default"": true, ""description"": ""Write a companion .physse project file alongside each generated .wav file (default: true)"" },
                         ""overwrite"": { ""type"": ""boolean"", ""default"": false, ""description"": ""Explicitly allow overwriting existing output file(s)"" },
                         ""fileNamePrefix"": { ""type"": ""string"", ""default"": ""PhysSE"" },
                         ""basePreset"": { ""type"": ""string"", ""description"": ""Preset index (1-based), preset name, or file name"" },
@@ -711,7 +712,7 @@ namespace PhysSE.McpServer
                 new
                 {
                     name = "synthesize_recipe",
-                    description = "Synthesize audio from catalog action parts (actionParts), atomic layers (layers), bounded 1D slider motion (sliderMotion), or any combination of these inputs. Each action part expands into one or more atomic layers.",
+                    description = "Synthesize audio from catalog action parts (actionParts), atomic layers (layers), bounded 1D slider motion (sliderMotion), or any combination of these inputs. Each action part expands into one or more atomic layers. By default, each WAV comes with a .physse file in the same directory with the same base name that you can open and edit directly in PhysSE_3D.",
                     inputSchema = ParseSchema(@"
                     {
                       ""type"": ""object"",
@@ -779,6 +780,7 @@ namespace PhysSE.McpServer
                         },
                         ""returnExpandedRecipe"": { ""type"": ""boolean"", ""default"": false },
                         ""outputPath"": { ""type"": ""string"", ""description"": ""Target .wav file path"" },
+                        ""writePhysse"": { ""type"": ""boolean"", ""default"": true, ""description"": ""Write a companion .physse project file alongside each generated .wav file (default: true)"" },
                         ""overwrite"": { ""type"": ""boolean"", ""default"": false, ""description"": ""Explicitly allow overwriting existing output file"" },
                         ""bitDepth"": { ""type"": ""integer"", ""enum"": [16, 24, 32], ""default"": 16 }
                       },

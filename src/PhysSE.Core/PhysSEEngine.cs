@@ -1167,7 +1167,8 @@ namespace PhysSE.Core
             int totalSamples = Math.Max(64, (int)Math.Ceiling(durSec * sr));
 
             List<RawStemBuffer> raw = CompoundActionSynthesizer.SynthesizeRawStems(
-                sr, totalSamples, state.CompoundAction, state.Simulation.Seed, resSup);
+                sr, totalSamples, state.CompoundAction, state.Simulation.Seed, resSup,
+                trimTrailingSilence: state.Export.TrimSilence);
 
             return SpatializeAndPackageMonoStems(state, raw, sr, resSup);
         }
@@ -1183,7 +1184,7 @@ namespace PhysSE.Core
 
             void AddMono(string name, float[] buf)
             {
-                var st = StemPackaging.ExtractTrimmedMonoStem(name, buf, sr);
+                var st = StemPackaging.ExtractTrimmedMonoStem(name, buf, sr, trimTrailingSilence: state.Export.TrimSilence);
                 if (st != null) raw.Add(st);
             }
 
@@ -1315,7 +1316,7 @@ namespace PhysSE.Core
 
             void TryAddMonoGroup(string name, float[] buf)
             {
-                var st = StemPackaging.ExtractTrimmedMonoStem(name, buf, sr);
+                var st = StemPackaging.ExtractTrimmedMonoStem(name, buf, sr, trimTrailingSilence: state.Export.TrimSilence);
                 if (st != null) raw.Add(st);
             }
 
@@ -1494,7 +1495,9 @@ namespace PhysSE.Core
 
                 float[] spatial = RoomAcousticsProcessor.ProcessToOutputChannels(
                     dry, sr, sourcePos, state.Microphone, state.Room, forceMonoDry, out int outChannels);
-                float[] trimmed = StemPackaging.TrimTrailingSilence(spatial, outChannels, sr);
+                float[] trimmed = state.Export.TrimSilence
+                    ? StemPackaging.TrimTrailingSilence(spatial, outChannels, sr)
+                    : spatial;
                 if (trimmed.Length == 0) continue;
 
                 processed.Add(new RawStemBuffer

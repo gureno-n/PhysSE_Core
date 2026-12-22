@@ -97,6 +97,7 @@ namespace PhysSE.Core
         /// <summary>
         /// 先頭無音を検出し、そのぶんを StartOffsetSec へ移して波形先頭を詰める。
         /// 元のタイムライン上の物理発音位置を正確に保持する。
+        /// trimTrailingSilence が false の場合は末尾をフェードせず、元のタイムラインの終端まで保持する。
         /// </summary>
         public static RawStemBuffer ExtractTrimmedMonoStem(
             string name,
@@ -105,7 +106,8 @@ namespace PhysSE.Core
             float baseOffsetSec = 0f,
             float pan = 0f,
             int sourceIndex = -1,
-            float thresholdLinear = 6.3e-5f)
+            float thresholdLinear = 6.3e-5f,
+            bool trimTrailingSilence = true)
         {
             if (monoFullTimeline == null || monoFullTimeline.Length == 0) return null;
 
@@ -123,20 +125,27 @@ namespace PhysSE.Core
 
             int leadPad = Math.Min(firstActive, Math.Max(0, (int)(0.002f * sampleRate)));
             int startIdx = firstActive - leadPad;
-            int tailPad = Math.Max(16, (int)(0.015f * sampleRate));
-            int endIdx = Math.Min(monoFullTimeline.Length, lastActive + 1 + tailPad);
+            int endIdx = monoFullTimeline.Length;
+            if (trimTrailingSilence)
+            {
+                int tailPad = Math.Max(16, (int)(0.015f * sampleRate));
+                endIdx = Math.Min(monoFullTimeline.Length, lastActive + 1 + tailPad);
+            }
             int len = endIdx - startIdx;
             if (len <= 0) return null;
 
             float[] clip = new float[len];
             Array.Copy(monoFullTimeline, startIdx, clip, 0, len);
 
-            int fadeLen = Math.Min(len / 4, Math.Max(8, (int)(0.003f * sampleRate)));
-            for (int i = 0; i < fadeLen; i++)
+            if (trimTrailingSilence)
             {
-                float u = (float)(fadeLen - 1 - i) / Math.Max(1, fadeLen);
-                float g = 0.5f - 0.5f * (float)Math.Cos(u * Math.PI);
-                clip[len - fadeLen + i] *= g;
+                int fadeLen = Math.Min(len / 4, Math.Max(8, (int)(0.003f * sampleRate)));
+                for (int i = 0; i < fadeLen; i++)
+                {
+                    float u = (float)(fadeLen - 1 - i) / Math.Max(1, fadeLen);
+                    float g = 0.5f - 0.5f * (float)Math.Cos(u * Math.PI);
+                    clip[len - fadeLen + i] *= g;
+                }
             }
 
             return new RawStemBuffer
