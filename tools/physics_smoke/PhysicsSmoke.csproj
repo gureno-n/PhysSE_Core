@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/PhysSE.Core/PhysSE.Core.csproj" />
+    <ProjectReference Include="../../src/PhysSE.McpServer/PhysSE.McpServer.csproj" />
   </ItemGroup>
 </Project>

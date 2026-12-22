@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using PhysSE.Core;
 
 namespace PhysSE.McpServer
@@ -59,8 +60,8 @@ namespace PhysSE.McpServer
             ""resonance"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Modal sustain/ring length"" },
             ""roughness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Micro surface friction texture"" },
             ""unevenness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Macroscopic surface bumps / shape irregularity (0.0-1.0); active on both bodyA and bodyB during sliding and rolling"" },
-            ""supportDecayMs"": { ""type"": ""number"", ""minimum"": -1.0, ""maximum"": 10000.0, ""description"": ""External mounting/support ring decay time T60 [ms] (<0 or omitted = free/suspended/infinite, 0 = zero tail/fully damped, 10-25 = clamped/bolted, 35-80 = handheld/guided, 120-300 = resting on surface); cuts ringing tail at exact ms while preserving initial attack and material character"" },
-            ""waterDepth"": { ""type"": ""number"", ""minimum"": 0.001, ""maximum"": 5.0, ""description"": ""Water depth [m] for WaterPool/liquid (0.001-0.025m shallow film/puddle, 0.03m+ deep pool). Overrides WaterPool sizeY/sizeYMm."" },
+            ""supportDecayMs"": { ""type"": ""number"", ""minimum"": -1.0, ""maximum"": 10000.0, ""description"": ""Support decay time T60 [ms]. Negative or omitted values indicate free support. Zero suppresses the decay tail."" },
+            ""waterDepth"": { ""type"": ""number"", ""minimum"": 0.001, ""maximum"": 5.0, ""description"": ""Water depth [m] for WaterPool/liquid. Overrides WaterPool sizeY/sizeYMm."" },
             ""isStatic"": { ""type"": ""boolean"" },
             ""plateResonance"": {
               ""type"": [""object"", ""null""],
@@ -72,7 +73,7 @@ namespace PhysSE.McpServer
                 ""dampingRatio"": { ""type"": ""number"", ""minimum"": 0.0001, ""maximum"": 0.25, ""default"": 0.015 }
               }
             },
-            ""aimAtBodyB"": { ""type"": ""boolean"", ""description"": ""Prefer root scene.aimAtBodyB; directs bodyA velocity toward bodyB"" }
+            ""aimAtBodyB"": { ""type"": ""boolean"", ""description"": ""Directs bodyA velocity toward bodyB"" }
           }
         }";
 
@@ -103,7 +104,7 @@ namespace PhysSE.McpServer
           ""regularity"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
           ""modRateHz"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 600.0 },
           ""modDepth"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
-          ""materialA"": { ""type"": ""string"", ""description"": ""Primary physical MaterialLibrary ID (e.g. Steel, Aluminum, BrassBell, HardPlastic, HardwoodOak, HollowWoodBox, Granite, Glass) for MaterialImpact, MaterialFriction, MechLatch, RailSlide, RatchetTrain, and RotorHousing"" },
+          ""materialA"": { ""type"": ""string"", ""description"": ""Primary physical MaterialLibrary ID for MaterialImpact, MaterialFriction, MechLatch, RailSlide, RatchetTrain, and RotorHousing"" },
           ""materialB"": { ""type"": ""string"", ""description"": ""Secondary / housing physical MaterialLibrary ID for MaterialImpact, MaterialFriction, MechLatch, RailSlide, RatchetTrain, and RotorHousing"" },
           ""shapeA"": { ""type"": ""string"", ""enum"": [""Sphere"", ""Box"", ""Cylinder"", ""Plate"", ""WaterPool""] },
           ""shapeB"": { ""type"": ""string"", ""enum"": [""Sphere"", ""Box"", ""Cylinder"", ""Plate"", ""WaterPool""] },
@@ -117,9 +118,100 @@ namespace PhysSE.McpServer
           ""normalLoad"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""description"": ""Applied normal contact load / preload (0.0-1.0); omit for neutral default"" },
           ""hardness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
           ""resonance"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
-          ""supportDecayMs"": { ""type"": ""number"", ""minimum"": -1.0, ""maximum"": 10000.0, ""description"": ""External mounting/support ring decay time T60 [ms] (<0 or omitted = free/infinite, 0 = zero tail, 10-25 = clamped/bolted, 35-80 = handheld/guided, 120-300 = resting); cuts ringing tail while preserving initial attack"" }
+          ""supportDecayMs"": { ""type"": ""number"", ""minimum"": -1.0, ""maximum"": 10000.0, ""description"": ""Support decay time T60 [ms]. Negative or omitted values indicate free support. Zero suppresses the decay tail."" }
         }
       }";
+
+        private static string BuildActionPartIdsEnumJson()
+        {
+            var ids = new List<string>(ActionPartCatalog.All.Count);
+            foreach (var part in ActionPartCatalog.All)
+                ids.Add(part.Id);
+            return JsonSerializer.Serialize(ids);
+        }
+
+        private static readonly string ActionPartLayerOverrideSchemaJson = BuildActionPartLayerOverrideSchemaJson();
+
+        private static string BuildActionPartLayerOverrideSchemaJson()
+        {
+            // Keep numeric limits in sync with the atomic layer schema.
+            var schema = JsonNode.Parse(AtomicLayerSchemaJson)!.AsObject();
+            schema["required"] = new JsonArray("layerIndex");
+            schema["additionalProperties"] = false;
+            var properties = schema["properties"]!.AsObject();
+            properties.Remove("kind");
+            properties["layerIndex"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0 };
+            properties["mute"] = new JsonObject { ["type"] = "boolean" };
+            properties["timeOffsetSec"] = new JsonObject { ["type"] = "number" };
+            properties["gainScale"] = new JsonObject { ["type"] = "number", ["minimum"] = 0 };
+            properties["timeSec"]!["maximum"] = 30;
+            properties["durationSec"]!["maximum"] = 30;
+            foreach (string key in new[] { "materialA", "materialB" })
+                properties[key] = JsonSerializer.SerializeToNode(new { type = "string", @enum = Enum.GetNames<MaterialId>() });
+            foreach (string key in new[] { "shapeA", "shapeB" })
+                properties[key] = JsonSerializer.SerializeToNode(new { type = "string", @enum = Enum.GetNames<ShapeKind>() });
+            return schema.ToJsonString();
+        }
+
+        private static string BuildActionPartPropertiesJson()
+        {
+            string materials = JsonSerializer.Serialize(Enum.GetNames<MaterialId>());
+            string shapes = JsonSerializer.Serialize(Enum.GetNames<ShapeKind>());
+            return @"
+            ""partId"": { ""type"": ""string"", ""enum"": " + BuildActionPartIdsEnumJson() + @" },
+            ""materialA"": { ""type"": ""string"", ""enum"": " + materials + @" },
+            ""shapeA"": { ""type"": ""string"", ""enum"": " + shapes + @" },
+            ""materialB"": { ""type"": ""string"", ""enum"": " + materials + @" },
+            ""shapeB"": { ""type"": ""string"", ""enum"": " + shapes + @" },
+            ""tempoScale"": { ""type"": ""number"", ""minimum"": 0.25, ""maximum"": 4.0 },
+            ""forceScale"": { ""type"": ""number"", ""minimum"": 0.2, ""maximum"": 2.5 },
+            ""tightness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 }";
+        }
+
+        private static string BuildActionPartPlacementSchemaJson()
+        {
+            return @"
+          {
+            ""type"": ""object"",
+            ""additionalProperties"": false,
+            ""required"": [""partId""],
+            ""properties"": {
+              " + BuildActionPartPropertiesJson() + @",
+              ""timeSec"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 30 },
+              ""gain"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 3 },
+              ""pan"": { ""type"": ""number"", ""minimum"": -1, ""maximum"": 1 },
+              ""layerOverrides"": {
+                ""type"": ""array"",
+                ""maxItems"": 32,
+                ""items"": " + ActionPartLayerOverrideSchemaJson + @"
+              }
+            }
+          }";
+        }
+
+        private const string AtomicRecipeOptionPropertiesJson = @"
+          ""name"": { ""type"": ""string"" },
+          ""durationSec"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 30.0 },
+          ""tempoScale"": { ""type"": ""number"", ""minimum"": 0.25, ""maximum"": 4.0, ""default"": 1.0 },
+          ""pitchScale"": { ""type"": ""number"", ""minimum"": 0.25, ""maximum"": 4.0, ""default"": 1.0 },
+          ""seed"": { ""type"": ""integer"", ""default"": 1024 },
+          ""sampleRate"": { ""type"": ""integer"", ""default"": 48000 },
+          ""channels"": { ""type"": ""integer"", ""enum"": [1, 2], ""default"": 2 },
+          ""listenerDistanceM"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 50.0, ""default"": 0.6, ""description"": ""Observation distance from source to listener [m] (0.0-50.0; <=0 bypasses distance air-absorption and near-field filtering)"" },
+          ""reverbMix"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""default"": 0.0 },
+          ""reverbRt60Sec"": { ""type"": ""number"", ""minimum"": 0.15, ""maximum"": 4.0, ""default"": 0.8 },
+          ""autoNormalize"": { ""type"": ""boolean"", ""default"": true },
+          ""targetPeakDb"": { ""type"": ""number"", ""minimum"": -24.0, ""maximum"": -0.05, ""default"": -1.0 },
+          ""trimSilence"": { ""type"": ""boolean"", ""default"": true },
+          ""cavity"": {
+            ""type"": ""object"",
+            ""properties"": {
+              ""lengthM"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 5.0 },
+              ""damping"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+              ""apertureBrightness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
+              ""wetMix"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 }
+            }
+          }";
 
         private const string AudioOperationItemSchemaJson = @"
         {
@@ -166,12 +258,13 @@ namespace PhysSE.McpServer
         public static object[] GetToolDefinitions()
         {
             string phenomenaEnumJson = BuildGenerateMaterialPhenomenaEnumJson();
+            string actionPartPlacementSchemaJson = BuildActionPartPlacementSchemaJson();
             return new object[]
             {
                 new
                 {
                     name = "inspect_capabilities",
-                    description = "Get supported physical materials, shapes, interaction modes, presets, parameter ranges and units (1mm-3.0m 3-axis size, waterDepth, floor/usagePreset behavior), non-timbral DSP operations, mix_timeline schema keys, and planned phenomena.",
+                    description = "Get supported physical materials, shapes, interaction modes, presets, the action parts catalog, parameter ranges and units (1mm-3.0m 3-axis size, waterDepth, floor/usagePreset behavior), non-timbral DSP operations, mix_timeline schema keys, and planned phenomena.",
                     inputSchema = ParseSchema(@"
                     {
                       ""type"": ""object"",
@@ -179,6 +272,9 @@ namespace PhysSE.McpServer
                         ""includePresets"": { ""type"": ""boolean"", ""default"": true },
                         ""includeMaterials"": { ""type"": ""boolean"", ""default"": true },
                         ""includeSchemas"": { ""type"": ""boolean"", ""default"": true },
+                        ""includeActionParts"": { ""type"": ""boolean"", ""default"": true },
+                        ""includeActionPartLayers"": { ""type"": ""boolean"", ""default"": false },
+                        ""actionPartFilter"": { ""type"": ""string"" },
                         ""presetFilter"": { ""type"": ""string"", ""description"": ""Optional substring filter for preset name or file name"" }
                       },
                       ""additionalProperties"": false
@@ -187,7 +283,7 @@ namespace PhysSE.McpServer
                 new
                 {
                     name = "generate_material",
-                    description = "Synthesize deterministic physical audio WAV file(s) from PhysSE.Core using a base preset and/or explicit physical scene parameters. For continuous 3D ambient soundscapes (e.g. rain on leaves + soil + puddle), set simulation.enableAmbientScatter=true (single material) or pass ambientLayers (multiple presets/materials blended with the built-in balanced DenseBed + 3D Poisson + SpatialReverb engine). For continuous running water, select phenomenon=flowing_water and set scene.flowingWater. Suppression parameters are fixed automatically per preset/material pair. Normal responses return only output path, duration, impact count, and failure flags (isSilent, clipped).",
+                    description = "Synthesize deterministic physical audio WAV file(s) from PhysSE.Core using a base preset and/or explicit physical scene parameters. Supports continuous 3D particle scattering with a single material or multiple ambient layers. Suppression parameters are fixed automatically per preset/material pair. Normal responses return only output path, duration, impact count, and failure flags (isSilent, clipped).",
                     inputSchema = ParseSchema(@"
                     {
                       ""type"": ""object"",
@@ -202,7 +298,7 @@ namespace PhysSE.McpServer
                         ""scene"": {
                           ""type"": ""object"",
                           ""additionalProperties"": false,
-                          ""description"": ""Explicit physical scene overrides applied over basePreset (or default state). Use aimAtBodyB:true after positioning bodies if needed."",
+                          ""description"": ""Explicit physical scene overrides applied over basePreset (or default state)."",
                           ""properties"": {
                             ""presetName"": { ""type"": ""string"" },
                             ""synthesisMode"": { ""type"": ""string"", ""enum"": [""Single"", ""Compound"", ""Ambient""] },
@@ -381,7 +477,7 @@ namespace PhysSE.McpServer
                               ""type"": ""object"",
                               ""additionalProperties"": false,
                               ""properties"": {
-                                ""actionType"": { ""type"": ""string"", ""description"": ""Compound action preset (e.g. Custom, KeyUnlock, DoorOpenClose or PageFlip). Use Custom with explicit steps."" },
+                                ""actionType"": { ""type"": ""string"", ""description"": ""Compound action identifier. Custom accepts explicit steps."" },
                                 ""tempoScale"": { ""type"": ""number"", ""minimum"": 0.35, ""maximum"": 3 },
                                 ""forceScale"": { ""type"": ""number"", ""minimum"": 0.2, ""maximum"": 2.2 },
                                 ""tightness"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 1 },
@@ -452,7 +548,7 @@ namespace PhysSE.McpServer
                 new
                 {
                     name = "process_audio",
-                    description = "Apply offline non-timbral editing, spatial, peak-safety, and reverb operations (trim, auto_trim_silence, fade, gain, pitch_speed, resample, channels, pan, normalize_peak, limiter, spatial_reverb) to a WAV file. Spectral EQ and compression are intentionally excluded; shape timbre via generate_material physics parameters and distance/3D placement.",
+                    description = "Apply offline non-timbral editing, spatial, peak-safety, and reverb operations (trim, auto_trim_silence, fade, gain, pitch_speed, resample, channels, pan, normalize_peak, limiter, spatial_reverb) to a WAV file.",
                     inputSchema = ParseSchema(@"
                     {
                       ""type"": ""object"",
@@ -474,7 +570,7 @@ namespace PhysSE.McpServer
                 new
                 {
                     name = "mix_timeline",
-                    description = "Mix multiple WAV files or inline PhysSE physical scenes using explicit timed events, discrete Poisson/GranularLoop scatter tracks, 3D positioning (position3D / azimuthDeg / elevationDeg / distanceM with physical distance attenuation & air absorption), shared distance-linked D/R spatialReverb bus, and master editing/safety operations. For continuous DenseBed ambient textures, use generate_material with enableAmbientScatter:true or ambientLayers instead.",
+                    description = "Mix multiple WAV files or inline PhysSE physical scenes using explicit timed events, discrete Poisson/GranularLoop scatter tracks, 3D positioning (position3D / azimuthDeg / elevationDeg / distanceM with physical distance attenuation & air absorption), shared distance-linked D/R spatialReverb bus, and master editing/safety operations.",
                     inputSchema = ParseSchema(@"
                     {
                       ""type"": ""object"",
@@ -548,12 +644,12 @@ namespace PhysSE.McpServer
                               ""pitchRange"": { ""type"": ""array"", ""items"": { ""type"": ""number"" } },
                               ""panRange"": { ""type"": ""array"", ""items"": { ""type"": ""number"" } },
                               ""distanceRangeM"": { ""type"": ""array"", ""items"": { ""type"": ""number"" }, ""description"": ""Random distance [min, max] in meters for attenuation + air LPF (added to gainDbRange)"" },
-                              ""azimuthRangeDeg"": { ""type"": ""array"", ""items"": { ""type"": ""number"" }, ""description"": ""3D horizontal azimuth range [minDeg, maxDeg] (e.g. [-180, 180] for surround)"" },
+                              ""azimuthRangeDeg"": { ""type"": ""array"", ""items"": { ""type"": ""number"" }, ""description"": ""3D horizontal azimuth range [minDeg, maxDeg]"" },
                               ""elevationRangeDeg"": { ""type"": ""array"", ""items"": { ""type"": ""number"" }, ""description"": ""3D elevation range [minDeg, maxDeg]"" },
                               ""areaWeightedDistance"": { ""type"": ""boolean"", ""default"": false, ""description"": ""Sample distance proportional to 2D ring area (r ~ sqrt(u), density ~ 2*pi*r dr)"" },
                               ""stereoWidth"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""default"": 0.92, ""description"": ""L/R spatial stereo width across scatter modes (0=mono, 1=wide)"" },
                               ""reverbSend"": { ""type"": ""number"", ""description"": ""Optional explicit send level to spatialReverb bus"" },
-                              ""fadeInSec"": { ""type"": ""number"", ""default"": 0.002, ""description"": ""Per-grain fade-in [sec] (keep much shorter than trimDurationRangeSec, e.g. 0.001-0.01s)."" },
+                              ""fadeInSec"": { ""type"": ""number"", ""default"": 0.002, ""description"": ""Per-grain fade-in [sec]."" },
                               ""fadeOutSec"": { ""type"": ""number"", ""default"": 0.015, ""description"": ""Per-grain fade-out [sec]."" },
                               ""maxEvents"": { ""type"": ""integer"", ""minimum"": 1, ""maximum"": 6000, ""default"": 4000 }
                             }
@@ -584,8 +680,38 @@ namespace PhysSE.McpServer
                 },
                 new
                 {
+                    name = "expand_action_parts",
+                    description = "List the action parts catalog or expand one part or a combination of parts into an AtomicRecipe layers array without rendering WAV audio. The expanded recipe exposes individual layers for inspection, editing and reuse.",
+                    inputSchema = ParseSchema(@"
+                    {
+                      ""type"": ""object"",
+                      ""additionalProperties"": false,
+                      ""properties"": {
+                        " + BuildActionPartPropertiesJson() + @",
+                        ""category"": { ""type"": ""string"", ""enum"": [""slide_friction"", ""lock_switch"", ""rotate_gear"", ""spring_impact"", ""air_drive""] },
+                        ""includeLayers"": { ""type"": ""boolean"" },
+                        ""actionParts"": {
+                          ""type"": ""array"",
+                          ""maxItems"": 32,
+                          ""items"": " + actionPartPlacementSchemaJson + @"
+                        },
+                        ""layers"": {
+                          ""type"": ""array"",
+                          ""maxItems"": 64,
+                          ""items"": " + AtomicLayerSchemaJson + @"
+                        },
+                        ""recipeOptions"": {
+                          ""type"": ""object"",
+                          ""additionalProperties"": false,
+                          ""properties"": { " + AtomicRecipeOptionPropertiesJson + @" }
+                        }
+                      }
+                    }")
+                },
+                new
+                {
                     name = "synthesize_recipe",
-                    description = "Synthesize a sound from a layered atomic recipe, a bounded 1D slider-motion foley recipe, or both. The 15 available layer primitives are: Real-Material Physics (MaterialImpact, MaterialFriction), Mechanical Physics (MechLatch, RailSlide, RatchetTrain, CoilSpring, RotorHousing), and DSP/FX (HardClick, ModalBody, FrictionSlide, VortexTone, ShockPulse, BubbleChirp, GrainBurst, TonalOsc).",
+                    description = "Synthesize audio from catalog action parts (actionParts), atomic layers (layers), bounded 1D slider motion (sliderMotion), or any combination of these inputs. Each action part expands into one or more atomic layers.",
                     inputSchema = ParseSchema(@"
                     {
                       ""type"": ""object"",
@@ -594,31 +720,17 @@ namespace PhysSE.McpServer
                         ""recipe"": {
                           ""type"": ""object"",
                           ""anyOf"": [
+                            { ""required"": [""actionParts""], ""properties"": { ""actionParts"": { ""minItems"": 1 } } },
                             { ""required"": [""layers""], ""properties"": { ""layers"": { ""minItems"": 1 } } },
                             { ""required"": [""sliderMotion""] }
                           ],
                           ""properties"": {
-                            ""name"": { ""type"": ""string"" },
-                            ""durationSec"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 30.0 },
-                            ""tempoScale"": { ""type"": ""number"", ""minimum"": 0.25, ""maximum"": 4.0, ""default"": 1.0 },
-                            ""pitchScale"": { ""type"": ""number"", ""minimum"": 0.25, ""maximum"": 4.0, ""default"": 1.0 },
-                            ""seed"": { ""type"": ""integer"", ""default"": 1024 },
-                            ""sampleRate"": { ""type"": ""integer"", ""default"": 48000 },
-                            ""channels"": { ""type"": ""integer"", ""enum"": [1, 2], ""default"": 2 },
-                            ""listenerDistanceM"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 50.0, ""default"": 0.6, ""description"": ""Observation distance from source to listener [m] (0.0-50.0; <=0 bypasses distance air-absorption and near-field filtering)"" },
-                            ""reverbMix"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0, ""default"": 0.0 },
-                            ""reverbRt60Sec"": { ""type"": ""number"", ""minimum"": 0.15, ""maximum"": 4.0, ""default"": 0.8 },
-                            ""autoNormalize"": { ""type"": ""boolean"", ""default"": true },
-                            ""targetPeakDb"": { ""type"": ""number"", ""minimum"": -24.0, ""maximum"": -0.05, ""default"": -1.0 },
-                            ""trimSilence"": { ""type"": ""boolean"", ""default"": true },
-                            ""cavity"": {
-                              ""type"": ""object"",
-                              ""properties"": {
-                                ""lengthM"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 5.0 },
-                                ""damping"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
-                                ""apertureBrightness"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 },
-                                ""wetMix"": { ""type"": ""number"", ""minimum"": 0.0, ""maximum"": 1.0 }
-                              }
+                            " + AtomicRecipeOptionPropertiesJson + @",
+                            ""actionParts"": {
+                              ""type"": ""array"",
+                              ""minItems"": 1,
+                              ""maxItems"": 32,
+                              ""items"": " + actionPartPlacementSchemaJson + @"
                             },
                             ""sliderMotion"": {
                               ""type"": ""object"",
@@ -665,6 +777,7 @@ namespace PhysSE.McpServer
                             }
                           }
                         },
+                        ""returnExpandedRecipe"": { ""type"": ""boolean"", ""default"": false },
                         ""outputPath"": { ""type"": ""string"", ""description"": ""Target .wav file path"" },
                         ""overwrite"": { ""type"": ""boolean"", ""default"": false, ""description"": ""Explicitly allow overwriting existing output file"" },
                         ""bitDepth"": { ""type"": ""integer"", ""enum"": [16, 24, 32], ""default"": 16 }

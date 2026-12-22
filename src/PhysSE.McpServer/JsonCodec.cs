@@ -1072,12 +1072,119 @@ namespace PhysSE.McpServer
             return false;
         }
 
-        public static AtomicRecipe ParseAtomicRecipe(JsonElement el)
+        public static Dictionary<string, object> SerializeAtomicLayer(AtomicLayer layer)
         {
+            static double Round4(float value) => Math.Round(value, 4);
+
+            var result = new Dictionary<string, object>
+            {
+                ["kind"] = layer.Kind.ToString(),
+                ["timeSec"] = Round4(layer.TimeSec),
+                ["durationSec"] = Round4(layer.DurationSec),
+                ["gain"] = Round4(layer.Gain),
+                ["pan"] = Round4(layer.Pan)
+            };
+            bool physical = layer.Kind is AtomicPrimitiveKind.MaterialImpact or AtomicPrimitiveKind.MaterialFriction
+                or AtomicPrimitiveKind.MechLatch or AtomicPrimitiveKind.RailSlide or AtomicPrimitiveKind.RatchetTrain
+                or AtomicPrimitiveKind.CoilSpring or AtomicPrimitiveKind.RotorHousing;
+            if (physical || layer.Kind == AtomicPrimitiveKind.HardClick)
+            {
+                result["materialA"] = layer.MaterialA.ToString();
+                result["materialB"] = layer.MaterialB.ToString();
+            }
+            if (physical)
+            {
+                result["shapeA"] = layer.ShapeA.ToString();
+                result["shapeB"] = layer.ShapeB.ToString();
+            }
+
+            void Add(string key, float value, bool includeZero = false)
+            {
+                if (float.IsFinite(value) && (value > 0f || (includeZero && value == 0f)))
+                    result[key] = Round4(value);
+            }
+
+            Add("sizeAMm", layer.SizeAMm);
+            Add("sizeBMm", layer.SizeBMm);
+            Add("wallThicknessMm", layer.WallThicknessMm);
+            Add("wallThicknessAMm", layer.WallThicknessAMm);
+            Add("wallThicknessBMm", layer.WallThicknessBMm);
+            Add("speedMs", layer.SpeedMs);
+            Add("speedEndMs", layer.SpeedEndMs);
+            Add("normalLoad", layer.NormalLoad, includeZero: true);
+            Add("hardness", layer.Hardness, includeZero: true);
+            Add("resonance", layer.Resonance, includeZero: true);
+            Add("supportDecayMs", layer.SupportDecayMs, includeZero: true);
+            Add("freqStartHz", layer.FreqStartHz);
+            Add("freqEndHz", layer.FreqEndHz);
+            Add("attackMs", layer.AttackMs);
+            Add("decayMs", layer.DecayMs);
+            Add("q", layer.Q);
+            Add("inharmonicity", layer.Inharmonicity, includeZero: true);
+            Add("roughness", layer.Roughness, includeZero: true);
+            Add("unevenness", layer.Unevenness, includeZero: true);
+            Add("drive", layer.Drive);
+            Add("rateStartHz", layer.RateStartHz);
+            Add("rateEndHz", layer.RateEndHz);
+            Add("regularity", layer.Regularity, includeZero: true);
+            Add("modRateHz", layer.ModRateHz);
+            Add("modDepth", layer.ModDepth);
+            return result;
+        }
+
+        public static object SerializeAtomicRecipeForMcp(AtomicRecipe recipe)
+        {
+            var motion = recipe.SliderMotion;
+            // McpResultOptions omits null optional objects from the wire representation.
+            return new
+            {
+                name = recipe.Name,
+                durationSec = recipe.DurationSec,
+                tempoScale = recipe.TempoScale,
+                pitchScale = recipe.PitchScale,
+                seed = recipe.Seed,
+                sampleRate = recipe.SampleRate,
+                channels = recipe.Channels,
+                listenerDistanceM = recipe.ListenerDistanceM,
+                reverbMix = recipe.ReverbMix,
+                reverbRt60Sec = recipe.ReverbRt60Sec,
+                autoNormalize = recipe.AutoNormalize,
+                targetPeakDb = recipe.TargetPeakDb,
+                trimSilence = recipe.TrimSilence,
+                cavity = recipe.Cavity is { LengthM: > 0.002f } cavity ? new
+                {
+                    lengthM = cavity.LengthM,
+                    damping = cavity.Damping,
+                    apertureBrightness = cavity.ApertureBrightness,
+                    wetMix = cavity.WetMix
+                } : null,
+                sliderMotion = motion == null ? null : new
+                {
+                    minPositionM = motion.MinPositionM,
+                    maxPositionM = motion.MaxPositionM,
+                    minImpactSpeedMs = motion.MinImpactSpeedMs,
+                    keyframes = motion.Keyframes.ConvertAll(frame => new { timeSec = frame.TimeSec, positionM = frame.PositionM }),
+                    friction = SerializeAtomicLayer(motion.Friction),
+                    endContact = SerializeAtomicLayer(motion.EndContact)
+                },
+                layers = recipe.Layers.ConvertAll(SerializeAtomicLayer)
+            };
+        }
+
+        public static AtomicRecipe ParseAtomicRecipe(JsonElement el)
+            => ParseAtomicRecipeWithMeta(el, out _);
+
+        public static AtomicRecipe ParseAtomicRecipeWithMeta(JsonElement el, out List<ActionPartExpandedRange>? partRanges)
+        {
+            partRanges = null;
             if (el.ValueKind != JsonValueKind.Object)
                 throw new ArgumentException("'recipe' は JSON オブジェクトである必要があります。");
 
             bool hasMotion = TryGetProp(el, "sliderMotion", out var motionEl);
+            bool hasActionParts = TryGetProp(el, "actionParts", out var partsEl);
+            if (hasActionParts && (partsEl.ValueKind != JsonValueKind.Array || partsEl.GetArrayLength() is < 1 or > 32))
+                throw new ArgumentException("'recipe.actionParts' must be an array with 1–32 entries.");
+
             bool hasLayers = TryGetProp(el, "layers", out var layersEl);
             int layerCount = 0;
             if (hasLayers)
@@ -1085,15 +1192,61 @@ namespace PhysSE.McpServer
                 if (layersEl.ValueKind != JsonValueKind.Array)
                     throw new ArgumentException("'recipe.layers' must be an array.");
                 layerCount = layersEl.GetArrayLength();
-                int minLayers = hasMotion ? 0 : 1;
+                int minLayers = hasMotion || hasActionParts ? 0 : 1;
                 if (layerCount < minLayers || layerCount > AtomicRecipeSynthesizer.MaxLayers)
                     throw new ArgumentException($"'recipe.layers' の件数 ({layerCount}) は {minLayers}〜{AtomicRecipeSynthesizer.MaxLayers} の範囲で指定してください。");
             }
-            else if (!hasMotion)
+            else if (!hasMotion && !hasActionParts)
             {
-                throw new ArgumentException("'recipe.layers' or 'recipe.sliderMotion' is required.");
+                throw new ArgumentException("'recipe.actionParts', 'recipe.layers' or 'recipe.sliderMotion' is required.");
             }
 
+            var r = ReadAtomicRecipeOptions(el);
+            var extraLayers = new List<AtomicLayer>(layerCount);
+            if (hasLayers)
+            {
+                foreach (var item in layersEl.EnumerateArray())
+                    extraLayers.Add(ParseAtomicLayer(item, $"recipe.layers[{extraLayers.Count}]", r.TempoScale));
+            }
+            if (hasMotion)
+                r.SliderMotion = ParseSliderMotion(motionEl, r.TempoScale);
+
+            if (hasActionParts)
+            {
+                var placements = new List<ActionPartPlacement>(partsEl.GetArrayLength());
+                foreach (var item in partsEl.EnumerateArray())
+                    placements.Add(ParseActionPartPlacement(item, $"recipe.actionParts[{placements.Count}]"));
+
+                var composed = ActionPartCatalog.ComposeRecipe(r, placements, extraLayers);
+                r = composed.Recipe;
+                partRanges = composed.PartRanges;
+                // Explicit layers were already checked by ParseAtomicLayer.
+                for (int i = 0; i < r.Layers.Count - extraLayers.Count; i++)
+                    ValidateRatchetLimits(r.Layers[i], $"recipe.expandedLayers[{i}]", r.TempoScale);
+            }
+            else
+            {
+                r.Layers = extraLayers;
+            }
+            return r;
+        }
+
+        private static readonly HashSet<string> AtomicRecipeOptionKeys = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "name", "durationSec", "tempoScale", "pitchScale", "seed", "sampleRate", "channels",
+            "listenerDistanceM", "reverbMix", "reverbRt60Sec", "autoNormalize", "targetPeakDb", "trimSilence", "cavity"
+        };
+
+        public static AtomicRecipe ParseAtomicRecipeOptions(JsonElement el)
+        {
+            ValidateObjectKeys(el, AtomicRecipeOptionKeys, "recipeOptions");
+            if (TryGetProp(el, "cavity", out var cavity))
+                ValidateObjectKeys(cavity, AllowedCavityKeys, "recipeOptions.cavity");
+            return ReadAtomicRecipeOptions(el);
+        }
+
+        private static AtomicRecipe ReadAtomicRecipeOptions(JsonElement el)
+        {
             var r = new AtomicRecipe();
 
             if (TryGetProp(el, "name", out var nEl) && nEl.ValueKind != JsonValueKind.Null)
@@ -1138,19 +1291,10 @@ namespace PhysSE.McpServer
                 if (TryGetProp(cavEl, "wetMix", out var wm) && wm.ValueKind != JsonValueKind.Null) r.Cavity.WetMix = RequireFiniteFloat(wm, "recipe.cavity.wetMix");
             }
 
-            r.Layers = new List<AtomicLayer>(layerCount);
-            if (hasLayers)
-            {
-                int idx = 0;
-                foreach (var item in layersEl.EnumerateArray())
-                    r.Layers.Add(ParseAtomicLayer(item, $"recipe.layers[{idx++}]", r.TempoScale));
-            }
-            if (hasMotion)
-                r.SliderMotion = ParseSliderMotion(motionEl, r.TempoScale);
             return r;
         }
 
-        private static AtomicLayer ParseAtomicLayer(JsonElement item, string prefix, float tempoScale, AtomicLayer? defaults = null)
+        public static AtomicLayer ParseAtomicLayer(JsonElement item, string prefix, float tempoScale, AtomicLayer? defaults = null)
         {
             if (item.ValueKind != JsonValueKind.Object)
                 throw new ArgumentException($"{prefix} は JSON オブジェクトである必要があります。");
@@ -1240,7 +1384,13 @@ namespace PhysSE.McpServer
             if (TryGetProp(item, "resonance", out v) && v.ValueKind != JsonValueKind.Null) layer.Resonance = RequireFiniteFloat(v, $"{prefix}.resonance");
             if (TryGetProp(item, "supportDecayMs", out v) && v.ValueKind != JsonValueKind.Null) { float sdm = RequireFiniteFloat(v, $"{prefix}.supportDecayMs"); layer.SupportDecayMs = sdm < 0f ? -1f : MathEx.Clamp(sdm, 0f, 10000f); }
 
-            if (kind == AtomicPrimitiveKind.RatchetTrain)
+            ValidateRatchetLimits(layer, prefix, tempoScale);
+            return layer;
+        }
+
+        private static void ValidateRatchetLimits(AtomicLayer layer, string prefix, float tempoScale)
+        {
+            if (layer.Kind == AtomicPrimitiveKind.RatchetTrain)
             {
                 float rStart = layer.RateStartHz > 0f ? layer.RateStartHz : 18.0f;
                 float rEnd = layer.RateEndHz > 0.01f ? layer.RateEndHz : rStart;
@@ -1258,8 +1408,6 @@ namespace PhysSE.McpServer
                         $"{prefix}: RatchetTrain の推定イベント数 ({effDur * avgRate:F0}) が実効上限 ({AtomicRecipeSynthesizer.RatchetMaxEvents}) を超過します。durationSec または rate を下げてください。");
                 }
             }
-
-            return layer;
         }
 
         private static readonly HashSet<string> SliderMotionKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -1281,6 +1429,115 @@ namespace PhysSE.McpServer
             "wallThicknessMm", "wallThicknessAMm", "wallThicknessBMm",
             "speedMs", "speedEndMs", "normalLoad", "hardness", "resonance", "supportDecayMs"
         };
+
+        private static readonly HashSet<string> ActionPartPlacementKeys = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "partId", "timeSec", "gain", "pan", "materialA", "shapeA", "materialB", "shapeB",
+            "tempoScale", "forceScale", "tightness", "layerOverrides"
+        };
+
+        private static readonly HashSet<string> ActionPartLayerOverrideKeys = BuildActionPartLayerOverrideKeys();
+
+        private static HashSet<string> BuildActionPartLayerOverrideKeys()
+        {
+            var keys = new HashSet<string>(AtomicLayerKeys, StringComparer.OrdinalIgnoreCase)
+            {
+                "layerIndex", "mute", "timeOffsetSec", "gainScale"
+            };
+            keys.Remove("kind");
+            return keys;
+        }
+
+        private static TEnum? OptionalActionPartEnum<TEnum>(JsonElement item, string key, string prefix) where TEnum : struct
+        {
+            if (!TryGetProp(item, key, out var value)) return null;
+            if (!TryParseEnumStrict<TEnum>(value, out var result))
+                throw new ArgumentException($"'{prefix}.{key}' is not a valid {typeof(TEnum).Name}.");
+            return result;
+        }
+
+        public static ActionPartPlacement ParseActionPartPlacement(JsonElement item, string prefix)
+        {
+            ValidateObjectKeys(item, ActionPartPlacementKeys, prefix);
+            if (!TryGetProp(item, "partId", out var id) || id.ValueKind != JsonValueKind.String)
+                throw new ArgumentException($"'{prefix}.partId' must be a string.");
+            string partId = id.GetString()!;
+            var part = ActionPartCatalog.FindById(partId)
+                ?? throw new ArgumentException($"Unknown '{prefix}.partId': '{partId}'.");
+
+            var placement = new ActionPartPlacement { PartId = part.Id };
+            placement.TimeSec = OptionalRange(item, "timeSec", prefix, placement.TimeSec, 0f, 30f);
+            placement.Gain = OptionalRange(item, "gain", prefix, placement.Gain, 0f, 3f);
+            placement.Pan = OptionalRange(item, "pan", prefix, placement.Pan, -1f, 1f);
+            placement.TempoScale = OptionalRange(item, "tempoScale", prefix, placement.TempoScale, 0.25f, 4f);
+            placement.ForceScale = OptionalRange(item, "forceScale", prefix, placement.ForceScale, 0.2f, 2.5f);
+            placement.Tightness = OptionalRange(item, "tightness", prefix, placement.Tightness, 0f, 1f);
+            placement.MaterialA = OptionalActionPartEnum<MaterialId>(item, "materialA", prefix) ?? placement.MaterialA;
+            placement.MaterialB = OptionalActionPartEnum<MaterialId>(item, "materialB", prefix) ?? placement.MaterialB;
+            placement.ShapeA = OptionalActionPartEnum<ShapeKind>(item, "shapeA", prefix) ?? placement.ShapeA;
+            placement.ShapeB = OptionalActionPartEnum<ShapeKind>(item, "shapeB", prefix) ?? placement.ShapeB;
+
+            if (TryGetProp(item, "layerOverrides", out var overrides))
+            {
+                if (overrides.ValueKind != JsonValueKind.Array || overrides.GetArrayLength() > 32)
+                    throw new ArgumentException($"'{prefix}.layerOverrides' must be an array with at most 32 entries.");
+                foreach (var entry in overrides.EnumerateArray())
+                    placement.LayerOverrides.Add(ParseActionPartLayerOverride(entry, $"{prefix}.layerOverrides[{placement.LayerOverrides.Count}]"));
+            }
+            return placement;
+        }
+
+        private static ActionPartLayerOverride ParseActionPartLayerOverride(JsonElement item, string prefix)
+        {
+            ValidateObjectKeys(item, ActionPartLayerOverrideKeys, prefix);
+            if (!TryGetProp(item, "layerIndex", out var index) || index.ValueKind != JsonValueKind.Number
+                || !index.TryGetInt32(out int layerIndex) || layerIndex < 0)
+                throw new ArgumentException($"'{prefix}.layerIndex' must be a non-negative integer.");
+
+            float? Number(string key, float min = float.MinValue, float max = float.MaxValue)
+                => TryGetProp(item, key, out var v) ? RequireRange(v, $"{prefix}.{key}", min, max) : null;
+
+            return new ActionPartLayerOverride
+            {
+                LayerIndex = layerIndex,
+                Mute = TryGetProp(item, "mute", out var mute) && RequireBool(mute, $"{prefix}.mute"),
+                TimeOffsetSec = Number("timeOffsetSec"),
+                GainScale = Number("gainScale", 0f),
+                MaterialA = OptionalActionPartEnum<MaterialId>(item, "materialA", prefix),
+                MaterialB = OptionalActionPartEnum<MaterialId>(item, "materialB", prefix),
+                ShapeA = OptionalActionPartEnum<ShapeKind>(item, "shapeA", prefix),
+                ShapeB = OptionalActionPartEnum<ShapeKind>(item, "shapeB", prefix),
+                TimeSec = Number("timeSec", 0f, 30f),
+                DurationSec = Number("durationSec", 0.005f, 30f),
+                Gain = Number("gain", 0f, 3f),
+                Pan = Number("pan", -1f, 1f),
+                FreqStartHz = Number("freqStartHz", 20f, 20000f),
+                FreqEndHz = Number("freqEndHz", 0f, 20000f),
+                AttackMs = Number("attackMs", 0.05f, 2000f),
+                DecayMs = Number("decayMs", 0.35f, 4000f),
+                Q = Number("q", 0.4f, 32f),
+                Inharmonicity = Number("inharmonicity", 0f, 1f),
+                Roughness = Number("roughness", 0f, 1f),
+                Unevenness = Number("unevenness", 0f, 1f),
+                Drive = Number("drive", 0f, 1f),
+                RateStartHz = Number("rateStartHz", 2f, 800f),
+                RateEndHz = Number("rateEndHz", 0f, 800f),
+                Regularity = Number("regularity", 0f, 1f),
+                ModRateHz = Number("modRateHz", 0f, 600f),
+                ModDepth = Number("modDepth", 0f, 1f),
+                SizeAMm = Number("sizeAMm", 1f, 3000f),
+                SizeBMm = Number("sizeBMm", 1f, 3000f),
+                WallThicknessMm = Number("wallThicknessMm", 0.2f, 500f),
+                WallThicknessAMm = Number("wallThicknessAMm", 0.2f, 500f),
+                WallThicknessBMm = Number("wallThicknessBMm", 0.2f, 500f),
+                SpeedMs = Number("speedMs", 0.05f, 80f),
+                SpeedEndMs = Number("speedEndMs", 0f, 80f),
+                NormalLoad = Number("normalLoad", 0f, 1f),
+                Hardness = Number("hardness", 0f, 1f),
+                Resonance = Number("resonance", 0f, 1f),
+                SupportDecayMs = Number("supportDecayMs", -1f, 10000f)
+            };
+        }
 
         private static MechanismMotionRecipe ParseSliderMotion(JsonElement el, float tempoScale)
         {

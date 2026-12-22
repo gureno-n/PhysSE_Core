@@ -51,6 +51,7 @@ namespace PhysSE.McpServer
                 "generate_material" => HandleGenerateMaterial(args),
                 "process_audio" => HandleProcessAudio(args),
                 "mix_timeline" => HandleMixTimeline(args),
+                "expand_action_parts" => HandleExpandActionParts(args),
                 "synthesize_recipe" => HandleSynthesizeRecipe(args),
                 "analyze_audio" => HandleAnalyzeAudio(args),
                 _ => throw new ArgumentException($"Unknown tool name: '{toolName}'")
@@ -62,8 +63,13 @@ namespace PhysSE.McpServer
             bool includePresets = !JsonCodec.TryGetProp(args, "includePresets", out var ipEl) || ipEl.ValueKind != JsonValueKind.False;
             bool includeMaterials = !JsonCodec.TryGetProp(args, "includeMaterials", out var imEl) || imEl.ValueKind != JsonValueKind.False;
             bool includeSchemas = !JsonCodec.TryGetProp(args, "includeSchemas", out var isEl) || isEl.ValueKind != JsonValueKind.False;
+            bool includeActionParts = !JsonCodec.TryGetProp(args, "includeActionParts", out var iapEl) || iapEl.ValueKind != JsonValueKind.False;
+            bool includeActionPartLayers = JsonCodec.TryGetProp(args, "includeActionPartLayers", out var iaplEl) && iaplEl.ValueKind == JsonValueKind.True;
             string? presetFilter = JsonCodec.TryGetProp(args, "presetFilter", out var pfEl) && pfEl.ValueKind == JsonValueKind.String
                 ? pfEl.GetString()
+                : null;
+            string? actionPartFilter = JsonCodec.TryGetProp(args, "actionPartFilter", out var apfEl) && apfEl.ValueKind == JsonValueKind.String
+                ? apfEl.GetString()
                 : null;
 
             List<object>? materials = null;
@@ -218,9 +224,47 @@ namespace PhysSE.McpServer
                         spatialReverbKeys = AllowedSpatialReverbKeysList,
                         operationKeys = AllowedOperationKeysList,
                         gainAndDistanceNote = "scatterTracks support discrete Poisson and GranularLoop modes. Use 'gainDbRange' [min, max]; 'distanceRangeM' applies physical attenuation and distance air LPF automatically. For continuous DenseBed ambient textures, use generate_material with enableAmbientScatter:true or ambientLayers."
+                    },
+                    actionParts = new
+                    {
+                        categories = new[]
+                        {
+                            new { id = ActionPartCatalog.GetCategoryId(ActionPartCategory.SlideFriction), labelJa = ActionPartCatalog.GetCategoryLabelJa(ActionPartCategory.SlideFriction), labelEn = ActionPartCatalog.GetCategoryLabelEn(ActionPartCategory.SlideFriction) },
+                            new { id = ActionPartCatalog.GetCategoryId(ActionPartCategory.LockSwitch), labelJa = ActionPartCatalog.GetCategoryLabelJa(ActionPartCategory.LockSwitch), labelEn = ActionPartCatalog.GetCategoryLabelEn(ActionPartCategory.LockSwitch) },
+                            new { id = ActionPartCatalog.GetCategoryId(ActionPartCategory.RotateGear), labelJa = ActionPartCatalog.GetCategoryLabelJa(ActionPartCategory.RotateGear), labelEn = ActionPartCatalog.GetCategoryLabelEn(ActionPartCategory.RotateGear) },
+                            new { id = ActionPartCatalog.GetCategoryId(ActionPartCategory.SpringImpact), labelJa = ActionPartCatalog.GetCategoryLabelJa(ActionPartCategory.SpringImpact), labelEn = ActionPartCatalog.GetCategoryLabelEn(ActionPartCategory.SpringImpact) },
+                            new { id = ActionPartCatalog.GetCategoryId(ActionPartCategory.AirDrive), labelJa = ActionPartCatalog.GetCategoryLabelJa(ActionPartCategory.AirDrive), labelEn = ActionPartCatalog.GetCategoryLabelEn(ActionPartCategory.AirDrive) }
+                        },
+                        parameterRanges = new
+                        {
+                            timeSec = new { min = 0f, max = 30f, unit = "s" },
+                            gain = new { min = 0f, max = 3f },
+                            pan = new { min = -1f, max = 1f },
+                            tempoScale = new { min = 0.25f, max = 4.0f },
+                            forceScale = new { min = 0.2f, max = 2.5f },
+                            tightness = new { min = 0f, max = 1f }
+                        },
+                        workflowNote = "Use expand_action_parts to inspect default primitive layers or decompose actionParts into editable AtomicRecipe layers, and synthesize_recipe to render from actionParts, atomic layers, sliderMotion, or any combination."
                     }
                 }
                 : null;
+
+            List<object>? actionPartsList = null;
+            if (includeActionParts)
+            {
+                actionPartsList = BuildActionPartsCatalogView(
+                    categoryFilter: null,
+                    substringFilter: actionPartFilter,
+                    includeLayers: includeActionPartLayers,
+                    compact: !includeActionPartLayers,
+                    matA: MaterialId.Steel,
+                    shapeA: ShapeKind.Box,
+                    matB: MaterialId.Aluminum,
+                    shapeB: ShapeKind.Box,
+                    tempoScale: 1.0f,
+                    forceScale: 1.0f,
+                    tightness: 0.5f);
+            }
 
             var phenomenaList = new List<object>(PhysSEEngine.PhenomenaCatalog.Count);
             for (int i = 0; i < PhysSEEngine.PhenomenaCatalog.Count; i++)
@@ -248,6 +292,7 @@ namespace PhysSE.McpServer
                 futurePhenomena = phenomenaList,
                 materials,
                 presets,
+                actionParts = actionPartsList,
                 schemas = schemasInfo
             };
         }
@@ -1351,12 +1396,252 @@ namespace PhysSE.McpServer
         }
 
 
+        public object HandleExpandActionParts(JsonElement args)
+        {
+            MaterialId defaultMatA = MaterialId.Steel;
+            ShapeKind defaultShapeA = ShapeKind.Box;
+            MaterialId defaultMatB = MaterialId.Aluminum;
+            ShapeKind defaultShapeB = ShapeKind.Box;
+            float defaultTempo = 1.0f;
+            float defaultForce = 1.0f;
+            float defaultTightness = 0.5f;
+
+            if (JsonCodec.TryGetProp(args, "materialA", out var mAEl) && mAEl.ValueKind != JsonValueKind.Null)
+            {
+                if (!JsonCodec.TryParseEnumStrict(mAEl, out defaultMatA))
+                    throw new ArgumentException($"Invalid materialA: '{mAEl}'.");
+            }
+            if (JsonCodec.TryGetProp(args, "shapeA", out var sAEl) && sAEl.ValueKind != JsonValueKind.Null)
+            {
+                if (!JsonCodec.TryParseEnumStrict(sAEl, out defaultShapeA))
+                    throw new ArgumentException($"Invalid shapeA: '{sAEl}'.");
+            }
+            if (JsonCodec.TryGetProp(args, "materialB", out var mBEl) && mBEl.ValueKind != JsonValueKind.Null)
+            {
+                if (!JsonCodec.TryParseEnumStrict(mBEl, out defaultMatB))
+                    throw new ArgumentException($"Invalid materialB: '{mBEl}'.");
+            }
+            if (JsonCodec.TryGetProp(args, "shapeB", out var sBEl) && sBEl.ValueKind != JsonValueKind.Null)
+            {
+                if (!JsonCodec.TryParseEnumStrict(sBEl, out defaultShapeB))
+                    throw new ArgumentException($"Invalid shapeB: '{sBEl}'.");
+            }
+            if (JsonCodec.TryGetProp(args, "tempoScale", out var tEl) && JsonCodec.TryGetFloat(tEl, out float tv))
+                defaultTempo = MathEx.Clamp(tv, 0.25f, 4.0f);
+            if (JsonCodec.TryGetProp(args, "forceScale", out var fEl) && JsonCodec.TryGetFloat(fEl, out float fv))
+                defaultForce = MathEx.Clamp(fv, 0.2f, 2.5f);
+            if (JsonCodec.TryGetProp(args, "tightness", out var tgEl) && JsonCodec.TryGetFloat(tgEl, out float tgv))
+                defaultTightness = MathEx.Clamp01(tgv);
+
+            AtomicRecipe baseOptions = new AtomicRecipe();
+            if (JsonCodec.TryGetProp(args, "recipeOptions", out var optEl) && optEl.ValueKind != JsonValueKind.Null)
+            {
+                baseOptions = JsonCodec.ParseAtomicRecipeOptions(optEl);
+            }
+
+            // Case 1: 複数動作パーツの組み合わせ（＋任意追加 layers）を AtomicRecipe へ展開
+            if (JsonCodec.TryGetProp(args, "actionParts", out var partsEl) && partsEl.ValueKind == JsonValueKind.Array && partsEl.GetArrayLength() > 0)
+            {
+                int partCount = partsEl.GetArrayLength();
+                if (partCount > 32)
+                    throw new ArgumentException($"actionParts count ({partCount}) exceeds maximum (32).");
+
+                var placements = new List<ActionPartPlacement>(partCount);
+                foreach (var item in partsEl.EnumerateArray())
+                    placements.Add(JsonCodec.ParseActionPartPlacement(item, $"actionParts[{placements.Count}]"));
+
+                List<AtomicLayer>? extraLayers = null;
+                if (JsonCodec.TryGetProp(args, "layers", out var layersEl) && layersEl.ValueKind == JsonValueKind.Array && layersEl.GetArrayLength() > 0)
+                {
+                    if (layersEl.GetArrayLength() > AtomicRecipeSynthesizer.MaxLayers)
+                        throw new ArgumentException($"layers count exceeds maximum ({AtomicRecipeSynthesizer.MaxLayers}).");
+                    extraLayers = new List<AtomicLayer>(layersEl.GetArrayLength());
+                    foreach (var lItem in layersEl.EnumerateArray())
+                        extraLayers.Add(JsonCodec.ParseAtomicLayer(lItem, $"layers[{extraLayers.Count}]", baseOptions.TempoScale));
+                }
+
+                ActionPartComposeResult composed = ActionPartCatalog.ComposeRecipe(baseOptions, placements, extraLayers);
+                return new
+                {
+                    mode = "expanded_assembly",
+                    partCount = placements.Count,
+                    layerCount = composed.Recipe.Layers.Count,
+                    partRanges = SerializePartRanges(composed.PartRanges),
+                    recipe = JsonCodec.SerializeAtomicRecipeForMcp(composed.Recipe)
+                };
+            }
+
+            // Case 2: 単一 partId の展開定義（参考レシピ / 細部調整の出発点）
+            if (JsonCodec.TryGetProp(args, "partId", out var pidEl) && pidEl.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(pidEl.GetString()))
+            {
+                string partId = pidEl.GetString()!.Trim();
+                ActionPartDefinition? def = ActionPartCatalog.FindById(partId);
+                if (def == null)
+                    throw new ArgumentException($"Unknown partId: '{partId}'.");
+
+                var placement = new ActionPartPlacement
+                {
+                    PartId = def.Id,
+                    TimeSec = 0f,
+                    Gain = 1.0f,
+                    Pan = 0f,
+                    MaterialA = defaultMatA,
+                    ShapeA = defaultShapeA,
+                    MaterialB = defaultMatB,
+                    ShapeB = defaultShapeB,
+                    TempoScale = defaultTempo,
+                    ForceScale = defaultForce,
+                    Tightness = defaultTightness
+                };
+
+                if (string.IsNullOrWhiteSpace(baseOptions.Name) || baseOptions.Name == "Untitled Atomic Recipe")
+                    baseOptions.Name = def.Id;
+                ActionPartComposeResult composed = ActionPartCatalog.ComposeRecipe(baseOptions, new[] { placement }, null);
+
+                return new
+                {
+                    mode = "single_part",
+                    part = BuildActionPartEntry(def, includeLayers: true, compact: false, defaultMatA, defaultShapeA, defaultMatB, defaultShapeB, defaultTempo, defaultForce, defaultTightness),
+                    recipe = JsonCodec.SerializeAtomicRecipeForMcp(composed.Recipe)
+                };
+            }
+
+            // Case 3: カタログ一覧（カテゴリ絞り込み・任意で展開 layers 添付）
+            ActionPartCategory? catFilter = null;
+            if (JsonCodec.TryGetProp(args, "category", out var catEl) && catEl.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(catEl.GetString()))
+            {
+                if (!ActionPartCatalog.TryParseCategory(catEl.GetString()!, out ActionPartCategory parsedCat))
+                    throw new ArgumentException($"Unknown action part category: '{catEl.GetString()}'.");
+                catFilter = parsedCat;
+            }
+
+            bool includeLayers = JsonCodec.TryGetProp(args, "includeLayers", out var ilEl)
+                ? ilEl.ValueKind == JsonValueKind.True
+                : catFilter.HasValue;
+
+            List<object> entries = BuildActionPartsCatalogView(
+                catFilter,
+                substringFilter: null,
+                includeLayers,
+                compact: false,
+                defaultMatA, defaultShapeA, defaultMatB, defaultShapeB,
+                defaultTempo, defaultForce, defaultTightness);
+
+            return new
+            {
+                mode = "catalog",
+                count = entries.Count,
+                category = catFilter.HasValue ? ActionPartCatalog.GetCategoryId(catFilter.Value) : null,
+                parts = entries
+            };
+        }
+
+        private static List<object> BuildActionPartsCatalogView(
+            ActionPartCategory? categoryFilter,
+            string? substringFilter,
+            bool includeLayers,
+            bool compact,
+            MaterialId matA,
+            ShapeKind shapeA,
+            MaterialId matB,
+            ShapeKind shapeB,
+            float tempoScale,
+            float forceScale,
+            float tightness)
+        {
+            var list = new List<object>();
+            for (int i = 0; i < ActionPartCatalog.All.Count; i++)
+            {
+                ActionPartDefinition def = ActionPartCatalog.All[i];
+                if (categoryFilter.HasValue && def.Category != categoryFilter.Value)
+                    continue;
+                if (!string.IsNullOrWhiteSpace(substringFilter))
+                {
+                    string f = substringFilter.Trim();
+                    bool matched = def.Id.Contains(f, StringComparison.OrdinalIgnoreCase)
+                        || def.DisplayNameJa.Contains(f, StringComparison.OrdinalIgnoreCase)
+                        || def.DisplayNameEn.Contains(f, StringComparison.OrdinalIgnoreCase)
+                        || ActionPartCatalog.GetCategoryId(def.Category).Contains(f, StringComparison.OrdinalIgnoreCase)
+                        || ActionPartCatalog.GetCategoryLabelJa(def.Category).Contains(f, StringComparison.OrdinalIgnoreCase)
+                        || ActionPartCatalog.GetCategoryLabelEn(def.Category).Contains(f, StringComparison.OrdinalIgnoreCase);
+                    if (!matched) continue;
+                }
+                list.Add(BuildActionPartEntry(def, includeLayers, compact, matA, shapeA, matB, shapeB, tempoScale, forceScale, tightness));
+            }
+            return list;
+        }
+
+        private static object BuildActionPartEntry(
+            ActionPartDefinition def,
+            bool includeLayers,
+            bool compact,
+            MaterialId matA,
+            ShapeKind shapeA,
+            MaterialId matB,
+            ShapeKind shapeB,
+            float tempoScale,
+            float forceScale,
+            float tightness)
+        {
+            List<AtomicLayer> layers = def.BuildLayers(matA, shapeA, matB, shapeB, tempoScale, forceScale, tightness);
+            if (compact && !includeLayers)
+            {
+                return new
+                {
+                    id = def.Id,
+                    category = ActionPartCatalog.GetCategoryId(def.Category),
+                    categoryLabelJa = ActionPartCatalog.GetCategoryLabelJa(def.Category),
+                    displayNameJa = def.DisplayNameJa,
+                    displayNameEn = def.DisplayNameEn,
+                    layerCount = layers.Count
+                };
+            }
+            var kinds = new List<string>(layers.Count);
+            for (int i = 0; i < layers.Count; i++)
+                kinds.Add(layers[i].Kind.ToString());
+
+            return new
+            {
+                id = def.Id,
+                category = ActionPartCatalog.GetCategoryId(def.Category),
+                categoryLabelJa = ActionPartCatalog.GetCategoryLabelJa(def.Category),
+                categoryLabelEn = ActionPartCatalog.GetCategoryLabelEn(def.Category),
+                displayNameJa = def.DisplayNameJa,
+                displayNameEn = def.DisplayNameEn,
+                summary = def.Summary,
+                layerCount = layers.Count,
+                primitiveKinds = kinds,
+                defaultLayers = includeLayers ? layers.ConvertAll(JsonCodec.SerializeAtomicLayer) : null
+            };
+        }
+
+        private static List<object> SerializePartRanges(IReadOnlyList<ActionPartExpandedRange> ranges)
+        {
+            var list = new List<object>(ranges.Count);
+            for (int i = 0; i < ranges.Count; i++)
+            {
+                ActionPartExpandedRange r = ranges[i];
+                list.Add(new
+                {
+                    partIndex = r.PartIndex,
+                    partId = r.PartId,
+                    displayNameJa = r.DisplayNameJa,
+                    displayNameEn = r.DisplayNameEn,
+                    timeSec = Math.Round(r.TimeSec, 4),
+                    layerStartIndex = r.LayerStartIndex,
+                    layerCount = r.LayerCount
+                });
+            }
+            return list;
+        }
+
         public object HandleSynthesizeRecipe(JsonElement args)
         {
             if (!JsonCodec.TryGetProp(args, "recipe", out var recipeEl) || recipeEl.ValueKind != JsonValueKind.Object)
                 throw new ArgumentException("必須パラメータ 'recipe' が指定されていません。");
 
-            AtomicRecipe recipe = JsonCodec.ParseAtomicRecipe(recipeEl);
+            AtomicRecipe recipe = JsonCodec.ParseAtomicRecipeWithMeta(recipeEl, out List<ActionPartExpandedRange>? partRanges);
+            bool returnExpandedRecipe = JsonCodec.TryGetProp(args, "returnExpandedRecipe", out var reEl) && reEl.ValueKind == JsonValueKind.True;
 
             WavBitDepth bitDepth = WavBitDepth.Pcm16;
             if (JsonCodec.TryGetProp(args, "bitDepth", out var bdEl) && JsonCodec.TryGetInt(bdEl, out int bdv))
@@ -1395,7 +1680,10 @@ namespace PhysSE.McpServer
                 durationSec = Math.Round(result.DurationSec, 4),
                 isSilent = recipeSilent,
                 clipped = recipeClipped,
-                wasSoftLimited = result.WasSoftLimited
+                wasSoftLimited = result.WasSoftLimited,
+                expandedLayerCount = partRanges != null ? (int?)recipe.Layers.Count : null,
+                partRanges = returnExpandedRecipe && partRanges != null ? SerializePartRanges(partRanges) : null,
+                expandedRecipe = returnExpandedRecipe ? JsonCodec.SerializeAtomicRecipeForMcp(recipe) : null
             };
         }
 
