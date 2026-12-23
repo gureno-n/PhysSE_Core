@@ -1,0 +1,5 @@
+# PhysSE MCP updates
+
+After validating changes to PhysSE.Core or PhysSE.McpServer, run `tools\Update-Mcp.cmd` from the repository root on the configured Windows development machine. Check its exit code and the active release ID. The command uses .NET 10 and PowerShell 7, builds Release outside the standard MCP output, publishes a new directory and checks initialize, tools/list and ping before activation. Run `python tools/test_launcher.py` to check relay switching. A normal build alone does not activate changes.
+
+Clients start `dotnet` with the absolute path to `Runtime/Launcher/PhysSE.Launcher.dll` and existing server arguments. For first-time installation publish the launcher with `dotnet publish src/PhysSE.Launcher -c Release -o Runtime/Launcher`, deploy a release and reconnect clients once. Each initialized relay checks for updates between requests. Keep existing release directories while clients may use them. For a verified regression use `tools\Update-Mcp.cmd -Rollback` and recheck. Never terminate unrelated dotnet processes.
