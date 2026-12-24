@@ -178,6 +178,7 @@ namespace PhysSE.McpServer
             ""properties"": {
               " + BuildActionPartPropertiesJson() + @",
               ""timeSec"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 30 },
+              ""durationSec"": { ""type"": ""number"", ""minimum"": 0.05, ""maximum"": 5.0, ""description"": ""Independent action duration [sec]. Omit or 0 to use part default duration."" },
               ""gain"": { ""type"": ""number"", ""minimum"": 0, ""maximum"": 3 },
               ""pan"": { ""type"": ""number"", ""minimum"": -1, ""maximum"": 1 },
               ""layerOverrides"": {

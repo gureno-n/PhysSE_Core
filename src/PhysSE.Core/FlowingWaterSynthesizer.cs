@@ -33,7 +33,7 @@ namespace PhysSE.Core
     /// Reduced-order open-channel source model, not a fluid solver or an SPL predictor.
     /// Hydraulic inputs determine agitation and time/color scales; a bounded stochastic
     /// model renders the aerated free surface as overlapping, damped bubble resonances.
-    /// Room response, spatialization and level normalization remain outside this source.
+    /// Room response, microphone positioning and level normalization remain outside this source.
     /// </summary>
     public static class FlowingWaterSynthesizer
     {
@@ -41,37 +41,135 @@ namespace PhysSE.Core
         private const float WaterDensity = 998f;
         private const float AtmospherePa = 101325f;
         private const float AirPolytropicIndex = 1.4f;
-        private const int MaxBubbleVoices = 80;
+        private const int MaxBubbleVoices = 144;
 
-        private struct Bubble
+        private struct EddyEnvelope
         {
-            public float X, Y, Cos, Sin;
-            public float PitchSweep, PitchRelax, SweepCos, SweepSin;
-            public float AgeRamp, AttackCoefficient;
-            public float Breakup, BreakupDecay;
-            public int SamplesRemaining;
+            private readonly DeterministicRng rng;
+            private readonly float meanSamples, alpha, depth;
+            private float value, target;
+            private int remaining;
+
+            public EddyEnvelope(int seed, float rate, float depth, int sr)
+            {
+                rng = new DeterministicRng(seed);
+                meanSamples = sr / rate;
+                alpha = DspPrimitives.ComputeOnePoleAlpha(rate * 0.8f, sr);
+                this.depth = depth;
+                value = target = 1f;
+                remaining = 0;
+            }
 
             public float Tick()
             {
-                // The stable rotation is set by the relaxed bubble radius. Blend the
-                // early, distorted-cavity rotation into it as the new bubble rounds off.
-                float a = Cos + PitchSweep * SweepCos;
-                float b = Sin + PitchSweep * SweepSin;
-                PitchSweep *= PitchRelax;
-                float x = a * X - b * Y;
-                Y = b * X + a * Y;
-                X = x;
+                if (remaining <= 0)
+                {
+                    remaining = Math.Max(1, (int)(NextUnitArrival(rng) * meanSamples));
+                    target = 1f + depth * rng.Range(-1f, 1f);
+                }
+                remaining--;
+                value += (target - value) * alpha;
+                return value;
+            }
+        }
+
+        // Constant-peak bandpass, normalized by its white-noise RMS (sqrt(b0)).
+        private struct Band
+        {
+            private readonly float drive, feedback, decay;
+            private float x1, x2, y1, y2;
+
+            public Band(float hz, float q, int sr)
+            {
+                double w = 2 * Math.PI * Math.Min(hz / sr, 0.38f);
+                double alpha = Math.Sin(w) / (2 * q);
+                drive = (float)Math.Sqrt(alpha / (1 + alpha));
+                feedback = (float)(2 * Math.Cos(w) / (1 + alpha));
+                decay = (float)((1 - alpha) / (1 + alpha));
+                x1 = x2 = y1 = y2 = 0f;
+            }
+
+            public float Tick(float x)
+            {
+                float y = drive * (x - x2) + feedback * y1 - decay * y2;
+                x2 = x1;
+                x1 = x;
+                y2 = y1;
+                return y1 = y;
+            }
+        }
+
+        private sealed class Surface
+        {
+            private readonly DeterministicRng rng;
+            private Band folds, ripples, droplets;
+            private readonly float reflection, sprayGain, rippleGain;
+            private float image;
+
+            public Surface(int seed, int sr, float drive, float cutoff)
+            {
+                rng = new DeterministicRng(seed);
+                folds = new Band(410f + 410f * drive, 1.55f, sr);
+                ripples = new Band(950f + 1250f * drive, 1.15f, sr);
+                droplets = new Band(4000f + 6000f * drive, 1.05f, sr);
+                reflection = DspPrimitives.ComputeOnePoleAlpha(cutoff, sr);
+                // As crests break, more surface radiation comes from fine droplets.
+                sprayGain = 0.16f + 1.38f * drive;
+                rippleGain = 0.36f + 0.30f * drive;
+            }
+
+            public float Tick(float core, float wave, float mist, float gain, float bubbles)
+            {
+                float fold = folds.Tick(rng.Range(-1.732f, 1.732f) + core);
+                float ripple = ripples.Tick(rng.Range(-1.732f, 1.732f));
+                float spray = droplets.Tick(rng.Range(-1.732f, 1.732f));
+                float pressure = bubbles + gain * (fold + rippleGain * wave * ripple + sprayGain * mist * spray);
+                // Opposite-polarity image averaged over a spread of path delays.
+                image += reflection * (pressure - image);
+                return pressure - image;
+            }
+        }
+
+        private struct Bubble
+        {
+            public float Phase, Omega, TargetOmega, Relaxation;
+            public float Env, Damping;
+            public float AgeRamp, AttackCoefficient;
+            public float Left, Right, PhaseOffset;
+            public int SamplesRemaining;
+
+            public void Tick(ref float left, ref float right)
+            {
+                Phase += Omega;
+                Omega += (TargetOmega - Omega) * Relaxation;
+                Env *= Damping;
                 AgeRamp += (1f - AgeRamp) * AttackCoefficient;
-                Breakup *= BreakupDecay;
                 SamplesRemaining--;
-                return Y * AgeRamp;
+                float amplitude = Env * AgeRamp;
+                left += Left * amplitude * (float)Math.Sin(Phase);
+                right += Right * amplitude * (float)Math.Sin(Phase + PhaseOffset);
             }
         }
 
         public static void Synthesize(float[] monoBuffer, int sampleRate, FlowingWaterParams parameters,
             int seed, float resonanceSuppression = 0f)
         {
-            if (monoBuffer == null || monoBuffer.Length == 0) return;
+            Render(monoBuffer, null, sampleRate, parameters, seed, resonanceSuppression);
+        }
+
+        public static void SynthesizeStereo(float[] leftBuffer, float[] rightBuffer, int sampleRate,
+            FlowingWaterParams parameters, int seed, float resonanceSuppression = 0f)
+        {
+            if (leftBuffer == null || rightBuffer == null) return;
+            if (leftBuffer.Length != rightBuffer.Length || ReferenceEquals(leftBuffer, rightBuffer))
+                throw new ArgumentException("Stereo requires distinct buffers of equal length.");
+            Render(leftBuffer, rightBuffer, sampleRate, parameters, seed, resonanceSuppression);
+        }
+
+        private static void Render(float[] left, float[] right, int sampleRate, FlowingWaterParams parameters,
+            int seed, float resonanceSuppression)
+        {
+            if (left == null || left.Length == 0) return;
             int sr = MathEx.Clamp(sampleRate, 8000, 192000);
             FlowingWaterParams p = parameters ?? new FlowingWaterParams();
             float v = MathEx.Clamp(MathEx.Sanitize(p.FlowSpeedMs, 0.85f), 0f, 8f);
@@ -92,157 +190,131 @@ namespace PhysSE.Core
             float slopeDrive = specificSlopePower / (1f + specificSlopePower);
             float agitation = MathEx.Clamp01(0.06f + 0.38f * froudeDrive + 0.41f * relativeRoughness + 0.34f * slopeDrive);
             float bedScale = Math.Max(0.002f, Math.Min(h, k + 0.013f * h));
-            // Eddy advection (~U/L), with a bounded audible-scale shoulder for tiny surface folds.
-            // The fixed 170/1450 Hz shoulders are radiation/timbre approximations, not hydraulics.
             float turnover = v / bedScale;
-            float lowHz = MathEx.Clamp(170f + 2.8f * turnover, 170f, 1150f);
-            float highHz = MathEx.Clamp(1450f + 6.8f * turnover, 1450f, sr * 0.36f);
             float level = v / (0.85f + v);
-            float surfaceGain = 0.35f * level * agitation;
-            float eventRate = aeration * MathEx.Lerp(140f, 850f, agitation) * level * 2f;
-            // Net effect of shallow confinement and turbulent breakup on median bubble
-            // radius (empirical). We sample a wide log-radius distribution around it.
-            float medianRadius = MathEx.Clamp((0.00085f + 0.028f * Math.Min(h, 0.24f))
-                * MathEx.Lerp(1.31f, 0.64f, agitation), 0.00065f, 0.009f);
+            float surfaceGain = 0.16f * level * agitation;
+            float eventRate = aeration * (180f + 1100f * agitation) * level * 2.6f;
+            // Effective path spread increases with depth and entrainment by faster flow.
+            float cutoff = MathEx.Clamp(292.5f * (float)Math.Sqrt(0.12f / h) * 1.85f / (1f + v), 45f, 1600f);
             // Hydrostatic pressure correction for a near-surface bubble in water.
             float pressurePa = AtmospherePa + WaterDensity * Gravity * Math.Min(0.35f * h, 0.30f);
             float minnaertScale = (float)Math.Sqrt(3f * AirPolytropicIndex * pressurePa / WaterDensity) / (2f * (float)Math.PI);
-            float minRadius = minnaertScale / (sr * 0.37f);
-            float maxRadius = 0.016f;
-            float bubbleGain = 0.18f * level * MathEx.Lerp(0.55f, 1.15f, agitation);
+            float minRadius = Math.Max(0.00045f, minnaertScale / Math.Min(6500f, sr * 0.38f));
+            // Deeper entrainment favors larger pockets. Anchor the range at creek depth.
+            float depthScale = MathEx.Clamp((float)Math.Sqrt(h / 0.12f), 0.55f, 2.5f);
+            minRadius *= Math.Max(1f, depthScale);
+            float maxRadius = Math.Min(minnaertScale / 500f,
+                0.0040f * (1.2f - 0.48f * agitation) * depthScale);
+            float bubbleGain = 0.35f * level * (0.6f + 0.45f * agitation);
 
-            var turbulenceRng = new DeterministicRng(seed ^ 0x127AB484);
+            var bodyRng = new DeterministicRng(seed ^ 0x33214BCD);
             var bubbleRng = new DeterministicRng(seed ^ 0x41DE78B5);
-            // Additional acoustic draws must not perturb the arrival/radius stream.
             var bubbleShapeRng = new DeterministicRng(seed ^ 0x27AA59E2);
-            var surfaceRng = new DeterministicRng(seed ^ 0x4B78219E);
-            var breakupRng = new DeterministicRng(seed ^ 0x13543E81);
-            var breakupBand = new SvfFilter();
-            breakupBand.SetCoefficients(MathEx.Clamp(1320f + 3.2f * turnover, 1320f, sr * 0.35f), 0.65f, sr);
-            var breakupRadiation = new SvfFilter();
-            breakupRadiation.SetCoefficients(MathEx.Clamp(3150f + 7.0f * turnover, 3150f, 10000f), 0.70f, sr);
-            var surfaceLow = new SvfFilter();
-            var surfaceHigh = new SvfFilter();
-            surfaceLow.SetCoefficients(lowHz, 0.65f, sr);
-            surfaceHigh.SetCoefficients(highHz, 0.63f, sr);
+            var surfaceL = new Surface(seed ^ 0x50CAB314, sr, agitation, cutoff);
+            var surfaceR = new Surface(seed ^ 0x4B78219E, sr, agitation, cutoff);
             var bubbles = new Bubble[MaxBubbleVoices];
             int count = 0;
-            int n = monoBuffer.Length;
+            int n = left.Length;
             int fades = Math.Min(n / 12, sr / 38);
             float invSr = 1f / sr;
-            float packetRate = MathEx.Clamp(0.9f + 0.23f * v / Math.Max(h, 0.015f), 1.5f, 34f);
-            float packetAlpha = DspPrimitives.ComputeOnePoleAlpha(packetRate * 0.8f, sr);
-            float packetHold = 1f, packetTarget = 1f;
-            int packetRemain = 0;
+            // Large eddies advect over the depth scale. Smaller folds and droplets
+            // decorrelate faster as the bed-scale turnover increases.
+            float macroRate = MathEx.Clamp(0.9f + 0.23f * v / h, 1.5f, 34f);
+            float waveRate = Math.Min(95f, 2f * macroRate + 0.10f * turnover);
+            float sprayRate = Math.Min(360f, 3f * waveRate + 0.28f * turnover);
+            var macro = new EddyEnvelope(seed ^ 0x127AB484, macroRate, 0.18f + 0.16f * agitation, sr);
+            var wave = new EddyEnvelope(seed ^ 0x612F85BE, waveRate, 0.14f + 0.16f * agitation, sr);
+            var mist = new EddyEnvelope(seed ^ 0x14D503BF, sprayRate, 0.18f + 0.20f * agitation, sr);
             float eventClock = NextUnitArrival(bubbleRng);
-            float dc = 0f, dcAlpha = DspPrimitives.ComputeOnePoleAlpha(36f, sr);
 
             for (int i = 0; i < n; i++)
             {
-                if (packetRemain-- <= 0)
-                {
-                    packetRemain = Math.Max(1, (int)(NextUnitArrival(turbulenceRng) * sr / packetRate));
-                    packetTarget = turbulenceRng.Range(0.58f, 1.42f);
-                }
-                packetHold += (packetTarget - packetHold) * packetAlpha;
-                float packet = 1f + (packetHold - 1f) * (0.60f + 0.65f * agitation);
+                float bodyEnvelope = macro.Tick();
+                float waveEnvelope = wave.Tick();
+                float sprayEnvelope = mist.Tick();
 
                 if (eventRate > 0f)
                 {
                     // Inhomogeneous Poisson process: integrate a changing intensity in time,
                     // then trigger as the integrated hazard passes each exp(1) arrival.
-                    eventClock -= eventRate * packet * invSr;
+                    eventClock -= eventRate * waveEnvelope * invSr;
                     while (eventClock <= 0f)
                     {
+                        int slot = count;
                         if (count < bubbles.Length)
-                            bubbles[count++] = CreateBubble(bubbleRng, bubbleShapeRng, sr, medianRadius,
-                                minRadius, maxRadius, minnaertScale, bubbleGain, suppression);
+                            count++;
+                        else
+                        {
+                            slot = 0;
+                            for (int j = 1; j < count; j++)
+                                if (bubbles[j].SamplesRemaining < bubbles[slot].SamplesRemaining)
+                                    slot = j;
+                        }
+                        bubbles[slot] = CreateBubble(bubbleRng, bubbleShapeRng, sr,
+                            minRadius, maxRadius, minnaertScale, bubbleGain, suppression);
                         eventClock += NextUnitArrival(bubbleRng);
                     }
                 }
 
-                float bubbleSum = 0f;
-                float breakupEnergy = 0f;
+                float l = 0f, r = 0f;
                 for (int j = 0; j < count;)
                 {
-                    bubbleSum += bubbles[j].Tick();
-                    breakupEnergy += bubbles[j].Breakup;
+                    bubbles[j].Tick(ref l, ref r);
                     if (bubbles[j].SamplesRemaining <= 0)
                         bubbles[j] = bubbles[--count];
                     else
                         j++;
                 }
 
-                float noise = surfaceRng.Range(-1.7320508f, 1.7320508f);
-                float bedNoise = surfaceLow.ProcessBandPassNoiseNorm(noise);
-                float spray = surfaceHigh.ProcessBandPassNoiseNorm(noise);
-                // Air entrainment also disturbs the free surface at pinch-off. Sum the
-                // independent events' powers before that short turbulent sound is radiated.
-                float breakup = 0f;
-                if (eventRate > 0f)
-                {
-                    float microFlow = breakupBand.ProcessBandPassNoiseNorm(
-                        breakupRng.Range(-1.7320508f, 1.7320508f));
-                    breakup = (float)Math.Sqrt(breakupEnergy)
-                        * breakupRadiation.ProcessLowPass(microFlow);
-                }
-                float sample = surfaceGain * packet * (0.61f * bedNoise
-                    + (0.21f + 0.30f * agitation) * spray) + bubbleSum + breakup;
-                dc += dcAlpha * (sample - dc);
-                sample -= dc;
-                if (i < fades) sample *= (float)i / fades;
-                else if (i >= n - fades) sample *= (float)(n - 1 - i) / fades;
-                if (MathEx.IsFinite(sample)) monoBuffer[i] += sample;
+                float core = bodyRng.Range(-0.2f, 0.2f);
+                float gain = surfaceGain * bodyEnvelope;
+                l = surfaceL.Tick(core, waveEnvelope, sprayEnvelope, gain, l);
+                r = surfaceR.Tick(core, waveEnvelope, sprayEnvelope, gain, r);
+                float fade = fades == 0 ? 1f : Math.Min(1f, (float)Math.Min(i, n - 1 - i) / fades);
+                // Linked soft limiting preserves the source position on large transients.
+                float peak = Math.Max(Math.Abs(l), Math.Abs(r));
+                float scale = fade / (float)Math.Sqrt(1f + peak * peak);
+                left[i] += scale * (right == null ? 0.5f * (l + r) : l);
+                if (right != null) right[i] += scale * r;
             }
         }
 
-        private static Bubble CreateBubble(DeterministicRng rng, DeterministicRng shapeRng, int sr, float medianRadius,
+        private static Bubble CreateBubble(DeterministicRng rng, DeterministicRng shapeRng, int sr,
             float minRadius, float maxRadius, float minnaertScale, float gain, float suppression)
         {
-            // Minnaert gives the frequency of a relaxed, roughly spherical bubble.
-            // Newly pinched-off cavities can be stretched, connected to the interface,
-            // and rapidly damped. A fixed long sine for every bubble makes these dense
-            // foreground events sound like a bank of small, stationary oscillators.
-            float size = (float)Math.Exp(rng.Range(-1.05f, 0.75f));
-            bool coherentGurgle = rng.NextFloat() < 0.13f;
-            if (coherentGurgle) size *= rng.Range(1.3f, 2.15f);
-            float radius = MathEx.Clamp(medianRadius * size, minRadius, maxRadius);
+            // A sparse tail of larger entrained pockets extends down to 500 Hz.
+            float upper = rng.NextFloat() < 0.06f ? minnaertScale / 500f : maxRadius;
+            float radius = minRadius * (float)Math.Pow(upper / minRadius, rng.NextFloat());
             float f = minnaertScale / radius;
-            float cycles = coherentGurgle ? shapeRng.Range(5.0f, 13f) : shapeRng.Range(1.35f, 5.0f);
-            float decaySec = MathEx.Clamp(cycles / f, 0.0007f, 0.034f)
+            float medium = MathEx.Clamp01((radius - 0.0009f) / 0.0008f);
+            float cycles = shapeRng.Range(2.5f + 2f * medium, 5.5f + 5f * medium);
+            float decaySec = (cycles / f)
                 * MathEx.Lerp(1f, 0.38f, suppression);
-            float initialRatio = coherentGurgle ? shapeRng.Range(0.82f, 1.23f) : shapeRng.Range(0.70f, 1.54f);
-            float initialHz = MathEx.Clamp(f * initialRatio, 70f, sr * 0.42f);
+            // Approximate unloading near the free surface as a loss of added mass.
+            float initialRatio = shapeRng.Range(0.78f, 0.93f);
             float angular = (2f * (float)Math.PI * f) / sr;
-            float earlyAngle = (2f * (float)Math.PI * initialHz) / sr;
             float damping = (float)Math.Exp(-1.0 / (decaySec * sr));
-            float amp = gain * (coherentGurgle ? 1.18f : 1.36f) * MathEx.Lerp(1f, 0.58f, suppression)
-                * MathEx.Clamp((float)Math.Sqrt(radius / medianRadius), 0.44f, 1.8f)
-                * rng.Range(0.37f, 1.15f);
-            float c = (float)Math.Cos(angular) * damping;
-            float s = (float)Math.Sin(angular) * damping;
-            float disturbance = amp * (coherentGurgle ? 0.25f : shapeRng.Range(0.48f, 0.79f));
-            float disturbanceTimeSec = MathEx.Clamp(0.0015f + 1.25f * radius, 0.0018f, 0.019f);
+            float amp = gain * rng.Range(0.38f, 1.12f) * MathEx.Lerp(1f, 0.58f, suppression);
+            float pan = shapeRng.Range(-1f, 1f);
             return new Bubble
             {
-                X = rng.NextFloat() < 0.5f ? -amp : amp,
-                Cos = c,
-                Sin = s,
-                PitchSweep = 1f,
-                PitchRelax = (float)Math.Exp(-1.0 / (sr * decaySec * shapeRng.Range(0.37f, 1.27f))),
-                SweepCos = (float)Math.Cos(earlyAngle) * damping - c,
-                SweepSin = (float)Math.Sin(earlyAngle) * damping - s,
+                Left = (float)Math.Sqrt(0.5f * (1f - pan)),
+                Right = (float)Math.Sqrt(0.5f * (1f + pan)),
+                PhaseOffset = pan * angular * sr * 0.000032f,
+                Env = rng.NextFloat() < 0.5f ? -amp : amp,
+                Damping = damping,
+                Omega = angular * initialRatio,
+                TargetOmega = angular,
+                Relaxation = 1f - (float)Math.Exp(-1.0 / (sr * decaySec * shapeRng.Range(0.37f, 1.27f))),
                 AttackCoefficient = DspPrimitives.ComputeOnePoleAlpha(
                     MathEx.Clamp(0.34f * f, 210f, 2300f), sr),
-                Breakup = disturbance * disturbance,
-                BreakupDecay = (float)Math.Exp(-2.0 / (disturbanceTimeSec * sr)),
-                SamplesRemaining = Math.Max(1, (int)(6.5f * Math.Max(decaySec, disturbanceTimeSec) * sr))
+                SamplesRemaining = Math.Max(1, (int)(6.5f * decaySec * sr))
             };
         }
 
         private static float NextUnitArrival(DeterministicRng rng)
         {
-            return (float)-Math.Log(Math.Max(1e-7f, 1f - rng.NextFloat()));
+            return (float)-Math.Log(MathEx.Clamp(1f - rng.NextFloat(), 1e-7f, 0.9999999f));
         }
     }
 }

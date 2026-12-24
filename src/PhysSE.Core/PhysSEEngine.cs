@@ -613,6 +613,8 @@ namespace PhysSE.Core
             }
 
             int totalSamples = Math.Max(1, (int)Math.Round(durationSec * sampleRate));
+            bool forceMonoDry = state.Export.UsagePreset == ExportUsagePreset.VRChatSpatialMonoDry;
+            float[] dryRight = null;
             float[] dryMono = new float[totalSamples];
 
             // 1. 現象別シンセサイザー
@@ -622,7 +624,16 @@ namespace PhysSE.Core
             }
             else if (state.Phenomenon == PhenomenonId.FlowingWater)
             {
-                FlowingWaterSynthesizer.Synthesize(dryMono, sampleRate, state.FlowingWater, state.Simulation.Seed, resSup);
+                if (forceMonoDry)
+                {
+                    FlowingWaterSynthesizer.Synthesize(dryMono, sampleRate, state.FlowingWater, state.Simulation.Seed, resSup);
+                }
+                else
+                {
+                    dryRight = new float[totalSamples];
+                    FlowingWaterSynthesizer.SynthesizeStereo(dryMono, dryRight, sampleRate,
+                        state.FlowingWater, state.Simulation.Seed, resSup);
+                }
             }
             else if (state.Phenomenon == PhenomenonId.PaperSheet)
             {
@@ -653,11 +664,12 @@ namespace PhysSE.Core
             if (state.Cavity != null && state.Cavity.LengthM > CavityResonator.BypassLengthThresholdM)
             {
                 CavityResonator.ApplyInPlace(dryMono, sampleRate, state.Cavity, resSup);
+                if (dryRight != null)
+                    CavityResonator.ApplyInPlace(dryRight, sampleRate, state.Cavity, resSup);
             }
 
             // 3. 部屋反響・マイク定位処理
             Vec3 sourcePos = state.BodyA != null ? state.BodyA.Position : Vec3.Zero;
-            bool forceMonoDry = state.Export.UsagePreset == ExportUsagePreset.VRChatSpatialMonoDry;
             float[] spatial = RoomAcousticsProcessor.ProcessToOutputChannels(
                 dryMono,
                 sampleRate,
@@ -666,6 +678,23 @@ namespace PhysSE.Core
                 state.Room,
                 forceMonoDry,
                 out int outChannels);
+            if (dryRight != null)
+            {
+                // Keep each side's direct path and room tail. A zero-width mic folds both down.
+                float[] rightSpatial = RoomAcousticsProcessor.ProcessToOutputChannels(
+                    dryRight, sampleRate, sourcePos, state.Microphone, state.Room, false, out _);
+                int sharedLength = Math.Min(spatial.Length, rightSpatial.Length);
+                if (outChannels == 2)
+                {
+                    for (int i = 1; i < sharedLength; i += 2)
+                        spatial[i] = rightSpatial[i];
+                }
+                else
+                {
+                    for (int i = 0; i < sharedLength; i++)
+                        spatial[i] = 0.5f * (spatial[i] + rightSpatial[i]);
+                }
+            }
 
             // 連続音時はリバーブ自動延長分を含めず指定長を維持
             if (!isSingleShot)
@@ -1168,9 +1197,10 @@ namespace PhysSE.Core
 
             List<RawStemBuffer> raw = CompoundActionSynthesizer.SynthesizeRawStems(
                 sr, totalSamples, state.CompoundAction, state.Simulation.Seed, resSup,
-                trimTrailingSilence: state.Export.TrimSilence);
+                trimTrailingSilence: false);
 
-            return SpatializeAndPackageMonoStems(state, raw, sr, resSup);
+            return SpatializeAndPackageMonoStems(state, raw, sr, resSup,
+                trimTrailingSilenceOverride: false, maxTotalFrames: totalSamples);
         }
 
         private static IReadOnlyList<RenderedStem> RenderComponentPhenomenonStems(PhysSESceneState state)
@@ -1182,9 +1212,13 @@ namespace PhysSE.Core
             int seed = state.Simulation.Seed;
             var raw = new List<RawStemBuffer>();
 
+            bool isSingleShot = state.Phenomenon == PhenomenonId.SpringRatchet
+                && ResolveEffectiveMode(state) == SynthesisMode.Single;
+            bool shouldTrim = isSingleShot && state.Export.TrimSilence;
+
             void AddMono(string name, float[] buf)
             {
-                var st = StemPackaging.ExtractTrimmedMonoStem(name, buf, sr, trimTrailingSilence: state.Export.TrimSilence);
+                var st = StemPackaging.ExtractTrimmedMonoStem(name, buf, sr, trimTrailingSilence: shouldTrim);
                 if (st != null) raw.Add(st);
             }
 
@@ -1277,7 +1311,8 @@ namespace PhysSE.Core
                 return new List<RenderedStem> { new RenderedStem(GetPhenomenonSnakeCase(state.Phenomenon), 0f, 0f, single, 0) };
             }
 
-            return SpatializeAndPackageMonoStems(state, raw, sr, resSup);
+            return SpatializeAndPackageMonoStems(state, raw, sr, resSup,
+                trimTrailingSilenceOverride: shouldTrim, maxTotalFrames: isSingleShot ? 0 : n);
         }
 
         private static IReadOnlyList<RenderedStem> RenderContactFluidStems(PhysSESceneState state)
@@ -1465,7 +1500,9 @@ namespace PhysSE.Core
             List<RawStemBuffer> monoStems,
             int sr,
             float resSup,
-            SimulationTimeline timeline = null)
+            SimulationTimeline timeline = null,
+            bool? trimTrailingSilenceOverride = null,
+            int maxTotalFrames = 0)
         {
             if (monoStems == null || monoStems.Count == 0)
                 return new List<RenderedStem>();
@@ -1475,6 +1512,7 @@ namespace PhysSE.Core
             bool hasCavity = state.Cavity != null && state.Cavity.LengthM > CavityResonator.BypassLengthThresholdM;
             int cavityPad = hasCavity ? (int)Math.Ceiling(CavityResonator.EstimateTailSec(state.Cavity, resSup) * sr) : 0;
 
+            bool shouldTrim = trimTrailingSilenceOverride ?? state.Export.TrimSilence;
             var processed = new List<RawStemBuffer>(monoStems.Count);
             for (int i = 0; i < monoStems.Count; i++)
             {
@@ -1495,10 +1533,18 @@ namespace PhysSE.Core
 
                 float[] spatial = RoomAcousticsProcessor.ProcessToOutputChannels(
                     dry, sr, sourcePos, state.Microphone, state.Room, forceMonoDry, out int outChannels);
-                float[] trimmed = state.Export.TrimSilence
+                float[] trimmed = shouldTrim
                     ? StemPackaging.TrimTrailingSilence(spatial, outChannels, sr)
                     : spatial;
                 if (trimmed.Length == 0) continue;
+
+                if (maxTotalFrames > 0)
+                {
+                    int startFrame = Math.Max(0, (int)Math.Round(st.StartOffsetSec * sr));
+                    int allowedFrames = Math.Max(1, maxTotalFrames - startFrame);
+                    if (trimmed.Length > allowedFrames * outChannels)
+                        Array.Resize(ref trimmed, allowedFrames * outChannels);
+                }
 
                 processed.Add(new RawStemBuffer
                 {

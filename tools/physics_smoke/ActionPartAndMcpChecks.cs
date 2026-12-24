@@ -12,6 +12,7 @@ internal static class ActionPartAndMcpChecks
     {
         CheckCatalogIntegrityAndLabels();
         CheckAll17PartsRenderCleanly();
+        CheckIndependentActionTiming();
         CheckZeroBiasAcrossCatalogAndMcpDefinitions();
         CheckMcpThreePatternsEndToEnd();
         CheckVegetableChopStemSync();
@@ -63,6 +64,47 @@ internal static class ActionPartAndMcpChecks
         var woodRender = PhysSEEngine.RenderRecipe(woodComposed.Recipe);
         Check(!steelRender.Samples.SequenceEqual(woodRender.Samples),
             "Material change must alter synthesized waveform for action parts.");
+    }
+
+    private static void CheckIndependentActionTiming()
+    {
+        foreach (var def in ActionPartCatalog.All)
+        {
+            var placement = new ActionPartPlacement { PartId = def.Id, DurationSec = 0.65f, ForceScale = 0.4f };
+            var weak = ActionPartCatalog.ComposeRecipe(null, new[] { placement }).Recipe;
+            placement.ForceScale = 1.8f;
+            var strong = ActionPartCatalog.ComposeRecipe(null, new[] { placement }).Recipe;
+            Check(!weak.TrimSilence && !strong.TrimSilence && weak.DurationSec == strong.DurationSec &&
+                weak.Layers.Select(l => (l.TimeSec, l.DurationSec)).SequenceEqual(
+                    strong.Layers.Select(l => (l.TimeSec, l.DurationSec))) &&
+                Math.Abs(weak.Layers.Max(l => l.TimeSec + l.DurationSec) - 0.65f) < 0.00001f,
+                $"{def.Id}: composition must preserve requested timing across forces.");
+        }
+
+        foreach (string id in new[] { "slide_rail", "gear_turn" })
+        {
+            var def = ActionPartCatalog.FindById(id);
+            var state = ScenePresetLibrary.Presets[0].Factory();
+            state.CompoundAction = new CompoundActionParams { TempoScale = 1f, ForceScale = 0.4f };
+            var soft = PhysSEEngine.Render(def.BuildStandaloneSceneState(state));
+            state.CompoundAction.ForceScale = 1.8f;
+            var loud = PhysSEEngine.Render(def.BuildStandaloneSceneState(state));
+            Check(soft.Samples.Length == loud.Samples.Length &&
+                Math.Abs(soft.DurationSec - loud.DurationSec) <= 0.001f,
+                $"{id}: force changed rendered length.");
+            double delta = 0, energy = 0;
+            for (int i = 0; i < soft.Samples.Length; i++)
+            {
+                double diff = loud.Samples[i] - soft.Samples[i];
+                delta += diff * diff;
+                energy += soft.Samples[i] * soft.Samples[i];
+            }
+            Check(energy > 0 && delta > energy * 0.0001, $"{id}: force must change waveform by over 1% RMS.");
+            var shortRender = PhysSEEngine.Render(def.BuildStandaloneSceneState(state, durationSec: 0.20f));
+            var longRender = PhysSEEngine.Render(def.BuildStandaloneSceneState(state, durationSec: 0.65f));
+            Check(longRender.DurationSec > shortRender.DurationSec + 0.30f,
+                $"{id}: independent duration did not extend rendered audio.");
+        }
     }
 
     private static void CheckAll17PartsRenderCleanly()

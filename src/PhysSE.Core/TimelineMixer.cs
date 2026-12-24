@@ -194,7 +194,7 @@ namespace PhysSE.Core
             var fileCache = new Dictionary<string, TimelineSourceData>(StringComparer.OrdinalIgnoreCase);
 
             // 1. 全イベントリストを展開（明示イベント + 離散散布トラック）、DenseBed トラックは別途抽出
-            var expanded = new List<(TimelineEventSpec ev, string trackId)>();
+            var expanded = new List<(TimelineEventSpec ev, string trackId, float poissonRate)>();
             var denseBedTracks = new List<(TimelineScatterTrackSpec tr, int index)>();
 
             if (spec.Events != null)
@@ -202,7 +202,7 @@ namespace PhysSE.Core
                 for (int i = 0; i < spec.Events.Count; i++)
                 {
                     if (spec.Events[i] != null)
-                        expanded.Add((spec.Events[i], "events"));
+                        expanded.Add((spec.Events[i], "events", 0f));
                 }
             }
 
@@ -242,7 +242,7 @@ namespace PhysSE.Core
                 TimelineSourceData src = ResolveSource(ev.Source, spec.Sources, fileCache);
                 if (src == null || src.Samples.Length == 0) continue;
 
-                if (!TryPlanEvent(ev, trackId, i, src, sr, criticalDistM, out PlannedEvent p))
+                if (!TryPlanEvent(ev, trackId, i, src, sr, criticalDistM, expanded[i].poissonRate, out PlannedEvent p))
                     continue;
 
                 float endSec = p.StartTimeSec + p.DurationSec + Math.Abs(p.ItdSec);
@@ -353,7 +353,7 @@ namespace PhysSE.Core
             TimelineScatterTrackSpec tr,
             int trackIndex,
             ref FastDeterministicRng rng,
-            List<(TimelineEventSpec ev, string trackId)> output)
+            List<(TimelineEventSpec ev, string trackId, float poissonRate)> output)
         {
             string trackId = string.IsNullOrWhiteSpace(tr.Id) ? $"scatter_{trackIndex}" : tr.Id;
             float startSec = Math.Max(0f, tr.StartSec);
@@ -368,7 +368,7 @@ namespace PhysSE.Core
                 for (float t = startSec; t < endSec && emitted < maxEvents; t += step)
                 {
                     float jittered = MathEx.Clamp(t + rng.Range(-jitter, jitter), startSec, Math.Max(startSec, endSec - 0.005f));
-                    output.Add((CreateScatteredEvent(tr, trackId, emitted, jittered, ref rng), trackId));
+                    output.Add((CreateScatteredEvent(tr, trackId, emitted, jittered, ref rng), trackId, 0f));
                     emitted++;
                 }
                 return;
@@ -396,7 +396,7 @@ namespace PhysSE.Core
                     if (rng.NextFloat() > acceptProb) continue;
                 }
 
-                output.Add((CreateScatteredEvent(tr, trackId, emitted, (float)curT, ref rng), trackId));
+                output.Add((CreateScatteredEvent(tr, trackId, emitted, (float)curT, ref rng), trackId, tr.Mode == TimelineScatterMode.Poisson ? baseRate : 0f));
                 emitted++;
             }
         }
@@ -524,6 +524,7 @@ namespace PhysSE.Core
             TimelineSourceData src,
             int targetSampleRate,
             float criticalDistanceM,
+            float poissonRate,
             out PlannedEvent planned)
         {
             planned = default;
@@ -615,7 +616,13 @@ namespace PhysSE.Core
             }
 
             float totalGainDb = ev.GainDb + distGainDb;
-            float gainLinear = Math.Abs(totalGainDb) > 0.01f ? MathEx.DbToLinear(totalGainDb) : 1.0f;
+            float durationSec = (float)((double)outFrames / targetSampleRate);
+            // Independent arrivals add in power. Preserve the first four voices' worth of energy.
+            float expectedOverlap = poissonRate * durationSec;
+            if (expectedOverlap > 4f)
+                totalGainDb += MathEx.LinearToDb((float)Math.Sqrt(4f / expectedOverlap));
+
+            float gainLinear = expectedOverlap > 4f || Math.Abs(totalGainDb) > 0.01f ? MathEx.DbToLinear(totalGainDb) : 1.0f;
 
             float defaultItdMax = has3DSpatial ? 0.00065f : 0.00035f;
             float itdSec = ev.ItdMs.HasValue
@@ -649,7 +656,7 @@ namespace PhysSE.Core
                 OutFrames = outFrames,
                 EffectiveRate = effectiveRate,
                 StartTimeSec = Math.Max(0f, ev.TimeSec),
-                DurationSec = (float)((double)outFrames / targetSampleRate),
+                DurationSec = durationSec,
                 EffectiveGainDb = totalGainDb,
                 GainLinear = gainLinear,
                 PitchScale = pitch,

@@ -344,6 +344,7 @@ namespace PhysSE.McpServer
                     placement.ShapeA,
                     placement.ShapeB,
                     placement.TempoScale,
+                    placement.DurationSec,
                     placement.ForceScale,
                     placement.Tightness,
                     OffsetSec = Math.Max(0f, placement.TimeSec),
@@ -1585,7 +1586,7 @@ namespace PhysSE.McpServer
         private static readonly HashSet<string> ActionPartPlacementKeys = new(StringComparer.OrdinalIgnoreCase)
         {
             "partId", "timeSec", "gain", "pan", "materialA", "shapeA", "materialB", "shapeB",
-            "tempoScale", "forceScale", "tightness", "layerOverrides"
+            "tempoScale", "durationSec", "forceScale", "tightness", "layerOverrides"
         };
 
         private static readonly HashSet<string> ActionPartLayerOverrideKeys = BuildActionPartLayerOverrideKeys();
@@ -1619,6 +1620,9 @@ namespace PhysSE.McpServer
 
             var placement = new ActionPartPlacement { PartId = part.Id };
             placement.TimeSec = OptionalRange(item, "timeSec", prefix, placement.TimeSec, 0f, 30f);
+            placement.DurationSec = OptionalRange(item, "durationSec", prefix, 0f, 0f, 5f);
+            if (placement.DurationSec > 0f && placement.DurationSec < 0.05f)
+                throw new ArgumentException($"'{prefix}.durationSec' must be 0 or between 0.05 and 5.0 seconds.");
             placement.Gain = OptionalRange(item, "gain", prefix, placement.Gain, 0f, 3f);
             placement.Pan = OptionalRange(item, "pan", prefix, placement.Pan, -1f, 1f);
             placement.TempoScale = OptionalRange(item, "tempoScale", prefix, placement.TempoScale, 0.25f, 4f);

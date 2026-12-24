@@ -82,6 +82,7 @@ namespace PhysSE.Core
         public ShapeKind ShapeB = ShapeKind.Box;
         public float TempoScale = 1.0f;
         public float ForceScale = 1.0f;
+        public float DurationSec = 0f;
         public float Tightness = 0.5f;
         public List<ActionPartLayerOverride> LayerOverrides = new List<ActionPartLayerOverride>();
     }
@@ -112,6 +113,7 @@ namespace PhysSE.Core
         private readonly Func<MaterialId, ShapeKind, MaterialId, ShapeKind, float, float, float, List<AtomicLayer>> _layerFactory;
 
         public string Id { get; }
+        public float DefaultDurationSec { get; }
         public ActionPartCategory Category { get; }
         public string DisplayNameJa { get; }
         public string DisplayNameEn { get; }
@@ -137,6 +139,16 @@ namespace PhysSE.Core
             VisualKind = visualKind;
             AllowDirectManipulation = allowDirectManipulation;
             _layerFactory = layerFactory ?? throw new ArgumentNullException(nameof(layerFactory));
+            DefaultDurationSec = ActionSpan(BuildLayers());
+        }
+
+        internal static float ActionSpan(List<AtomicLayer> layers)
+        {
+            float end = 0f;
+            foreach (var layer in layers)
+                if (layer != null)
+                    end = Math.Max(end, Math.Max(0f, layer.TimeSec) + Math.Max(0.005f, layer.DurationSec));
+            return end;
         }
 
         public List<AtomicLayer> BuildLayers(
@@ -146,16 +158,34 @@ namespace PhysSE.Core
             ShapeKind shapeB = ShapeKind.Box,
             float tempoScale = 1.0f,
             float forceScale = 1.0f,
-            float tightness = 0.5f)
+            float tightness = 0.5f,
+            float durationSec = 0f)
         {
             float tempo = MathEx.Clamp(MathEx.Sanitize(tempoScale, 1.0f), 0.25f, 4.0f);
             float force = MathEx.Clamp(MathEx.Sanitize(forceScale, 1.0f), 0.2f, 2.5f);
             float tight = MathEx.Clamp01(MathEx.Sanitize(tightness, 0.5f));
             List<AtomicLayer> layers = _layerFactory(matA, shapeA, matB, shapeB, tempo, force, tight);
-            return layers ?? new List<AtomicLayer>();
+            if (layers == null) return new List<AtomicLayer>();
+            if (durationSec > 0f)
+            {
+                float span = ActionSpan(layers);
+                if (span <= 0f) return layers;
+                float target = MathEx.Clamp(durationSec, 0.05f, 5f) / tempo;
+                float scale = target / span;
+                foreach (var layer in layers)
+                {
+                    if (layer == null) continue;
+                    layer.TimeSec = MathEx.Clamp(layer.TimeSec * scale, 0f, target - 0.005f);
+                    layer.DurationSec = Math.Max(0.005f, layer.DurationSec * scale);
+                }
+            }
+            return layers;
         }
 
         public PhysSESceneState BuildStandaloneSceneState(PhysSESceneState baseState)
+            => BuildStandaloneSceneState(baseState, 0f);
+
+        public PhysSESceneState BuildStandaloneSceneState(PhysSESceneState baseState, float durationSec = 0f)
         {
             PhysSESceneState state = baseState != null
                 ? baseState.Clone()
@@ -173,20 +203,17 @@ namespace PhysSE.Core
             int sr = state.Export != null ? MathEx.Clamp(state.Export.SampleRate, 22050, 96000) : 48000;
             int seed = state.Simulation != null ? state.Simulation.Seed : 1024;
 
-            List<AtomicLayer> layers = BuildLayers(matA, shapeA, matB, shapeB, tempo, force, tight);
-            float maxEnd = 0.25f;
-            for (int i = 0; i < layers.Count; i++)
-            {
-                if (layers[i] == null) continue;
-                float end = Math.Max(0f, layers[i].TimeSec) + Math.Max(0.05f, layers[i].DurationSec);
-                if (end > maxEnd) maxEnd = end;
-            }
+            List<AtomicLayer> layers = BuildLayers(matA, shapeA, matB, shapeB, tempo, force, tight, durationSec);
+            float maxEnd = ActionSpan(layers);
 
             state.PresetName = DisplayNameJa;
             state.SynthesisMode = SynthesisMode.Compound;
             state.Phenomenon = PhenomenonId.AtomicRecipe;
             state.Simulation.EnableAmbientScatter = false;
             state.Simulation.DurationSec = MathEx.Clamp(maxEnd + 0.18f, 0.25f, 8.0f);
+            // Render copies the export trim setting onto the recipe.
+            if (state.Export == null) state.Export = new ExportSettings();
+            state.Export.TrimSilence = false;
             state.CompoundAction = new CompoundActionParams
             {
                 ActionType = CompoundActionKind.Custom,
@@ -199,7 +226,7 @@ namespace PhysSE.Core
                 Name = Id,
                 SampleRate = sr,
                 Channels = forceMonoDry ? 1 : 2,
-                DurationSec = 0f,
+                DurationSec = MathEx.Clamp(maxEnd + 0.16f, 0.20f, 10.0f),
                 TempoScale = 1.0f,
                 PitchScale = 1.0f,
                 Seed = seed,
@@ -208,7 +235,7 @@ namespace PhysSE.Core
                 ReverbRt60Sec = 0.25f,
                 AutoNormalize = true,
                 TargetPeakDb = -1.5f,
-                TrimSilence = true,
+                TrimSilence = false,
                 Cavity = new CavityParams(),
                 Layers = layers
             };
@@ -391,7 +418,8 @@ namespace PhysSE.Core
                 placement.ShapeB,
                 placement.TempoScale,
                 placement.ForceScale,
-                placement.Tightness);
+                placement.Tightness,
+                placement.DurationSec);
 
             Dictionary<int, ActionPartLayerOverride> overrideMap = null;
             if (placement.LayerOverrides != null && placement.LayerOverrides.Count > 0)
@@ -490,6 +518,16 @@ namespace PhysSE.Core
                 }
             }
 
+            if (result.PartRanges.Count > 0)
+            {
+                recipe.TrimSilence = false;
+                if (recipe.DurationSec <= 0.02f)
+                {
+                    float tempo = MathEx.Clamp(MathEx.Sanitize(recipe.TempoScale, 1f), 0.25f, 4f);
+                    float end = ActionPartDefinition.ActionSpan(recipe.Layers) / tempo;
+                    recipe.DurationSec = MathEx.Clamp(end + 0.16f, 0.20f, 30f);
+                }
+            }
             return result;
         }
 
@@ -564,7 +602,7 @@ namespace PhysSE.Core
                     (matA, shapeA, matB, shapeB, tempo, force, tight) =>
                     {
                         float dur = MathEx.Clamp(0.18f / tempo, 0.06f, 0.70f);
-                        float spd = MathEx.Clamp(1.8f * force * tempo, 0.5f, 10.0f);
+                        float spd = MathEx.Clamp(1.8f * tempo, 0.5f, 10.0f);
                         return new List<AtomicLayer>
                         {
                             new AtomicLayer
@@ -577,7 +615,7 @@ namespace PhysSE.Core
                                 ShapeA = shapeA, ShapeB = shapeB,
                                 SizeAMm = 80f, SizeBMm = 240f,
                                 SpeedMs = spd * 0.75f, SpeedEndMs = spd * 1.25f,
-                                NormalLoad = MathEx.Lerp(0.42f, 0.88f, tight),
+                                NormalLoad = MathEx.Clamp01(MathEx.Lerp(0.42f, 0.88f, tight) * force),
                                 Roughness = MathEx.Lerp(0.24f, 0.48f, tight),
                                 Resonance = 0.22f,
                                 Pan = -0.04f
@@ -592,7 +630,7 @@ namespace PhysSE.Core
                                 ShapeA = shapeA, ShapeB = shapeB,
                                 SizeAMm = 85f, SizeBMm = 240f,
                                 SpeedMs = spd * 0.70f, SpeedEndMs = spd * 1.15f,
-                                NormalLoad = MathEx.Lerp(0.40f, 0.82f, tight),
+                                NormalLoad = MathEx.Clamp01(MathEx.Lerp(0.40f, 0.82f, tight) * force),
                                 Roughness = MathEx.Lerp(0.28f, 0.54f, tight),
                                 Resonance = 0.18f,
                                 Pan = 0.04f
@@ -611,7 +649,7 @@ namespace PhysSE.Core
                     (matA, shapeA, matB, shapeB, tempo, force, tight) =>
                     {
                         float dur = MathEx.Clamp(0.16f / tempo, 0.05f, 0.60f);
-                        float spd = MathEx.Clamp(1.6f * force * tempo, 0.45f, 9.0f);
+                        float spd = MathEx.Clamp(1.6f * tempo, 0.45f, 9.0f);
                         return new List<AtomicLayer>
                         {
                             new AtomicLayer
@@ -624,7 +662,7 @@ namespace PhysSE.Core
                                 ShapeA = shapeA, ShapeB = shapeB,
                                 SizeAMm = 95f, SizeBMm = 160f,
                                 SpeedMs = spd * 0.65f, SpeedEndMs = spd * 1.25f,
-                                NormalLoad = MathEx.Lerp(0.45f, 0.85f, tight),
+                                NormalLoad = MathEx.Clamp01(MathEx.Lerp(0.45f, 0.85f, tight) * force),
                                 Roughness = 0.34f,
                                 Resonance = 0.24f,
                                 Pan = -0.03f
@@ -639,7 +677,7 @@ namespace PhysSE.Core
                                 ShapeA = shapeA, ShapeB = shapeB,
                                 SizeAMm = 95f, SizeBMm = 165f,
                                 SpeedMs = spd * 0.72f, SpeedEndMs = spd * 1.30f,
-                                NormalLoad = MathEx.Lerp(0.48f, 0.86f, tight),
+                                NormalLoad = MathEx.Clamp01(MathEx.Lerp(0.48f, 0.86f, tight) * force),
                                 Roughness = 0.28f,
                                 Resonance = 0.22f,
                                 Pan = 0.02f
@@ -672,7 +710,7 @@ namespace PhysSE.Core
                     (matA, shapeA, matB, shapeB, tempo, force, tight) =>
                     {
                         float strokeDur = MathEx.Clamp(0.11f / tempo, 0.045f, 0.45f);
-                        float spd = MathEx.Clamp(2.8f * force * tempo, 0.8f, 11.0f);
+                        float spd = MathEx.Clamp(2.8f * tempo, 0.8f, 11.0f);
                         return new List<AtomicLayer>
                         {
                             new AtomicLayer
@@ -685,7 +723,7 @@ namespace PhysSE.Core
                                 ShapeA = shapeA, ShapeB = shapeB,
                                 SizeAMm = 75f, SizeBMm = 220f,
                                 SpeedMs = spd * 0.8f, SpeedEndMs = spd * 1.35f,
-                                NormalLoad = MathEx.Lerp(0.55f, 0.90f, tight),
+                                NormalLoad = MathEx.Clamp01(MathEx.Lerp(0.55f, 0.90f, tight) * force),
                                 Roughness = 0.32f,
                                 Resonance = 0.20f,
                                 Pan = -0.02f
@@ -840,7 +878,7 @@ namespace PhysSE.Core
                                 MaterialA = matA, MaterialB = matB,
                                 ShapeA = ShapeKind.Cylinder, ShapeB = shapeB,
                                 SizeAMm = 12f, SizeBMm = 65f,
-                                SpeedMs = MathEx.Clamp(2.2f * force, 0.8f, 6.5f),
+                                SpeedMs = 2.2f,
                                 Q = 3.8f,
                                 Resonance = 0.18f,
                                 Pan = 0.0f
@@ -991,8 +1029,8 @@ namespace PhysSE.Core
                                 MaterialA = matA, MaterialB = matB,
                                 ShapeA = ShapeKind.Cylinder, ShapeB = shapeB,
                                 SizeAMm = 55f, SizeBMm = 160f,
-                                SpeedMs = MathEx.Clamp(1.8f * force, 0.5f, 6.5f),
-                                NormalLoad = MathEx.Lerp(0.38f, 0.78f, tight),
+                                SpeedMs = 1.8f,
+                                NormalLoad = MathEx.Clamp01(MathEx.Lerp(0.38f, 0.78f, tight) * force),
                                 Roughness = 0.32f,
                                 Resonance = 0.20f,
                                 Pan = 0.03f
@@ -1041,7 +1079,7 @@ namespace PhysSE.Core
                                 ShapeA = ShapeKind.Cylinder, ShapeB = shapeB,
                                 SizeAMm = 22f, SizeBMm = 140f,
                                 SpeedMs = 1.8f,
-                                SpeedEndMs = 3.8f * force,
+                                SpeedEndMs = 3.8f,
                                 Q = MathEx.Lerp(3.5f, 6.0f, tight),
                                 Resonance = 0.28f,
                                 Pan = 0.03f
@@ -1060,7 +1098,7 @@ namespace PhysSE.Core
                     (matA, shapeA, matB, shapeB, tempo, force, tight) =>
                     {
                         float dur = MathEx.Clamp(0.42f / tempo, 0.16f, 1.3f);
-                        float spd = MathEx.Clamp(1.1f * force * tempo, 0.35f, 5.0f);
+                        float spd = MathEx.Clamp(1.1f * tempo, 0.35f, 5.0f);
                         return new List<AtomicLayer>
                         {
                             new AtomicLayer
@@ -1073,7 +1111,7 @@ namespace PhysSE.Core
                                 ShapeA = ShapeKind.Cylinder, ShapeB = shapeB,
                                 SizeAMm = 36f, SizeBMm = 180f,
                                 SpeedMs = spd * 0.7f, SpeedEndMs = spd * 1.1f,
-                                NormalLoad = MathEx.Lerp(0.50f, 0.90f, tight),
+                                NormalLoad = MathEx.Clamp01(MathEx.Lerp(0.50f, 0.90f, tight) * force),
                                 Roughness = MathEx.Lerp(0.42f, 0.72f, tight),
                                 Unevenness = 0.35f,
                                 Resonance = 0.32f,
@@ -1130,7 +1168,7 @@ namespace PhysSE.Core
                             MaterialA = matA, MaterialB = matB,
                             ShapeA = ShapeKind.Cylinder, ShapeB = shapeB,
                             SizeAMm = 26f, SizeBMm = 180f,
-                            SpeedMs = MathEx.Clamp(4.5f * force, 1.2f, 12.0f),
+                            SpeedMs = 4.5f,
                             SpeedEndMs = 0.8f,
                             Q = MathEx.Lerp(4.2f, 7.8f, tight),
                             ModRateHz = 18f,
