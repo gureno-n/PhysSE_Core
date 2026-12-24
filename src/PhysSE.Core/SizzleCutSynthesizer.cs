@@ -32,6 +32,7 @@ namespace PhysSE.Core
             float crispness = MathEx.Clamp01(MathEx.Sanitize(p.Crispness, 0.65f));
             float popRateHz = MathEx.Clamp(MathEx.Sanitize(p.PopRateHz, 85f), 0f, 350f);
             int chopCount = MathEx.Clamp(p.ChopCount, 1, 16);
+            float tempo = MathEx.Clamp(MathEx.Sanitize(p.TempoScale, 1.0f), 0.35f, 3.0f);
 
             float sizzleMix = MathEx.Clamp01(MathEx.Sanitize(p.SizzleMix, 0f));
             float steamMix = MathEx.Clamp01(MathEx.Sanitize(p.SteamMix, 0f));
@@ -109,15 +110,18 @@ namespace PhysSE.Core
                 var chopSchedRng = new DeterministicRng(unchecked(seed ^ 0x51F4B2C3));
                 Span<float> chopTimes = stackalloc float[chopCount];
                 Span<float> sliceDurations = stackalloc float[chopCount];
-                float usableSec = Math.Max(0.20f, durationSec - 0.10f);
-                float spacing = chopCount > 1 ? (usableSec / chopCount) : 0f;
+                float targetSpacing = MathEx.Clamp(0.34f / tempo, 0.08f, 1.2f);
+                float maxUsable = Math.Max(0.12f, durationSec - 0.08f);
+                float spacing = chopCount > 1 ? Math.Min(targetSpacing, maxUsable / chopCount) : 0f;
+                float latestChop = Math.Max(0f, durationSec - 0.08f);
 
                 for (int c = 0; c < chopCount; c++)
                 {
-                    chopTimes[c] = chopCount == 1
+                    float scheduledTime = chopCount == 1
                         ? 0.02f
-                        : MathEx.Clamp(0.02f + c * spacing + chopSchedRng.Range(-spacing * 0.08f, spacing * 0.08f), 0.008f, Math.Max(0.01f, durationSec - 0.12f));
-                    sliceDurations[c] = MathEx.Clamp(0.048f * chopSchedRng.Range(0.82f, 1.18f), 0.024f, 0.095f);
+                        : 0.02f + c * spacing + chopSchedRng.Range(-spacing * 0.08f, spacing * 0.08f);
+                    chopTimes[c] = MathEx.Clamp(scheduledTime, Math.Min(0.008f, latestChop), latestChop);
+                    sliceDurations[c] = MathEx.Clamp(0.048f / tempo * chopSchedRng.Range(0.82f, 1.18f), 0.018f, 0.12f);
                 }
 
                 for (int c = 0; c < chopCount; c++)
@@ -179,12 +183,17 @@ namespace PhysSE.Core
             int len = Math.Min(buffer.Length - startIdx, Math.Max(4, (int)(decaySec * 6.5f * sr)));
             float ph = 0f;
             float w = 2f * (float)Math.PI * freqHz * invSr;
+            float lpAlpha = DspPrimitives.ComputeOnePoleAlpha(MathEx.Clamp(freqHz * 1.45f, 1800f, sr * 0.25f), sr);
+            float nLp = 0f;
             for (int i = 0; i < len; i++)
             {
                 float t = i * invSr;
                 float env = (float)Math.Exp(-t / decaySec);
+                int atk = Math.Max(4, (int)(0.00010f * sr));
+                if (i < atk) env *= (float)(i + 1) / atk;
                 // 気泡破裂の鋭い正圧スパイク＋高域リンギング
-                float s = ((float)Math.Sin(ph) * 0.55f + rng.NextGaussian() * 0.45f) * env * amp * 0.36f;
+                nLp += lpAlpha * (rng.NextGaussian() - nLp);
+                float s = ((float)Math.Sin(ph) * 0.55f + nLp * 0.45f) * env * amp * 0.36f;
                 ph += w;
                 if (MathEx.IsFinite(s)) buffer[startIdx + i] += s;
             }
@@ -263,7 +272,7 @@ namespace PhysSE.Core
             };
             float amp = (0.65f + 0.55f * intensity) * boardMix;
             // 繊維切断音と 1:1 で明瞭に「ザクッ・トン！」と聴こえる実物理まな板インパクト
-            var ev = new ImpactEvent(tSec, Vec3.Zero, Vec3.UnitY, 8.2f * amp, 0.3f, 2.85f * amp);
+            var ev = new ImpactEvent(tSec, Vec3.Zero, Vec3.UnitY, 8.2f * amp, 0.3f, 0.36f * amp);
             ModalSynthesizer.SynthesizeImpactPair(buffer, sr, ev, blade, board, (int)(rng.NextFloat() * 999999f) + 1, MathEx.Clamp01(Math.Max(resSup, 0.45f)));
 
             // 木製まな板の乾いた低中域コツン（広帯域フィルタ済みインパルス、サイン波なし）
@@ -275,7 +284,7 @@ namespace PhysSE.Core
             {
                 float t = i * invSr;
                 float env = (float)Math.Exp(-t / 0.011f);
-                float imp = t < 0.0006f ? (1.0f - t / 0.0006f) * 1.6f : 0f;
+                float imp = t < 0.0006f ? (float)Math.Sin(Math.PI * t / 0.0006f) * 1.4f : 0f;
                 float w = woodBp.ProcessBandPass(imp + rng.NextGaussian() * 0.45f * env) * env * 0.58f * amp;
                 if (MathEx.IsFinite(w)) buffer[startIdx + i] += w;
             }

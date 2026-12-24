@@ -286,6 +286,7 @@ namespace PhysSE.Core
         public float Crispness = 0.65f;
         public float PopRateHz = 85f;
         public int ChopCount = 3;
+        public float TempoScale = 1.0f;
         public float SizzleMix = 0f;
         public float SteamMix = 0f;
         public float CutMix = 1.0f;
@@ -299,6 +300,7 @@ namespace PhysSE.Core
                 Crispness = Crispness,
                 PopRateHz = PopRateHz,
                 ChopCount = ChopCount,
+                TempoScale = TempoScale,
                 SizzleMix = SizzleMix,
                 SteamMix = SteamMix,
                 CutMix = CutMix,
@@ -342,6 +344,7 @@ namespace PhysSE.Core
         public float TempoScale = 1.0f;
         public float ForceScale = 1.0f;
         public float Tightness = 0.5f;
+        public int RepeatCount = 0; // 0 = preset default, 1–10 = explicit repeat count
         public List<CompoundActionStep> Steps = new List<CompoundActionStep>();
 
         public CompoundActionParams Clone()
@@ -352,6 +355,7 @@ namespace PhysSE.Core
                 TempoScale = TempoScale,
                 ForceScale = ForceScale,
                 Tightness = Tightness,
+                RepeatCount = RepeatCount,
                 Steps = new List<CompoundActionStep>()
             };
             if (Steps != null)

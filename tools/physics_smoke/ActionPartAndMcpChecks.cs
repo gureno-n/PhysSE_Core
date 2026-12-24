@@ -178,6 +178,7 @@ internal static class ActionPartAndMcpChecks
             var locator = new PresetLocator(null);
             var handlers = new McpToolHandlers(locator, tempDir, tempDir);
             var server = new McpStdioServer(handlers);
+            CheckRepeatTempoAndMcpIcons(server);
             Check(McpStdioServer.GetServerVersion() == "0.6.0", "Phase 8 requires MCP server version 0.6.0.");
 
             // 0. initialize & tools/list
@@ -468,6 +469,75 @@ internal static class ActionPartAndMcpChecks
             "Expected null top-level physsePath when writePhysse is false.");
     }
 
+    private static void CheckRepeatTempoAndMcpIcons(McpStdioServer server)
+    {
+        var state = new PhysSESceneState
+        {
+            Phenomenon = PhenomenonId.CompoundAction,
+            Simulation = { DurationSec = 3.0f },
+            ContinuousDurationSec = 3.0f,
+            Export = { TrimSilence = false, SampleRate = 48000, UsagePreset = ExportUsagePreset.VRChatSpatialMonoDry }
+        };
+        var action = state.CompoundAction;
+        float Estimate(float tempo, int repeats)
+        {
+            action.TempoScale = tempo;
+            action.RepeatCount = repeats;
+            return CompoundActionSynthesizer.EstimateDurationSec(action);
+        }
+
+        float LastChopEnergy(float tempo)
+        {
+            var audio = PhysSEEngine.Render(state);
+            int rate = audio.SampleRate * audio.Channels;
+            float fourth = 0.02f + 3 * 0.34f / tempo;
+            int last = Array.FindLastIndex(audio.Samples, s => Math.Abs(s) > 0.01f);
+            Check(audio.Samples.Skip((int)((fourth - 0.04f) * rate)).Take((int)(0.12f * rate))
+                .Any(s => Math.Abs(s) > 0.01f), $"Missing fourth chop at tempo {tempo}.");
+            return (float)last / rate;
+        }
+
+        action.ActionType = CompoundActionKind.VegetableChop;
+        float normal = Estimate(1f, 4);
+        float normalEnd = LastChopEnergy(1f);
+        float fast = Estimate(2f, 4);
+        float fastEnd = LastChopEnergy(2f);
+        Check(normal > 0 && Math.Abs(fast / normal - 0.5f) < 0.05f,
+            $"VegetableChop tempo estimates: {normal}s vs {fast}s.");
+        Check(normalEnd - fastEnd > 0.3f, $"VegetableChop last energy: {normalEnd}s vs {fastEnd}s.");
+
+        float CheckChops(int count)
+        {
+            float duration = Estimate(1f, count);
+            var audio = PhysSEEngine.Render(state);
+            AssertAudioHealthy(audio.Samples, audio.Channels, $"VegetableChop x{count}");
+            return duration;
+        }
+        float two = CheckChops(2);
+        float six = CheckChops(6);
+        Check(six > 2 * two, $"VegetableChop repeat estimates: {two}s vs {six}s.");
+
+        action.ActionType = CompoundActionKind.PageFlip;
+        float one = Estimate(1f, 1);
+        float four = Estimate(1f, 4);
+        float fastFour = Estimate(2f, 4);
+        Check(one > 0 && four > 2 * one && Math.Abs(fastFour / four - 0.5f) < 0.05f,
+            $"PageFlip estimates: one={one}s, four={four}s, fast four={fastFour}s.");
+
+        using var init = SendRpc(server, new { jsonrpc = "2.0", id = 1001, method = "initialize",
+            @params = new { protocolVersion = "2024-11-05" } });
+        var icons = init.RootElement.GetProperty("result").GetProperty("serverInfo").GetProperty("icons");
+        Check(icons.ValueKind == JsonValueKind.Array && icons.GetArrayLength() > 0, "Missing MCP icons.");
+        var icon = icons[0];
+        const string prefix = "data:image/png;base64,";
+        string src = icon.GetProperty("src").GetString() ?? "";
+        Check(icon.GetProperty("mimeType").GetString() == "image/png" &&
+            src.StartsWith(prefix, StringComparison.Ordinal) &&
+            Convert.FromBase64String(src.Substring(prefix.Length)).Length > 0 &&
+            icon.GetProperty("sizes").EnumerateArray().Any(size => size.GetString() == "64x64"),
+            "Expected a base64 PNG MCP icon with size 64x64.");
+    }
+
     private static void CheckVegetableChopStemSync()
     {
         var state = new PhysSESceneState
@@ -552,11 +622,12 @@ internal static class ActionPartAndMcpChecks
         }
 
         // Center each window on its nominal cut so jitter cannot split an event across windows.
-        int interval = single.Samples.Length / 4;
+        int interval = (int)Math.Round(Math.Min(0.34f, Math.Max(0.12f, single.DurationSec - 0.08f) / 4f) * rate);
         for (int cut = 0; cut < 4; cut++)
         {
-            int start = Math.Max(0, cut * interval - interval / 2);
-            int end = Math.Min(Math.Min(single.Samples.Length, mix.Length), cut * interval + interval / 2);
+            int center = (int)Math.Round(0.02f * rate) + cut * interval;
+            int start = Math.Max(0, center - interval / 2);
+            int end = Math.Min(Math.Min(single.Samples.Length, mix.Length), center + interval / 2);
             int original = RmsPeakFrame(single.Samples, start, end, cut);
             int expanded = RmsPeakFrame(mix, start, end, cut);
             int lag = CorrelationPeakLag(start, end);

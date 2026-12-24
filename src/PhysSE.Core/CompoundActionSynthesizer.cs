@@ -31,12 +31,22 @@ namespace PhysSE.Core
                 return MathEx.Clamp(maxEnd, 0.3f, 20.0f);
             }
 
+            if (p.ActionType == CompoundActionKind.PageFlip)
+            {
+                int flips = p.RepeatCount > 0 ? MathEx.Clamp(p.RepeatCount, 1, 10) : 2;
+                return MathEx.Clamp((flips * 0.52f + 0.14f) / tempo, 0.25f, 20.0f);
+            }
+
+            if (p.ActionType == CompoundActionKind.VegetableChop)
+            {
+                int chops = p.RepeatCount > 0 ? MathEx.Clamp(p.RepeatCount, 1, 10) : 4;
+                return MathEx.Clamp((chops * 0.36f + 0.14f) / tempo, 0.25f, 20.0f);
+            }
+
             float baseSec = p.ActionType switch
             {
                 CompoundActionKind.KeyUnlock => 1.05f,
                 CompoundActionKind.DoorOpenClose => 1.85f,
-                CompoundActionKind.PageFlip => 1.15f,
-                CompoundActionKind.VegetableChop => 1.45f,
                 CompoundActionKind.FishSizzle => 2.50f,
                 CompoundActionKind.GunCocking => 0.78f,
                 CompoundActionKind.GunReload => 1.50f,
@@ -92,7 +102,7 @@ namespace PhysSE.Core
                         ThicknessMm = 0.12f,
                         Stiffness = MathEx.Lerp(0.45f, 0.72f, tightness),
                         GestureSpeed = tempo,
-                        EventCount = 2,
+                        EventCount = p.RepeatCount > 0 ? MathEx.Clamp(p.RepeatCount, 1, 10) : 2,
                         FrictionMix = 0.95f,
                         SnapMix = 1.0f,
                         FlutterMix = 0.90f
@@ -105,7 +115,8 @@ namespace PhysSE.Core
                     {
                         Intensity = MathEx.Clamp01(0.68f * force),
                         Crispness = MathEx.Lerp(0.55f, 0.88f, tightness),
-                        ChopCount = 4,
+                        ChopCount = p.RepeatCount > 0 ? MathEx.Clamp(p.RepeatCount, 1, 10) : 4,
+                        TempoScale = tempo,
                         CutMix = 1.0f,
                         BoardImpactMix = 0.92f,
                         SizzleMix = 0f,
@@ -495,31 +506,33 @@ namespace PhysSE.Core
 
                 case CompoundActionKind.PageFlip:
                 {
+                    int flips = p.RepeatCount > 0 ? MathEx.Clamp(p.RepeatCount, 1, 10) : 2;
                     float stiffness = MathEx.Lerp(0.45f, 0.72f, tightness);
                     float[] bFric = new float[n];
-                    PaperSheetSynthesizer.Synthesize(bFric, sr, new PaperSheetParams { ThicknessMm = 0.12f, Stiffness = stiffness, GestureSpeed = tempo, EventCount = 2, FrictionMix = 0.95f, SnapMix = 0f, FlutterMix = 0f }, seed, resSup);
+                    PaperSheetSynthesizer.Synthesize(bFric, sr, new PaperSheetParams { ThicknessMm = 0.12f, Stiffness = stiffness, GestureSpeed = tempo, EventCount = flips, FrictionMix = 0.95f, SnapMix = 0f, FlutterMix = 0f }, seed, resSup);
                     AddRaw("1. Sheet Friction", bFric, force);
 
                     float[] bSnap = new float[n];
-                    PaperSheetSynthesizer.Synthesize(bSnap, sr, new PaperSheetParams { ThicknessMm = 0.12f, Stiffness = stiffness, GestureSpeed = tempo, EventCount = 2, FrictionMix = 0f, SnapMix = 1.0f, FlutterMix = 0f }, seed, resSup);
+                    PaperSheetSynthesizer.Synthesize(bSnap, sr, new PaperSheetParams { ThicknessMm = 0.12f, Stiffness = stiffness, GestureSpeed = tempo, EventCount = flips, FrictionMix = 0f, SnapMix = 1.0f, FlutterMix = 0f }, seed, resSup);
                     AddRaw("2. Sheet Snap", bSnap, force);
 
                     float[] bFlut = new float[n];
-                    PaperSheetSynthesizer.Synthesize(bFlut, sr, new PaperSheetParams { ThicknessMm = 0.12f, Stiffness = stiffness, GestureSpeed = tempo, EventCount = 2, FrictionMix = 0f, SnapMix = 0f, FlutterMix = 0.90f }, seed, resSup);
+                    PaperSheetSynthesizer.Synthesize(bFlut, sr, new PaperSheetParams { ThicknessMm = 0.12f, Stiffness = stiffness, GestureSpeed = tempo, EventCount = flips, FrictionMix = 0f, SnapMix = 0f, FlutterMix = 0.90f }, seed, resSup);
                     AddRaw("3. Sheet Flutter", bFlut, force);
                     return stems;
                 }
 
                 case CompoundActionKind.VegetableChop:
                 {
+                    int chops = p.RepeatCount > 0 ? MathEx.Clamp(p.RepeatCount, 1, 10) : 4;
                     float intensity = MathEx.Clamp01(0.68f * force);
                     float crisp = MathEx.Lerp(0.55f, 0.88f, tightness);
                     float[] bCut = new float[n];
-                    SizzleCutSynthesizer.Synthesize(bCut, sr, new SizzleCutParams { Intensity = intensity, Crispness = crisp, ChopCount = 4, CutMix = 1.0f, BoardImpactMix = 0f, SizzleMix = 0f, SteamMix = 0f }, seed, resSup);
+                    SizzleCutSynthesizer.Synthesize(bCut, sr, new SizzleCutParams { Intensity = intensity, Crispness = crisp, ChopCount = chops, TempoScale = tempo, CutMix = 1.0f, BoardImpactMix = 0f, SizzleMix = 0f, SteamMix = 0f }, seed, resSup);
                     AddRaw("1. Fiber Cut", bCut);
 
                     float[] bBoard = new float[n];
-                    SizzleCutSynthesizer.Synthesize(bBoard, sr, new SizzleCutParams { Intensity = intensity, Crispness = crisp, ChopCount = 4, CutMix = 0f, BoardImpactMix = 0.92f, SizzleMix = 0f, SteamMix = 0f }, seed, resSup);
+                    SizzleCutSynthesizer.Synthesize(bBoard, sr, new SizzleCutParams { Intensity = intensity, Crispness = crisp, ChopCount = chops, TempoScale = tempo, CutMix = 0f, BoardImpactMix = 0.92f, SizzleMix = 0f, SteamMix = 0f }, seed, resSup);
                     AddRaw("2. Board Impact", bBoard);
                     return stems;
                 }

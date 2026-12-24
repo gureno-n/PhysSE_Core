@@ -67,8 +67,9 @@ namespace PhysSE.Core
             {
                 // 各ページのノイズ生成量が次のページの開始時刻や長さに影響しないようにする。
                 var schedRng = new DeterministicRng(unchecked(seed ^ 0x2C74B5D3));
-                float usableSec = Math.Max(0.22f, durationSec - 0.08f);
-                float spacing = usableSec / flipCount;
+                float targetSpacing = MathEx.Clamp(0.48f / speed, 0.14f, 1.5f);
+                float maxUsable = Math.Max(0.18f, durationSec - 0.08f);
+                float spacing = Math.Min(targetSpacing, maxUsable / flipCount);
                 for (int e = 0; e < flipCount; e++)
                 {
                     float tStart = MathEx.Clamp(
