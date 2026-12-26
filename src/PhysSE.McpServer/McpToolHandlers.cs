@@ -1752,6 +1752,10 @@ namespace PhysSE.McpServer
                 ["durationSec"] = Math.Round(result.DurationSec, 4),
                 ["impactCount"] = compiled.Impacts.Count,
                 ["slideCount"] = compiled.Slides.Count,
+                ["fractureCount"] = compiled.Fractures.Count,
+                ["rollingCount"] = compiled.Rolls.Count,
+                ["rotaryRatchetCount"] = compiled.RotaryRatchets.Count,
+                ["elasticRingCount"] = compiled.ElasticRings.Count,
                 ["isSilent"] = isSilent,
                 ["clipped"] = clipped,
                 ["wasSoftLimited"] = result.WasSoftLimited

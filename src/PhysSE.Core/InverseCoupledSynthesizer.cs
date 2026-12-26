@@ -33,80 +33,147 @@ namespace PhysSE.Core
             float durationSec = MathEx.Clamp(MathEx.Sanitize(plan.EstimatedDurationSec, 0.25f), 0.25f, 20f);
             int totalSamples = Math.Max(64, (int)Math.Ceiling(durationSec * sr));
             bool forceMonoDry = spec.Export.UsagePreset == ExportUsagePreset.VRChatSpatialMonoDry;
-            var dryMono = new float[totalSamples];
-            for (int idx = 0; idx < plan.Impacts.Count; idx++)
+            bool useSpatialMixer = !forceMonoDry && spec.Microphone.StereoWidth > 0.02f && HasSpatialSpread(plan, out Vec3 repPos);
+            float[] output;
+            int channels;
+            if (!useSpatialMixer)
             {
-                var ev = plan.Impacts[idx];
-                if (ev.TimeSec >= durationSec) continue;
-                int seed = unchecked(spec.Seed + idx * 197 + 31);
-                var a = ev.Striker.EquivalentBody.Clone();
-                var b = ev.Receiver.EquivalentBody.Clone();
-                b.IsStatic = true;
-                float massRatio = MathEx.Clamp(ev.EffectiveMassKg / Math.Max(1e-5f, ev.Striker.MassKg), 0.05f, 1.2f);
-                float impulseScale = (float)Math.Pow(massRatio, 0.45) * (ev.IsElasticSnapRelease ? 0.95f : 0.65f);
-                // Counter the modal velocity floor continuously for small clearance contacts.
-                if (ev.NormalSpeedMs < 0.25f) impulseScale *= ev.NormalSpeedMs / 0.25f;
-                float tau = ContactTime(ev);
-                AddContactAndShell(dryMono, sr, ev, seed);
-                if (!ev.Striker.IsHollow && !ev.Receiver.IsHollow && Math.Min(a.Size, b.Size) >= 0.075f)
+                var dryMono = new float[totalSamples];
+                for (int idx = 0; idx < plan.Impacts.Count; idx++)
                 {
-                    var impactEv = new ImpactEvent(ev.TimeSec, ev.ContactPositionM, new Vec3(0f, 1f, 0f),
-                        ev.NormalSpeedMs, 0f, impulseScale * 0.35f);
-                    ModalSynthesizer.SynthesizeImpactPair(dryMono, sr, impactEv, a, b, seed,
-                        0.12f, MathEx.Clamp01(0.45f * ev.PreloadRatio));
+                    var ev = plan.Impacts[idx];
+                    if (ev.TimeSec >= durationSec) continue;
+                    int seed = unchecked(spec.Seed + idx * 197 + 31);
+                    SynthesizeImpactEvent(dryMono, sr, ev, seed);
                 }
-                if (ev.Receiver.IsHollow) Synthesize3DHollowEnclosure(dryMono, sr, ev, ev.Receiver, tau, 1f, seed);
-                if (ev.Striker.IsHollow) Synthesize3DHollowEnclosure(dryMono, sr, ev, ev.Striker, tau, 0.38f, seed + 1);
-                if (ev.HostEnclosure != null && ev.HostEnclosure.IsHollow
-                    && ev.HostEnclosure != ev.Receiver && ev.HostEnclosure != ev.Striker)
+                for (int idx = 0; idx < plan.Fractures.Count; idx++)
+                    if (plan.Fractures[idx].TimeSec < durationSec)
+                        SynthesizeFractureEvent(dryMono, sr, plan.Fractures[idx], unchecked(spec.Seed + idx * 401 + 109));
+                for (int idx = 0; idx < plan.Rolls.Count; idx++)
+                    if (plan.Rolls[idx].StartTimeSec < durationSec && plan.Rolls[idx].DurationSec > 0f)
+                        SynthesizeRollingEvent(dryMono, sr, plan.Rolls[idx], unchecked(spec.Seed + idx * 419 + 127));
+                for (int idx = 0; idx < plan.RotaryRatchets.Count; idx++)
+                    if (plan.RotaryRatchets[idx].StartTimeSec < durationSec)
+                        SynthesizeRotaryRatchetEvent(dryMono, sr, plan.RotaryRatchets[idx], unchecked(spec.Seed + idx * 431 + 149));
+                for (int idx = 0; idx < plan.ElasticRings.Count; idx++)
+                    if (plan.ElasticRings[idx].TimeSec < durationSec)
+                        SynthesizeElasticRingEvent(dryMono, sr, plan.ElasticRings[idx], unchecked(spec.Seed + idx * 443 + 167));
+                for (int idx = 0; idx < plan.Slides.Count; idx++)
                 {
-                    float z1 = ev.Receiver.DrivingPointImpedanceNsPerM;
-                    float z2 = ev.HostEnclosure.DrivingPointImpedanceNsPerM;
-                    float transmission = 2f * (float)Math.Sqrt(z1 * z2) / Math.Max(1e-5f, z1 + z2);
-                    Synthesize3DHollowEnclosure(dryMono, sr, ev, ev.HostEnclosure, tau, 0.24f * transmission, seed + 2);
+                    var sl = plan.Slides[idx];
+                    if (sl.StartTimeSec >= durationSec || sl.DurationSec <= 0f) continue;
+                    int seed = unchecked(spec.Seed + idx * 311 + 73);
+                    SynthesizeSlideEvent(dryMono, sr, sl, durationSec, seed);
                 }
-                SynthesizeSupportSurfaceRecoil(dryMono, sr, ev, tau);
+                for (int i = 0; i < plan.AirEvents.Count; i++) AddAir(dryMono, sr, plan.AirEvents[i], unchecked(spec.Seed + i * 137));
+                if (plan.DynamicCavities != null)
+                    foreach (var track in plan.DynamicCavities) ApplyDynamicCavity(dryMono, sr, track);
+                Sanitize(dryMono);
+                Vec3 monoRepPos = plan.Impacts.Count > 0 ? plan.Impacts[0].ContactPositionM : spec.Parts[0].PositionM;
+                output = RoomAcousticsProcessor.ProcessToOutputChannels(dryMono, sr, monoRepPos,
+                    spec.Microphone, spec.Room, forceMonoDry, out channels);
             }
-            for (int idx = 0; idx < plan.Slides.Count; idx++)
+            else
             {
-                var sl = plan.Slides[idx];
-                if (sl.StartTimeSec >= durationSec || sl.DurationSec <= 0f) continue;
-                int seed = unchecked(spec.Seed + idx * 311 + 73);
-                var a = sl.MovingPart.EquivalentBody.Clone();
-                var b = sl.GuidePart.EquivalentBody.Clone();
-                b.IsStatic = true;
-                if (sl.DurationSec >= 0.025f) AddSlideMotion(dryMono, sr, sl, seed);
-                int count = Math.Max(64, (int)(Math.Min(sl.DurationSec, durationSec) * sr));
-                var local = new float[count];
-                var friction = new FrictionEvent(0f, sl.DurationSec, sl.StartPositionM, sl.EndPositionM,
-                    Math.Max(0.05f, sl.PeakSpeedMs), Math.Max(0.05f, sl.PeakSpeedMs),
-                    MathEx.Clamp(sl.NormalForceN / 12f, 0.15f, 2.4f));
-                FrictionSynthesizer.SynthesizeFriction(local, sr, friction, a, b, seed, 0f, 0.58f);
-                float localPeak = 0f;
-                for (int i = 0; i < local.Length; i++) localPeak = Math.Max(localPeak, Math.Abs(local[i]));
-                // Calibrate the standalone friction signal before applying the velocity envelope.
-                float fricTargetPeak = MathEx.Clamp(0.026f
-                    * (float)Math.Pow(Math.Max(0.1f, sl.NormalForceN) / 14.0, 0.50)
-                    * (float)Math.Pow(Math.Max(0.03f, sl.PeakSpeedMs) / 0.60, 0.70), 0.002f, 0.14f);
-                float norm = localPeak > 1e-5f ? Math.Min(fricTargetPeak / localPeak, 1.5f) : 1f;
-                int start = Start(sl.StartTimeSec, sr, dryMono.Length);
-                for (int i = 0; i < count && start + i < dryMono.Length; i++)
+                var mixer = new RoomAcousticsProcessor.ContactEmissionMixer(sr, totalSamples, spec.Microphone, spec.Room,
+                    forceMonoDry: false, cavity: null, resonanceSuppression: 0f);
+                var scratch = new float[totalSamples];
+                void ApplyCavities(float[] target, int startSample, DerivedPartPhysics enclosureA, DerivedPartPhysics enclosureB)
                 {
-                    float u = i / Math.Max(1f, sl.DurationSec * sr);
-                    float speed = SlideSpeed(sl, u);
-                    local[i] *= norm * (float)Math.Sqrt(speed / Math.Max(0.05f, sl.PeakSpeedMs));
-                    dryMono[start + i] += local[i];
+                    if (plan.DynamicCavities == null) return;
+                    foreach (var track in plan.DynamicCavities)
+                        if (track != null && track.EnclosurePart != null
+                            && (track.EnclosurePart == enclosureA || track.EnclosurePart == enclosureB))
+                            ApplyDynamicCavity(target, sr, track, startSample);
                 }
-                if ((sl.MovingPart.IsHollow || sl.GuidePart.IsHollow) && sl.NormalForceN >= 2f)
-                    AddSoundboard(dryMono, sr, sl, seed);
+                void Flush(float startSec, Vec3 pos, DerivedPartPhysics enclosureA, DerivedPartPhysics enclosureB)
+                {
+                    int startSample = Start(startSec, sr, scratch.Length);
+                    ApplyCavities(scratch, startSample, enclosureA, enclosureB);
+                    Sanitize(scratch, startSample);
+                    mixer.MixAndClear(scratch, startSec, pos);
+                }
+                for (int idx = 0; idx < plan.Impacts.Count; idx++)
+                {
+                    var ev = plan.Impacts[idx];
+                    if (ev.TimeSec >= durationSec) continue;
+                    SynthesizeImpactEvent(scratch, sr, ev, unchecked(spec.Seed + idx * 197 + 31));
+                    Flush(ev.TimeSec, ev.ContactPositionM, ev.Receiver, ev.HostEnclosure);
+                }
+                for (int idx = 0; idx < plan.Fractures.Count; idx++)
+                {
+                    var frac = plan.Fractures[idx];
+                    if (frac.TimeSec >= durationSec) continue;
+                    SynthesizeFractureEvent(scratch, sr, frac, unchecked(spec.Seed + idx * 401 + 109));
+                    Flush(frac.TimeSec, frac.ContactPositionM, frac.Receiver, frac.HostEnclosure);
+                }
+                for (int idx = 0; idx < plan.Rolls.Count; idx++)
+                {
+                    var rl = plan.Rolls[idx];
+                    if (rl.StartTimeSec >= durationSec || rl.DurationSec <= 0f) continue;
+                    int seed = unchecked(spec.Seed + idx * 419 + 127);
+                    if (Vec3.Distance(rl.StartPositionM, rl.EndPositionM) > 0.08f && rl.DurationSec > 0.30f)
+                    {
+                        var local = new float[totalSamples];
+                        SynthesizeRollingEvent(local, sr, rl, seed);
+                        int first = Start(rl.StartTimeSec, sr, totalSamples);
+                        ApplyCavities(local, first, rl.SurfacePart, null);
+                        Sanitize(local, first);
+                        int stop = local.Length;
+                        while (stop > first && local[stop - 1] == 0f) stop--;
+                        int step = Math.Max(1, (int)Math.Round(0.25f * sr));
+                        // Centered Hann windows with a half-window step form a partition of unity.
+                        // Include the last center beyond the signal to preserve both boundaries.
+                        for (int center = first; center < stop + step; center += step)
+                        {
+                            int from = Math.Max(first, center - step);
+                            int to = Math.Min(stop, center + step);
+                            for (int i = from; i < to; i++)
+                            {
+                                float phase = (i - center) / (float)step;
+                                float weight = 0.5f + 0.5f * (float)Math.Cos(Pi * phase);
+                                scratch[i] = local[i] * weight;
+                            }
+                            float uChunk = MathEx.Clamp01((center - first) / (sr * rl.DurationSec));
+                            mixer.MixAndClear(scratch, from / (float)sr,
+                                Vec3.Lerp(rl.StartPositionM, rl.EndPositionM, uChunk));
+                        }
+                    }
+                    else
+                    {
+                        SynthesizeRollingEvent(scratch, sr, rl, seed);
+                        Flush(rl.StartTimeSec, Vec3.Lerp(rl.StartPositionM, rl.EndPositionM, 0.5f), rl.SurfacePart, null);
+                    }
+                }
+                for (int idx = 0; idx < plan.RotaryRatchets.Count; idx++)
+                {
+                    var rr = plan.RotaryRatchets[idx];
+                    if (rr.StartTimeSec >= durationSec) continue;
+                    SynthesizeRotaryRatchetEvent(scratch, sr, rr, unchecked(spec.Seed + idx * 431 + 149));
+                    Flush(rr.StartTimeSec, rr.ContactPositionM, rr.StatorPart, rr.HostEnclosure);
+                }
+                for (int idx = 0; idx < plan.ElasticRings.Count; idx++)
+                {
+                    var er = plan.ElasticRings[idx];
+                    if (er.TimeSec >= durationSec) continue;
+                    SynthesizeElasticRingEvent(scratch, sr, er, unchecked(spec.Seed + idx * 443 + 167));
+                    Flush(er.TimeSec, er.PositionM, er.ElasticPart, er.HostEnclosure);
+                }
+                for (int idx = 0; idx < plan.Slides.Count; idx++)
+                {
+                    var sl = plan.Slides[idx];
+                    if (sl.StartTimeSec >= durationSec || sl.DurationSec <= 0f) continue;
+                    SynthesizeSlideEvent(scratch, sr, sl, durationSec, unchecked(spec.Seed + idx * 311 + 73));
+                    Flush(sl.StartTimeSec, Vec3.Lerp(sl.StartPositionM, sl.EndPositionM, 0.5f), sl.GuidePart, sl.MovingPart);
+                }
+                for (int idx = 0; idx < plan.AirEvents.Count; idx++)
+                {
+                    var ae = plan.AirEvents[idx];
+                    AddAir(scratch, sr, ae, unchecked(spec.Seed + idx * 137));
+                    Flush(Math.Max(0f, ae.PeakTimeSec - ae.DurationSec * 0.5f), ae.PositionM, null, null);
+                }
+                output = mixer.Finish(out channels);
             }
-            for (int i = 0; i < plan.AirEvents.Count; i++) AddAir(dryMono, sr, plan.AirEvents[i], unchecked(spec.Seed + i * 137));
-            if (plan.DynamicCavities != null)
-                foreach (var track in plan.DynamicCavities) ApplyDynamicCavity(dryMono, sr, track);
-            Sanitize(dryMono);
-            Vec3 repPos = plan.Impacts.Count > 0 ? plan.Impacts[0].ContactPositionM : spec.Parts[0].PositionM;
-            var output = RoomAcousticsProcessor.ProcessToOutputChannels(dryMono, sr, repPos,
-                spec.Microphone, spec.Room, forceMonoDry, out int channels);
             Sanitize(output);
             output = AudioPostProcessor.Process(output, channels, sr, spec.Export,
                 out float peak, out float rms, out bool limited, out float trim);
@@ -123,13 +190,307 @@ namespace PhysSE.Core
                 null, sw.Elapsed.TotalMilliseconds, trim);
         }
 
+        private static bool HasSpatialSpread(CompiledInversePlan plan, out Vec3 repPos)
+        {
+            Vec3 first = default, min = default, max = default;
+            int count = 0;
+            void Include(Vec3 position)
+            {
+                if (count++ == 0) first = min = max = position;
+                else
+                {
+                    min = new Vec3(Math.Min(min.X, position.X), Math.Min(min.Y, position.Y), Math.Min(min.Z, position.Z));
+                    max = new Vec3(Math.Max(max.X, position.X), Math.Max(max.Y, position.Y), Math.Max(max.Z, position.Z));
+                }
+            }
+            foreach (var ev in plan.Impacts) Include(ev.ContactPositionM);
+            foreach (var sl in plan.Slides) Include(Vec3.Lerp(sl.StartPositionM, sl.EndPositionM, 0.5f));
+            foreach (var frac in plan.Fractures)
+            {
+                Include(frac.ContactPositionM);
+                foreach (var drop in frac.DebrisDrops) Include(drop.HitPos);
+            }
+            foreach (var rl in plan.Rolls)
+            {
+                Include(rl.StartPositionM);
+                Include(rl.EndPositionM);
+            }
+            foreach (var rr in plan.RotaryRatchets) Include(rr.ContactPositionM);
+            foreach (var er in plan.ElasticRings) Include(er.PositionM);
+            foreach (var ae in plan.AirEvents) Include(ae.PositionM);
+            repPos = plan.Impacts.Count > 0 ? plan.Impacts[0].ContactPositionM
+                : count > 0 ? first : plan.Scene.Parts[0].PositionM;
+            return count >= 2 && (max - min).Length > 0.10f;
+        }
+
+        private static void SynthesizeSlideEvent(float[] target, int sr, InverseContinuousSlideEvent sl, float durationSec, int seed)
+        {
+            var a = sl.MovingPart.EquivalentBody.Clone();
+            var b = sl.GuidePart.EquivalentBody.Clone();
+            b.IsStatic = true;
+            if (sl.DurationSec >= 0.025f) AddSlideMotion(target, sr, sl, seed);
+            int count = Math.Max(64, (int)(Math.Min(sl.DurationSec, durationSec) * sr));
+            var local = new float[count];
+            var friction = new FrictionEvent(0f, sl.DurationSec, sl.StartPositionM, sl.EndPositionM,
+                Math.Max(0.05f, sl.PeakSpeedMs), Math.Max(0.05f, sl.PeakSpeedMs),
+                MathEx.Clamp(sl.NormalForceN / 12f, 0.15f, 2.4f));
+            FrictionSynthesizer.SynthesizeFriction(local, sr, friction, a, b, seed, 0f, 0.58f);
+            float localPeak = 0f;
+            for (int i = 0; i < local.Length; i++) localPeak = Math.Max(localPeak, Math.Abs(local[i]));
+            // Calibrate the standalone friction signal before applying the velocity envelope.
+            float fricTargetPeak = MathEx.Clamp(0.036f
+                * (float)Math.Pow(Math.Max(0.1f, sl.NormalForceN) / 14.0, 0.50)
+                * (float)Math.Pow(Math.Max(0.025f, sl.PeakSpeedMs) / 0.55, 0.42), 0.004f, 0.16f);
+            float norm = localPeak > 1e-5f ? Math.Min(fricTargetPeak / localPeak, 1.5f) : 1f;
+            int start = Start(sl.StartTimeSec, sr, target.Length);
+            for (int i = 0; i < count && start + i < target.Length; i++)
+            {
+                float u = i / Math.Max(1f, sl.DurationSec * sr);
+                float speed = SlideSpeed(sl, u);
+                local[i] *= norm * (float)Math.Sqrt(speed / Math.Max(0.05f, sl.PeakSpeedMs));
+                target[start + i] += local[i];
+            }
+            if ((sl.MovingPart.IsHollow || sl.GuidePart.IsHollow) && sl.NormalForceN >= 2f)
+                AddSoundboard(target, sr, sl, seed);
+        }
+
+        private static void SynthesizeImpactEvent(float[] target, int sr, InverseImpactContactEvent ev, int seed)
+        {
+            var a = ev.Striker.EquivalentBody.Clone();
+            var b = ev.Receiver.EquivalentBody.Clone();
+            b.IsStatic = true;
+            float massRatio = MathEx.Clamp(ev.EffectiveMassKg / Math.Max(1e-5f, ev.Striker.MassKg), 0.05f, 1.2f);
+            float tau = ContactTime(ev);
+            if (ev.IsFreeImpact)
+            {
+                float freeScale = MathEx.Clamp((float)Math.Pow(massRatio, 0.45) * 0.62f, 0.06f, 0.90f);
+                if (ev.NormalSpeedMs < 0.25f) freeScale *= ev.NormalSpeedMs / 0.25f;
+                var impactEv = new ImpactEvent(ev.TimeSec, ev.ContactPositionM, new Vec3(0f, 1f, 0f), ev.NormalSpeedMs, ev.TangentialSpeedMs, freeScale);
+                ModalSynthesizer.SynthesizeImpactPair(target, sr, impactEv, a, b, seed, 0f, 0f, ev.FractureDampingStriker, ev.FractureDampingReceiver);
+                if (ev.Receiver.IsHollow) Synthesize3DHollowEnclosure(target, sr, ev, ev.Receiver, tau, 0.85f, seed + 2);
+                if (ev.Striker.IsHollow) Synthesize3DHollowEnclosure(target, sr, ev, ev.Striker, tau, 0.68f, seed + 1);
+                if (ev.HostEnclosure != null && ev.HostEnclosure.IsHollow && ev.HostEnclosure != ev.Receiver && ev.HostEnclosure != ev.Striker)
+                {
+                    float z1 = ev.Receiver.DrivingPointImpedanceNsPerM;
+                    float z2 = ev.HostEnclosure.DrivingPointImpedanceNsPerM;
+                    float transmission = 2f * (float)Math.Sqrt(z1 * z2) / Math.Max(1e-5f, z1 + z2);
+                    Synthesize3DHollowEnclosure(target, sr, ev, ev.HostEnclosure, tau, 0.24f * transmission, seed + 3);
+                }
+                SynthesizeSupportSurfaceRecoil(target, sr, ev, tau);
+            }
+            else if (ev.IsDetentImpact)
+            {
+                float detScale = MathEx.Clamp((float)Math.Pow(massRatio, 0.42) * 0.24f, 0.03f, 0.42f);
+                if (ev.NormalSpeedMs < 0.25f) detScale *= ev.NormalSpeedMs / 0.25f;
+                var impactEv = new ImpactEvent(ev.TimeSec, ev.ContactPositionM, new Vec3(0f, 1f, 0f), ev.NormalSpeedMs, 0.25f, detScale);
+                ModalSynthesizer.SynthesizeImpactPair(target, sr, impactEv, a, b, seed, MathEx.Clamp(ev.DetentResonanceSuppression, 0.55f, 0.92f), 0.52f);
+                if (ev.HostEnclosure != null && ev.HostEnclosure.IsHollow && ev.HostEnclosure != ev.Receiver && ev.HostEnclosure != ev.Striker)
+                {
+                    float z1 = ev.Receiver.DrivingPointImpedanceNsPerM;
+                    float z2 = ev.HostEnclosure.DrivingPointImpedanceNsPerM;
+                    float transmission = 2f * (float)Math.Sqrt(z1 * z2) / Math.Max(1e-5f, z1 + z2);
+                    Synthesize3DHollowEnclosure(target, sr, ev, ev.HostEnclosure, tau, 0.18f * transmission, seed + 3);
+                }
+            }
+            else
+            {
+                float impulseScale = (float)Math.Pow(massRatio, 0.45) * (ev.IsElasticSnapRelease ? 0.95f : 0.65f);
+                // Counter the modal velocity floor continuously for small clearance contacts.
+                if (ev.NormalSpeedMs < 0.25f) impulseScale *= ev.NormalSpeedMs / 0.25f;
+                AddContactAndShell(target, sr, ev, seed);
+                if (!ev.Striker.IsHollow && !ev.Receiver.IsHollow && Math.Min(a.Size, b.Size) >= 0.075f)
+                {
+                    var impactEv = new ImpactEvent(ev.TimeSec, ev.ContactPositionM, new Vec3(0f, 1f, 0f),
+                        ev.NormalSpeedMs, 0f, impulseScale * 0.35f);
+                    ModalSynthesizer.SynthesizeImpactPair(target, sr, impactEv, a, b, seed,
+                        0.12f, MathEx.Clamp01(0.45f * ev.PreloadRatio));
+                }
+                if (ev.Receiver.IsHollow) Synthesize3DHollowEnclosure(target, sr, ev, ev.Receiver, tau, 1f, seed);
+                if (ev.Striker.IsHollow) Synthesize3DHollowEnclosure(target, sr, ev, ev.Striker, tau, 0.38f, seed + 1);
+                if (ev.HostEnclosure != null && ev.HostEnclosure.IsHollow
+                    && ev.HostEnclosure != ev.Receiver && ev.HostEnclosure != ev.Striker)
+                {
+                    float z1 = ev.Receiver.DrivingPointImpedanceNsPerM;
+                    float z2 = ev.HostEnclosure.DrivingPointImpedanceNsPerM;
+                    float transmission = 2f * (float)Math.Sqrt(z1 * z2) / Math.Max(1e-5f, z1 + z2);
+                    float hostMax = Math.Max(ev.HostEnclosure.Spec.DimensionsM.X, Math.Max(ev.HostEnclosure.Spec.DimensionsM.Y, ev.HostEnclosure.Spec.DimensionsM.Z));
+                    float thinHost = MathEx.Clamp01((0.018f - ev.HostEnclosure.EffectiveWallM / Math.Max(0.05f, hostMax)) / 0.014f);
+                    float hostGain = (0.36f + (ev.IsElasticSnapRelease ? 1.45f * thinHost * (0.45f + 0.55f * ev.SealedRatioAtImpact) : 0.24f * thinHost)) * transmission;
+                    Synthesize3DHollowEnclosure(target, sr, ev, ev.HostEnclosure, tau, hostGain, seed + 2);
+                }
+                SynthesizeSupportSurfaceRecoil(target, sr, ev, tau);
+            }
+        }
+
+        private static void SynthesizeFractureEvent(float[] target, int sr, InverseFractureEvent frac, int seed)
+        {
+            var a = frac.Striker.EquivalentBody.Clone();
+            var b = frac.Receiver.EquivalentBody.Clone();
+            b.IsStatic = true;
+            int fracIdx = frac.FracturedIsStriker ? 0 : 1;
+            var debBody = frac.FracturedIsStriker ? a : b;
+            var flrBody = frac.FracturedIsStriker ? b : a;
+            float clipSec = DebrisSynthesizer.FractureWindowSec(debBody.Material);
+            foreach (var drop in frac.DebrisDrops)
+                clipSec = Math.Max(clipSec, drop.FloorHitTimeSec - frac.TimeSec + 0.25f);
+            foreach (var roll in frac.DebrisRolls)
+                clipSec = Math.Max(clipSec, roll.StartTimeSec + roll.DurationSec - frac.TimeSec + 0.15f);
+            clipSec = MathEx.Clamp(clipSec, 0.35f, 5.5f);
+            var local = new float[Math.Min(target.Length, Math.Max(64, (int)Math.Ceiling(clipSec * sr)))];
+            var impactEv = new ImpactEvent(0f, frac.ContactPositionM, Vec3.UnitY, frac.NormalSpeedMs, 0f, 1f);
+            DebrisSynthesizer.SynthesizeFractureCrack(local, sr, impactEv, a, b, frac.FragmentScale, frac.Severity, fracIdx, seed + 701);
+            DebrisSynthesizer.SynthesizeMicroDebrisCloud(local, sr, impactEv, a, b, frac.FragmentScale, frac.Severity, fracIdx, seed + 907);
+            foreach (var drop in frac.DebrisDrops)
+            {
+                var shifted = new DebrisDropEvent(Math.Max(0f, drop.LaunchTimeSec - frac.TimeSec), Math.Max(0f, drop.FloorHitTimeSec - frac.TimeSec),
+                    drop.LaunchPos, drop.HitPos, drop.HitSpeed, drop.PieceSize, drop.IsWaterDrop, drop.BounceIndex, drop.ScaleTier, drop.Seed);
+                DebrisSynthesizer.SynthesizeDebrisBounce(local, sr, shifted, debBody.Material, flrBody.Material, debBody.Hardness, flrBody.Hardness, debBody.Resonance, frac.Severity, 0f);
+            }
+            foreach (var roll in frac.DebrisRolls)
+            {
+                var shifted = new RollingEvent(Math.Max(0f, roll.StartTimeSec - frac.TimeSec), roll.DurationSec, roll.StartPosition, roll.EndPosition,
+                    roll.InitialSpeed, roll.BodyRadius, roll.PieceSize, roll.IsDebris, roll.IsRollableShape, roll.Seed);
+                DebrisSynthesizer.SynthesizeDebrisRoll(local, sr, shifted, debBody.Material, flrBody.Material, debBody.Hardness, debBody.Resonance, frac.Severity, 0f);
+            }
+            int start = Start(frac.TimeSec, sr, target.Length);
+            for (int i = 0; i < local.Length && start + i < target.Length; i++) target[start + i] += local[i] * 0.52f;
+        }
+
+        private static void SynthesizeRollingEvent(float[] target, int sr, InverseRollingEvent rl, int seed)
+        {
+            var local = new float[Math.Min(target.Length, Math.Max(64, (int)Math.Ceiling((rl.DurationSec + 0.14f) * sr)))];
+            var a = rl.MovingPart.EquivalentBody.Clone();
+            var b = rl.SurfacePart.EquivalentBody.Clone();
+            b.IsStatic = true;
+            FrictionSynthesizer.SynthesizeRolling(local, sr, new RollingEvent(0f, rl.DurationSec, rl.StartPositionM, rl.EndPositionM,
+                rl.InitialSpeedMs, rl.BodyRadiusM, a.Size, false, rl.IsRollableShape, seed), a, b, seed, 0.58f);
+            int rollLen = Math.Min(local.Length, Math.Max(32, (int)(rl.DurationSec * sr)));
+            for (int i = 0; i < local.Length; i++) local[i] *= 1.15f;
+            var rng = new DeterministicRng(seed ^ 0x41B9);
+            float avgRough = MathEx.Clamp01(0.5f * (a.Roughness + b.Roughness));
+            float uneven = MathEx.Clamp01(b.Unevenness + a.Unevenness * 0.6f);
+            float pairE = 0.5f * (rl.MovingPart.MaterialDef.YoungsModulusGpa + rl.SurfacePart.MaterialDef.YoungsModulusGpa);
+            float stiff = MathEx.Clamp01(((float)Math.Log10(Math.Max(0.05, pairE)) + 1f) / 3.65f);
+            var grainBp = new SvfFilter(); grainBp.SetCoefficients(MathEx.Clamp(MathEx.Lerp(380f, 1550f, stiff * (0.45f + 0.55f * avgRough)), 300f, 2200f), 0.78f, sr);
+            var grainLp = new SvfFilter(); grainLp.SetCoefficients(MathEx.Clamp(MathEx.Lerp(1200f, 3600f, stiff), 900f, 4000f), 0.707f, sr);
+            var lowRumble = new SvfFilter(); lowRumble.SetCoefficients(MathEx.Clamp(MathEx.Lerp(110f, 260f, stiff), 95f, 280f), 0.75f, sr);
+            double nextBump = rng.Range(0.008f, 0.028f) * MathEx.Lerp(1.35f, 0.55f, avgRough);
+            float pulse = 0f; float pulseDec = (float)Math.Exp(-1.0 / (0.0024 * sr));
+            float massGain = MathEx.Clamp((float)Math.Pow(Math.Max(0.004f, rl.MovingPart.MassKg) / 0.05f, 0.28), 0.42f, 1.55f);
+            int atk = Math.Min(rollLen / 6, (int)(0.018f * sr)), rel = Math.Min(rollLen / 3, (int)(0.065f * sr));
+            for (int i = 0; i < rollLen; i++)
+            {
+                float u = i / (float)Math.Max(1, rollLen);
+                float vNow = Math.Max(0f, MathEx.Lerp(rl.InitialSpeedMs, rl.EndSpeedMs, u));
+                nextBump -= vNow / sr;
+                if (nextBump <= 0.0 && vNow > 0.03f)
+                {
+                    nextBump += rng.Range(0.007f, 0.030f) * MathEx.Lerp(1.40f, 0.55f, avgRough);
+                    pulse += (rng.NextFloat() * 2f - 1f) * MathEx.Clamp(vNow / 0.75f, 0.14f, 1.6f) * (0.45f + 0.55f * avgRough + 0.55f * uneven);
+                }
+                pulse *= pulseDec;
+                float velCurve = MathEx.Clamp((float)Math.Pow(vNow / 0.80f, 0.95), 0f, 1.5f);
+                float fine = (rng.NextFloat() * 2f - 1f) * 0.24f * (0.35f + 0.65f * avgRough) * velCurve;
+                float env = (i < atk ? i / (float)Math.Max(1, atk) : 1f) * (i > rollLen - rel ? (rollLen - 1 - i) / (float)Math.Max(1, rel) : 1f);
+                float tex = grainLp.ProcessLowPass(grainBp.ProcessBandPassUnity(pulse + fine)) * 0.11f + lowRumble.ProcessLowPass(pulse * 0.75f + fine * 0.5f) * 0.09f;
+                local[i] += tex * massGain * env;
+            }
+            if (rl.SurfacePart.IsHollow || rl.SurfacePart.Spec.Shape == ShapeKind.Plate || rl.SurfacePart.Spec.Support.Kind == InverseSupportKind.RestingOnSurface)
+            {
+                var modes = new SvfFilter[3];
+                float[] ratios = { 0.85f, 1.48f, 2.25f };
+                for (int k = 0; k < modes.Length; k++)
+                    modes[k].SetCoefficients(MathEx.Clamp(rl.SurfacePart.PanelFreqXzHz * ratios[k], 95f, 950f), 1.10f, sr);
+                float gain = 0.09f * MathEx.Clamp((float)Math.Sqrt(Math.Max(0.05f, rl.NormalForceN) / 3.0f), 0.2f, 0.85f);
+                for (int i = 0; i < local.Length; i++)
+                {
+                    float rawDrive = local[i], coupled = 0f;
+                    for (int k = 0; k < modes.Length; k++) coupled += modes[k].ProcessBandPassNoiseNorm(rawDrive) / (k + 1f);
+                    local[i] += gain * coupled;
+                }
+            }
+            int start = Start(rl.StartTimeSec, sr, target.Length);
+            for (int i = 0; i < local.Length && start + i < target.Length; i++) target[start + i] += local[i];
+        }
+
+        private static void SynthesizeRotaryRatchetEvent(float[] target, int sr, InverseRotaryRatchetEvent rr, int seed)
+        {
+            var pawl = rr.StatorPart.EquivalentBody.Clone();
+            pawl.Hardness = MathEx.Clamp(pawl.Hardness * 0.78f, 0.35f, 0.74f);
+            pawl.Size = MathEx.Clamp(rr.StatorPart.EquivalentBody.Size * 0.90f, 0.012f, 0.08f);
+            var rotor = rr.RotorPart.EquivalentBody.Clone();
+            rotor.Hardness = MathEx.Clamp(rotor.Hardness * 0.80f, 0.35f, 0.76f);
+            rotor.IsStatic = true;
+            float effSup = MathEx.Clamp(0.48f - 0.12f * pawl.Resonance, 0.28f, 0.58f);
+            float jointDamp = 0.55f * rr.TorqueLoadRatio;
+            float stiff = MathEx.Clamp01(((float)Math.Log10(Math.Max(0.05, rr.StatorPart.MaterialDef.YoungsModulusGpa)) + 1f) / 3.65f);
+            float pitchScale = MathEx.Clamp(0.022f / Math.Max(0.014f, pawl.Size), 0.65f, 1.25f);
+            float hostTrans = 0f;
+            if (rr.HostEnclosure != null && rr.HostEnclosure.IsHollow && rr.HostEnclosure != rr.RotorPart && rr.HostEnclosure != rr.StatorPart)
+            {
+                float z1 = rr.StatorPart.DrivingPointImpedanceNsPerM;
+                float z2 = rr.HostEnclosure.DrivingPointImpedanceNsPerM;
+                hostTrans = 2f * (float)Math.Sqrt(z1 * z2) / Math.Max(1e-5f, z1 + z2);
+            }
+            for (int c = 0; c < rr.DetentTimesSec.Count; c++)
+            {
+                float tClick = rr.DetentTimesSec[c];
+                float vClick = rr.DetentSpeedsMs[c];
+                float vEff = MathEx.Clamp(vClick, 0.35f, 4.5f);
+                ModalSynthesizer.SynthesizeImpactPair(target, sr, new ImpactEvent(tClick, rr.ContactPositionM, Vec3.UnitY, vEff, 0.3f,
+                    0.42f * (0.65f + 0.55f * rr.TorqueLoadRatio)), pawl, rotor, seed + c * 97, effSup, jointDamp);
+                MechanismSynthesizer.SynthesizeLatchMechanism(target, sr, tClick,
+                    MathEx.Clamp(0.028f * (vEff / 2.2f) * (0.45f + 0.55f * stiff), 0.008f, 0.075f), pitchScale, effSup, seed + c * 151 + 19);
+                if (hostTrans > 1e-4f)
+                {
+                    var clickEv = new InverseImpactContactEvent
+                    {
+                        TimeSec = tClick, Striker = rr.RotorPart, Receiver = rr.StatorPart, HostEnclosure = rr.HostEnclosure,
+                        NormalSpeedMs = vClick, EffectiveMassKg = Math.Min(rr.StatorPart.MassKg, rr.RotorPart.MassKg) * 0.55f,
+                        ImpulseNs = Math.Min(rr.StatorPart.MassKg, rr.RotorPart.MassKg) * 0.55f * vClick * 1.4f,
+                        SealedRatioAtImpact = rr.SealedRatio, PreloadRatio = rr.TorqueLoadRatio,
+                        IsElasticSnapRelease = true, ContactPositionM = rr.ContactPositionM
+                    };
+                    Synthesize3DHollowEnclosure(target, sr, clickEv, rr.HostEnclosure, ContactTime(clickEv), 1.15f * hostTrans, seed + c * 53 + 7);
+                }
+            }
+        }
+
+        private static void SynthesizeElasticRingEvent(float[] target, int sr, InverseElasticRingEvent er, int seed)
+        {
+            bool fastened = er.ElasticPart.Spec.Support.Kind == InverseSupportKind.FastenedToParent;
+            float minD = Math.Min(er.ElasticPart.Spec.DimensionsM.X, Math.Min(er.ElasticPart.Spec.DimensionsM.Y, er.ElasticPart.Spec.DimensionsM.Z));
+            float maxD = Math.Max(er.ElasticPart.Spec.DimensionsM.X, Math.Max(er.ElasticPart.Spec.DimensionsM.Y, er.ElasticPart.Spec.DimensionsM.Z));
+            float slend = 1f - MathEx.Clamp01((minD / Math.Max(0.002f, maxD)) / 0.25f);
+            float maxDecay = fastened ? MathEx.Lerp(26f, 88f, slend) : MathEx.Lerp(45f, 150f, slend);
+            float decayMs = MathEx.Clamp(er.SupportDecayMs * 0.55f, 14f, maxDecay);
+            float clipSec = MathEx.Clamp(decayMs * 0.0045f + 0.06f, 0.08f, 0.65f);
+            float amp = MathEx.Clamp(0.15f * er.SpringMix * (float)Math.Pow(Math.Max(1e-4f, er.EnergyJ) / 0.04f, 0.30), 0.018f, 0.25f);
+            int start = Start(er.TimeSec, sr, target.Length);
+            var local = new float[Math.Min(target.Length, Math.Max(64, (int)Math.Ceiling(clipSec * sr)))];
+            var recipe = new AtomicRecipe
+            {
+                DurationSec = clipSec, Channels = 1, SampleRate = sr, AutoNormalize = false, TrimSilence = false,
+                ListenerDistanceM = 0f, ReverbMix = 0f, Seed = seed
+            };
+            recipe.Layers.Add(new AtomicLayer
+            {
+                Kind = AtomicPrimitiveKind.CoilSpring, MaterialA = er.ElasticPart.Spec.Material,
+                SizeAMm = er.CoilSizeMm, FreqStartHz = er.NaturalFreqHz, NormalLoad = er.Tension,
+                DecayMs = decayMs, Resonance = MathEx.Clamp(er.ElasticPart.EquivalentBody.Resonance * 0.65f, 0.08f, 0.45f),
+                AttackMs = 1.0f, Gain = amp, DurationSec = clipSec
+            });
+            AtomicRecipeSynthesizer.Synthesize(local, 1, sr, recipe);
+            for (int i = 0; i < local.Length && start + i < target.Length; i++) target[start + i] += local[i];
+        }
+
         private static void AddContactAndShell(float[] target, int sr, InverseImpactContactEvent ev, int seed)
         {
             var a = ev.Striker.EquivalentBody;
             var b = ev.Receiver.EquivalentBody;
             bool isDistributedRim = !ev.IsElasticSnapRelease && (ev.Striker.IsHollow || ev.Receiver.IsHollow)
                 && Math.Min(a.Size, b.Size) >= 0.09f;
-            bool isHollowSnapLip = ev.IsElasticSnapRelease && (ev.Striker.IsHollow || ev.Receiver.IsHollow);
+            bool isHollowSnapLip = ev.IsElasticSnapRelease && (ev.Striker.IsHollow || ev.Receiver.IsHollow) && Math.Min(a.Size, b.Size) >= 0.09f;
             float tauRim = 0f, pairStiff = 0f, pairLoss = 0f;
             if (isDistributedRim)
             {
@@ -149,6 +510,7 @@ namespace PhysSE.Core
             float clipSec = MathEx.Clamp(0.18f + Math.Max(0.05f, ev.Receiver.DerivedSupportDecayMs * 0.0010f), 0.22f, 1.10f);
             float massPart = (float)Math.Pow(MathEx.Clamp(ev.EffectiveMassKg / Math.Max(1e-5f, ev.Striker.MassKg), 0.04f, 1.2f), 0.42);
             float lowVelScale = ev.NormalSpeedMs < 0.30f ? ev.NormalSpeedMs / 0.30f : 1f;
+            float radScale = MathEx.Clamp((float)Math.Pow(Math.Max(0.008f, localScaleM) / 0.028f, 0.45), 0.48f, 1.10f);
             var recipe = new AtomicRecipe { Seed = seed, DurationSec = clipSec, Channels = 1, SampleRate = sr,
                 ListenerDistanceM = 0f, ReverbMix = 0f, AutoNormalize = false, TrimSilence = false };
             recipe.Layers.Add(new AtomicLayer
@@ -162,7 +524,9 @@ namespace PhysSE.Core
                 SizeBMm = MathEx.Clamp(b.Size * 1000f, 6f, 2000f),
                 WallThicknessAMm = ev.Striker.IsHollow ? ev.Striker.EffectiveWallM * 1000f : -1f,
                 WallThicknessBMm = ev.Receiver.IsHollow ? ev.Receiver.EffectiveWallM * 1000f : -1f,
-                SpeedMs = MathEx.Clamp(ev.NormalSpeedMs * (ev.IsElasticSnapRelease ? 1.45f : 1.35f), 0.10f, 18f),
+                SpeedMs = ev.IsElasticSnapRelease && !isHollowSnapLip
+                    ? MathEx.Clamp(ev.NormalSpeedMs * 1.12f, 0.10f, 11.5f)
+                    : MathEx.Clamp(ev.NormalSpeedMs * (ev.IsElasticSnapRelease ? 1.45f : 1.35f), 0.10f, 18f),
                 NormalLoad = MathEx.Clamp01(ev.PreloadRatio), SupportDecayMs = ev.Receiver.DerivedSupportDecayMs,
                 Hardness = b.Hardness, Resonance = b.Resonance, Roughness = b.Roughness,
                 Unevenness = Math.Max(a.Unevenness, b.Unevenness),
@@ -170,12 +534,18 @@ namespace PhysSE.Core
                     : isHollowSnapLip ? MathEx.Clamp(ContactTime(ev) * 1000f * 0.65f, 0.30f, 1.5f) : -1f,
                 Gain = isDistributedRim ? MathEx.Clamp(0.24f * massPart * lowVelScale, 0.004f, 0.42f)
                     : isHollowSnapLip ? MathEx.Clamp(0.36f * massPart * lowVelScale, 0.01f, 0.54f)
-                    : MathEx.Clamp(0.46f * massPart * lowVelScale * (ev.IsElasticSnapRelease ? 1.25f : 1f), 0.006f, 1.15f)
+                    : ev.IsElasticSnapRelease ? MathEx.Clamp(0.16f * massPart * lowVelScale * radScale, 0.005f, 0.28f)
+                    : MathEx.Clamp(0.46f * massPart * lowVelScale, 0.006f, 1.15f)
             });
             var local = new float[(int)Math.Ceiling(clipSec * sr)];
             AtomicRecipeSynthesizer.Synthesize(local, 1, sr, recipe);
             var d = ev.Receiver.Spec.DimensionsM;
             float maxDimB = Math.Max(d.X, Math.Max(d.Y, d.Z));
+            if (ev.HostEnclosure != null && ev.Receiver.Spec.Support.Kind == InverseSupportKind.FastenedToParent)
+            {
+                float hostMax = Math.Max(ev.HostEnclosure.Spec.DimensionsM.X, Math.Max(ev.HostEnclosure.Spec.DimensionsM.Y, ev.HostEnclosure.Spec.DimensionsM.Z));
+                maxDimB = Math.Max(maxDimB, Math.Min(hostMax, 0.26f) * 0.55f);
+            }
             float fBaffle = MathEx.Clamp(343f / (2f * Pi * 1.15f * Math.Max(0.01f, maxDimB)), 82f, 1400f);
             // Finite-baffle radiation removes the local solid-body recoil; panels and support carry it.
             var hp = new SvfFilter(); hp.SetCoefficients(fBaffle, 0.707f, sr);
@@ -220,7 +590,9 @@ namespace PhysSE.Core
         {
             var d = part.Spec.DimensionsM;
             float dx = Math.Max(0.001f, d.X), dy = Math.Max(0.001f, d.Y), dz = Math.Max(0.001f, d.Z);
-            float tauSeat = MathEx.Clamp(tau + 0.0014f * Math.Max(dx, dz) / Math.Max(0.25f, ev.NormalSpeedMs), 0.0008f, 0.0055f);
+            bool isPointHostExc = ev.IsElasticSnapRelease && part == ev.HostEnclosure;
+            float tauSeat = isPointHostExc ? MathEx.Clamp(tau * 1.6f, 0.00020f, 0.0014f)
+                : MathEx.Clamp(tau + 0.0014f * Math.Max(dx, dz) / Math.Max(0.25f, ev.NormalSpeedMs), 0.0008f, 0.0055f);
             float excDur = tauSeat * 3.2f;
             float fExc = MathEx.Clamp((1.65f / tauSeat) * (0.42f + 0.88f * stiff) * (1f - 0.25f * loss), 520f, 3600f);
             float alpha = DspPrimitives.ComputeOnePoleAlpha(fExc, sr);
@@ -251,7 +623,8 @@ namespace PhysSE.Core
                     float ka = Pi * f * (float)Math.Sqrt(Math.Max(0f, area)) / 343f;
                     float rad = second ? ka * ka / (0.48f + ka * ka) : ka * ka / (0.35f + ka * ka);
                     float hertz = 1f / (1f + f * f / (fExc * fExc));
-                    float modalMass = Math.Max(1e-4f, part.SurfaceMassDensityKgM2 * area * 0.25f);
+                    float localArea = isPointHostExc ? Math.Min(area, 0.030f) : area;
+                    float modalMass = Math.Max(1e-4f, part.SurfaceMassDensityKgM2 * localArea * 0.25f);
                     weight = (ev.ImpulseNs / modalMass) * area * rad * hertz * (second ? 0.52f : 1f)
                         * (rng.NextFloat() < 0.5f ? -1f : 1f);
                 }
@@ -267,10 +640,12 @@ namespace PhysSE.Core
                     q = MathEx.Clamp(MathEx.Lerp(8.5f, 2.6f, loss) * MathEx.Lerp(0.62f, 1.15f, ev.SealedRatioAtImpact), 1.8f, 10.5f);
                     float area = 2f * (dx * dz + dx * dy + dy * dz);
                     float ka = Pi * f * (float)Math.Sqrt(area) / 343f;
-                    weight = area * ev.ImpulseNs / Math.Max(0.04f, part.MassKg)
+                    float effBodyMass = isPointHostExc ? Math.Min(part.MassKg, Math.Max(0.035f, part.SurfaceMassDensityKgM2 * 0.035f)) : part.MassKg;
+                    weight = area * ev.ImpulseNs / Math.Max(0.04f, effBodyMass)
                         * ka * ka / (0.35f + ka * ka) * (0.30f + 0.70f * ev.SealedRatioAtImpact)
                         * (rng.NextFloat() < 0.5f ? -1f : 1f);
                 }
+                if (isPointHostExc && k >= 6) weight *= 2.2f;
                 if (!MathEx.IsFinite(f) || f < 20f || f >= sr * 0.42f) continue;
                 modes[k].SetCoefficients(f, q, sr);
                 weights[k] = MathEx.Sanitize(weight);
@@ -312,8 +687,14 @@ namespace PhysSE.Core
         private static void SynthesizeSupportSurfaceRecoil(float[] dst, int sr, InverseImpactContactEvent ev, float tau)
         {
             float impulse = ev.VerticalSupportImpulseNs * ev.Receiver.SupportMomentumTransferRatio;
-            if (impulse <= 1e-4f) return;
             float f = ev.Receiver.SupportFundamentalHz;
+            if (ev.Receiver.Spec.Support.Kind == InverseSupportKind.FastenedToParent && ev.HostEnclosure != null
+                && ev.HostEnclosure.SupportMomentumTransferRatio > 1e-4f)
+            {
+                impulse = ev.VerticalSupportImpulseNs * ev.HostEnclosure.SupportMomentumTransferRatio * 0.40f;
+                f = ev.HostEnclosure.SupportFundamentalHz;
+            }
+            if (impulse <= 1e-4f) return;
             var modes = new SvfFilter[3];
             modes[0].SetCoefficients(f, 4.6f, sr);
             modes[1].SetCoefficients(f * 1.48f, 3.4f, sr);
@@ -404,8 +785,8 @@ namespace PhysSE.Core
                     NormalLoad = MathEx.Clamp01(0.22f + 0.42f * (float)Math.Log10(1.0 + sl.NormalForceN * 0.18)),
                     Roughness = a.Roughness, Unevenness = Math.Max(a.Unevenness, b.Unevenness),
                     SupportDecayMs = sl.GuidePart.DerivedSupportDecayMs,
-                    Gain = MathEx.Clamp(0.085f * (float)Math.Pow(Math.Max(0.1f, sl.NormalForceN) / 25.0, 0.48)
-                        * (float)Math.Pow(Math.Max(0.03f, sl.PeakSpeedMs) / 0.65, 0.62), 0.008f, 0.28f)
+                    Gain = MathEx.Clamp(0.10f * (float)Math.Pow(Math.Max(0.1f, sl.NormalForceN) / 25.0, 0.48)
+                        * (float)Math.Pow(Math.Max(0.025f, sl.PeakSpeedMs) / 0.60, 0.42), 0.012f, 0.28f)
                 }
             };
             var recipe = new AtomicRecipe { Seed = seed, DurationSec = sl.DurationSec, Channels = 1,
@@ -481,7 +862,7 @@ namespace PhysSE.Core
             }
         }
 
-        private static void ApplyDynamicCavity(float[] dst, int sr, DynamicCavityTrack track)
+        private static void ApplyDynamicCavity(float[] dst, int sr, DynamicCavityTrack track, int startSample = 0)
         {
             if (track == null || track.Keyframes == null || track.Keyframes.Count == 0) return;
             var keys = track.Keyframes;
@@ -490,7 +871,7 @@ namespace PhysSE.Core
             float lp = 0f, dc = 0f, radLp = 0f;
             float smooth = DspPrimitives.ComputeOnePoleAlpha(120f, sr);
             float length = MathEx.Clamp(keys[0].EffectiveLengthM, 0.005f, 5f), open = MathEx.Clamp01(keys[0].OpenRatio);
-            for (int i = 0; i < dst.Length; i++)
+            for (int i = startSample; i < dst.Length; i++)
             {
                 float time = i / (float)sr;
                 while (key + 1 < keys.Count && keys[key + 1].TimeSec <= time) key++;
@@ -525,9 +906,9 @@ namespace PhysSE.Core
         }
 
         private static int Start(float time, int sr, int length) => MathEx.Clamp((int)(time * sr), 0, length);
-        private static void Sanitize(float[] samples)
+        private static void Sanitize(float[] samples, int startSample = 0)
         {
-            for (int i = 0; i < samples.Length; i++) samples[i] = MathEx.Sanitize(samples[i]);
+            for (int i = startSample; i < samples.Length; i++) samples[i] = MathEx.Sanitize(samples[i]);
         }
     }
 }

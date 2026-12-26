@@ -130,6 +130,111 @@ namespace PhysSE.Core
     }
 
     [Serializable]
+    public sealed class InverseFreeImpactSpec
+    {
+        public string MovingPartId = "";
+        public string TargetPartId = "";
+        public float StartTimeSec = 0f;
+        public float DropHeightM = 0f;
+        public Vec3 InitialVelocityMs = Vec3.Zero;
+        public float GravityMps2 = 9.81f;
+        public float AngularSpeedRadSec = 0f;
+        public bool AllowBrittleFracture = true;
+        public float FractureFragmentScale = 0.75f;
+        public bool TransitionToRolling = true;
+        public int MaxBounces = 10;
+
+        public InverseFreeImpactSpec Clone()
+        {
+            return (InverseFreeImpactSpec)MemberwiseClone();
+        }
+    }
+
+    [Serializable]
+    public sealed class InverseRollingSpec
+    {
+        public string MovingPartId = "";
+        public string SurfacePartId = "";
+        public float StartTimeSec = 0f;
+        public float InitialSpeedMs = 0.8f;
+        public Vec3 TravelDirection = new Vec3(1f, 0f, 0f);
+        public float GravityMps2 = 9.81f;
+        public float SurfaceSlopeDeg = 0f;
+        public float MaxDurationSec = 4.0f;
+        public float SpinTiltRad = 0f;
+
+        public InverseRollingSpec Clone()
+        {
+            return (InverseRollingSpec)MemberwiseClone();
+        }
+    }
+
+    [Serializable]
+    public sealed class InverseRotaryRatchetSpec
+    {
+        public string RotorPartId = "";
+        public string PawlOrStatorPartId = "";
+        public string HostEnclosurePartId = "";
+        public float StartTimeSec = 0f;
+        public int DetentCountPerRev = 24;
+        public float TotalRotationRad = 1.5708f;
+        public float InitialAngularSpeedRadSec = 3.5f;
+        public float EndAngularSpeedRadSec = 3.5f;
+        public float DriveTorqueNm = 0.08f;
+        public float PawlSpringStiffnessNPerM = 0f;
+        public float DetentDepthM = 0.0012f;
+        public float ShaftFrictionPreloadN = 1.2f;
+        public float Regularity = 0.90f;
+
+        public InverseRotaryRatchetSpec Clone()
+        {
+            return (InverseRotaryRatchetSpec)MemberwiseClone();
+        }
+    }
+
+    [Serializable]
+    public sealed class InverseThreadedRotationSpec
+    {
+        public string RotatingPartId = "";
+        public string MatingPartId = "";
+        public string HostEnclosurePartId = "";
+        public float StartTimeSec = 0f;
+        public float ThreadPitchM = 0.00125f;
+        public float TotalRotationRad = 12.5664f;
+        public float MeanAngularSpeedRadSec = 10.0f;
+        public int TurnStrokes = 2;
+        public float AxialPreloadStartN = 1.5f;
+        public float AxialPreloadEndN = 12.0f;
+        public float ThreadClearanceM = 0.00015f;
+        public bool SeatAtEnd = true;
+
+        public InverseThreadedRotationSpec Clone()
+        {
+            return (InverseThreadedRotationSpec)MemberwiseClone();
+        }
+    }
+
+    [Serializable]
+    public sealed class InverseElasticReleaseSpec
+    {
+        public string ElasticPartId = "";
+        public string StopPartId = "";
+        public string HostEnclosurePartId = "";
+        public float StartTimeSec = 0f;
+        public float DeflectionM = 0.005f;
+        public float StiffnessNPerM = 0f;
+        public float PreloadForceN = 2.0f;
+        public float LoadDurationSec = 0.045f;
+        public float SpringRingRatio = -1f;
+        public int ReboundCount = 2;
+
+        public InverseElasticReleaseSpec Clone()
+        {
+            return (InverseElasticReleaseSpec)MemberwiseClone();
+        }
+    }
+
+    [Serializable]
     public sealed class InverseSceneSpec
     {
         public string Name = "InverseScene";
@@ -140,6 +245,11 @@ namespace PhysSE.Core
         public List<InverseLinearSlideSpec> LinearSlides = new List<InverseLinearSlideSpec>();
         public List<InverseHingedClosureSpec> HingedClosures = new List<InverseHingedClosureSpec>();
         public List<InverseCamSnapSpec> CamSnaps = new List<InverseCamSnapSpec>();
+        public List<InverseFreeImpactSpec> FreeImpacts = new List<InverseFreeImpactSpec>();
+        public List<InverseRollingSpec> Rolling = new List<InverseRollingSpec>();
+        public List<InverseRotaryRatchetSpec> RotaryRatchets = new List<InverseRotaryRatchetSpec>();
+        public List<InverseThreadedRotationSpec> ThreadedRotations = new List<InverseThreadedRotationSpec>();
+        public List<InverseElasticReleaseSpec> ElasticReleases = new List<InverseElasticReleaseSpec>();
         public MicrophoneParams Microphone = new MicrophoneParams
         {
             Position = new Vec3(0f, 1.05f, -0.55f), YawDeg = 0f,
@@ -164,6 +274,11 @@ namespace PhysSE.Core
             copy.LinearSlides = LinearSlides == null ? null : LinearSlides.ConvertAll(p => p == null ? null : p.Clone());
             copy.HingedClosures = HingedClosures == null ? null : HingedClosures.ConvertAll(p => p == null ? null : p.Clone());
             copy.CamSnaps = CamSnaps == null ? null : CamSnaps.ConvertAll(p => p == null ? null : p.Clone());
+            copy.FreeImpacts = FreeImpacts == null ? null : FreeImpacts.ConvertAll(p => p == null ? null : p.Clone());
+            copy.Rolling = Rolling == null ? null : Rolling.ConvertAll(p => p == null ? null : p.Clone());
+            copy.RotaryRatchets = RotaryRatchets == null ? null : RotaryRatchets.ConvertAll(p => p == null ? null : p.Clone());
+            copy.ThreadedRotations = ThreadedRotations == null ? null : ThreadedRotations.ConvertAll(p => p == null ? null : p.Clone());
+            copy.ElasticReleases = ElasticReleases == null ? null : ElasticReleases.ConvertAll(p => p == null ? null : p.Clone());
             copy.Microphone = Microphone == null ? null : Microphone.Clone();
             copy.Room = Room == null ? null : Room.Clone();
             copy.Export = Export == null ? null : Export.Clone();
@@ -262,6 +377,83 @@ namespace PhysSE.Core
                 CheckFinite(cam.SpringStiffnessNPerM, nameof(cam.SpringStiffnessNPerM));
                 CheckNonnegative(cam.ActuationSpeedMs, nameof(cam.ActuationSpeedMs));
                 CheckNonnegative(cam.PreloadForceN, nameof(cam.PreloadForceN));
+            }
+            RequireObject(FreeImpacts, nameof(FreeImpacts));
+            foreach (var primitive in FreeImpacts)
+            {
+                RequireObject(primitive, nameof(FreeImpacts));
+                CheckReference(ids, primitive.MovingPartId, false, nameof(primitive.MovingPartId));
+                CheckReference(ids, primitive.TargetPartId, true, nameof(primitive.TargetPartId));
+                CheckNonnegative(primitive.StartTimeSec, nameof(primitive.StartTimeSec));
+                CheckNonnegative(primitive.DropHeightM, nameof(primitive.DropHeightM));
+                CheckVector(primitive.InitialVelocityMs, nameof(primitive.InitialVelocityMs), -float.MaxValue, float.MaxValue);
+                CheckRange(primitive.GravityMps2, 0f, 50f, nameof(primitive.GravityMps2));
+                CheckNonnegative(primitive.AngularSpeedRadSec, nameof(primitive.AngularSpeedRadSec));
+                CheckRatio(primitive.FractureFragmentScale, nameof(primitive.FractureFragmentScale));
+                CheckRange(primitive.MaxBounces, 0f, 24f, nameof(primitive.MaxBounces));
+            }
+            RequireObject(Rolling, nameof(Rolling));
+            foreach (var primitive in Rolling)
+            {
+                RequireObject(primitive, nameof(Rolling));
+                CheckReference(ids, primitive.MovingPartId, false, nameof(primitive.MovingPartId));
+                CheckReference(ids, primitive.SurfacePartId, true, nameof(primitive.SurfacePartId));
+                CheckNonnegative(primitive.StartTimeSec, nameof(primitive.StartTimeSec));
+                CheckNonnegative(primitive.InitialSpeedMs, nameof(primitive.InitialSpeedMs));
+                CheckVector(primitive.TravelDirection, nameof(primitive.TravelDirection), -float.MaxValue, float.MaxValue);
+                CheckRange(primitive.GravityMps2, 0f, 50f, nameof(primitive.GravityMps2));
+                CheckRange(primitive.SurfaceSlopeDeg, -30f, 30f, nameof(primitive.SurfaceSlopeDeg));
+                CheckRange(primitive.MaxDurationSec, 0.05f, 15f, nameof(primitive.MaxDurationSec));
+                CheckRange(primitive.SpinTiltRad, 0f, 1.5708f, nameof(primitive.SpinTiltRad));
+            }
+            RequireObject(RotaryRatchets, nameof(RotaryRatchets));
+            foreach (var primitive in RotaryRatchets)
+            {
+                RequireObject(primitive, nameof(RotaryRatchets));
+                CheckReference(ids, primitive.RotorPartId, false, nameof(primitive.RotorPartId));
+                CheckReference(ids, primitive.PawlOrStatorPartId, false, nameof(primitive.PawlOrStatorPartId));
+                CheckReference(ids, primitive.HostEnclosurePartId, true, nameof(primitive.HostEnclosurePartId));
+                CheckNonnegative(primitive.StartTimeSec, nameof(primitive.StartTimeSec));
+                CheckRange(primitive.DetentCountPerRev, 1f, 360f, nameof(primitive.DetentCountPerRev));
+                CheckNonnegative(primitive.TotalRotationRad, nameof(primitive.TotalRotationRad));
+                CheckNonnegative(primitive.InitialAngularSpeedRadSec, nameof(primitive.InitialAngularSpeedRadSec));
+                CheckNonnegative(primitive.EndAngularSpeedRadSec, nameof(primitive.EndAngularSpeedRadSec));
+                CheckNonnegative(primitive.DriveTorqueNm, nameof(primitive.DriveTorqueNm));
+                CheckFinite(primitive.PawlSpringStiffnessNPerM, nameof(primitive.PawlSpringStiffnessNPerM));
+                CheckNonnegative(primitive.DetentDepthM, nameof(primitive.DetentDepthM));
+                CheckNonnegative(primitive.ShaftFrictionPreloadN, nameof(primitive.ShaftFrictionPreloadN));
+                CheckRatio(primitive.Regularity, nameof(primitive.Regularity));
+            }
+            RequireObject(ThreadedRotations, nameof(ThreadedRotations));
+            foreach (var primitive in ThreadedRotations)
+            {
+                RequireObject(primitive, nameof(ThreadedRotations));
+                CheckReference(ids, primitive.RotatingPartId, false, nameof(primitive.RotatingPartId));
+                CheckReference(ids, primitive.MatingPartId, false, nameof(primitive.MatingPartId));
+                CheckReference(ids, primitive.HostEnclosurePartId, true, nameof(primitive.HostEnclosurePartId));
+                CheckNonnegative(primitive.StartTimeSec, nameof(primitive.StartTimeSec));
+                CheckRange(primitive.ThreadPitchM, 0.0001f, 0.05f, nameof(primitive.ThreadPitchM));
+                CheckNonnegative(primitive.TotalRotationRad, nameof(primitive.TotalRotationRad));
+                CheckNonnegative(primitive.MeanAngularSpeedRadSec, nameof(primitive.MeanAngularSpeedRadSec));
+                CheckRange(primitive.TurnStrokes, 1f, 16f, nameof(primitive.TurnStrokes));
+                CheckNonnegative(primitive.AxialPreloadStartN, nameof(primitive.AxialPreloadStartN));
+                CheckNonnegative(primitive.AxialPreloadEndN, nameof(primitive.AxialPreloadEndN));
+                CheckNonnegative(primitive.ThreadClearanceM, nameof(primitive.ThreadClearanceM));
+            }
+            RequireObject(ElasticReleases, nameof(ElasticReleases));
+            foreach (var primitive in ElasticReleases)
+            {
+                RequireObject(primitive, nameof(ElasticReleases));
+                CheckReference(ids, primitive.ElasticPartId, false, nameof(primitive.ElasticPartId));
+                CheckReference(ids, primitive.StopPartId, false, nameof(primitive.StopPartId));
+                CheckReference(ids, primitive.HostEnclosurePartId, true, nameof(primitive.HostEnclosurePartId));
+                CheckNonnegative(primitive.StartTimeSec, nameof(primitive.StartTimeSec));
+                CheckNonnegative(primitive.DeflectionM, nameof(primitive.DeflectionM));
+                CheckFinite(primitive.StiffnessNPerM, nameof(primitive.StiffnessNPerM));
+                CheckNonnegative(primitive.PreloadForceN, nameof(primitive.PreloadForceN));
+                CheckNonnegative(primitive.LoadDurationSec, nameof(primitive.LoadDurationSec));
+                CheckMaterialRatio(primitive.SpringRingRatio, nameof(primitive.SpringRingRatio));
+                CheckRange(primitive.ReboundCount, 0f, 6f, nameof(primitive.ReboundCount));
             }
             CheckFinite(DurationSec, nameof(DurationSec));
             RequireObject(Microphone, nameof(Microphone));

@@ -32,6 +32,30 @@ namespace PhysSE.Core
         public float StereoPan;
         public BodyParams EquivalentBody;
 
+        public static DerivedPartPhysics DeriveFloor(RoomParams room, MicrophoneParams mic, Vec3 contactPositionM)
+        {
+            if (room == null) throw new ArgumentNullException(nameof(room));
+            var spec = new InversePartSpec
+            {
+                Id = "__scene_floor__", Material = room.FloorMaterial, Shape = ShapeKind.Plate,
+                DimensionsM = new Vec3(Math.Max(1.5f, room.Dimensions.X), 0.16f, Math.Max(1.5f, room.Dimensions.Z)),
+                WallThicknessM = 0f, OpenFaces = 0,
+                PositionM = new Vec3(contactPositionM.X, 0f, contactPositionM.Z),
+                SurfaceRoughness = room.FloorRoughness, MacroUnevenness = room.FloorUnevenness,
+                Support = new InverseSupportSpec
+                {
+                    Kind = InverseSupportKind.Free, SupportMaterial = room.FloorMaterial,
+                    SupportThicknessM = 0f, SupportSpanM = Math.Max(room.Dimensions.X, room.Dimensions.Z),
+                    ContactAreaRatio = 1f
+                }
+            };
+            var derived = Derive(spec, mic);
+            derived.EquivalentBody.Hardness = room.FloorHardness;
+            derived.EquivalentBody.Resonance = room.FloorResonance;
+            derived.EquivalentBody.IsStatic = true;
+            return derived;
+        }
+
         public static DerivedPartPhysics Derive(InversePartSpec spec, MicrophoneParams mic)
         {
             if (spec == null) throw new ArgumentNullException(nameof(spec));
@@ -199,6 +223,50 @@ namespace PhysSE.Core
         public float SealedRatioAtImpact, PreloadRatio;
         public Vec3 ContactPositionM;
         public bool IsElasticSnapRelease;
+        public bool IsFreeImpact;
+        public bool IsDetentImpact;
+        public float TangentialSpeedMs;
+        public float FractureDampingStriker;
+        public float FractureDampingReceiver;
+        public float DetentResonanceSuppression;
+    }
+
+    public sealed class InverseFractureEvent
+    {
+        public float TimeSec;
+        public DerivedPartPhysics Striker, Receiver, HostEnclosure;
+        public bool FracturedIsStriker;
+        public float NormalSpeedMs, Severity, FragmentScale;
+        public Vec3 ContactPositionM;
+        public List<DebrisDropEvent> DebrisDrops = new List<DebrisDropEvent>();
+        public List<RollingEvent> DebrisRolls = new List<RollingEvent>();
+    }
+
+    public sealed class InverseRollingEvent
+    {
+        public float StartTimeSec, DurationSec;
+        public DerivedPartPhysics MovingPart, SurfacePart;
+        public float InitialSpeedMs, EndSpeedMs, BodyRadiusM, NormalForceN, SpinTiltRad;
+        public bool IsRollableShape;
+        public Vec3 StartPositionM, EndPositionM;
+    }
+
+    public sealed class InverseRotaryRatchetEvent
+    {
+        public float StartTimeSec, DurationSec;
+        public DerivedPartPhysics RotorPart, StatorPart, HostEnclosure;
+        public float RateStartHz, RateEndHz, PawlImpactSpeedMs, TorqueLoadRatio, SpringMix, CoilSizeMm, Tension, Regularity, SealedRatio;
+        public Vec3 ContactPositionM;
+        public List<float> DetentTimesSec = new List<float>();
+        public List<float> DetentSpeedsMs = new List<float>();
+    }
+
+    public sealed class InverseElasticRingEvent
+    {
+        public float TimeSec;
+        public DerivedPartPhysics ElasticPart, HostEnclosure;
+        public float NaturalFreqHz, SpringMix, Tension, CoilSizeMm, SupportDecayMs, EnergyJ;
+        public Vec3 PositionM;
     }
 
     public sealed class InverseContinuousSlideEvent
@@ -237,6 +305,10 @@ namespace PhysSE.Core
         public List<InverseContinuousSlideEvent> Slides = new List<InverseContinuousSlideEvent>();
         public List<InverseAirDisplacementEvent> AirEvents = new List<InverseAirDisplacementEvent>();
         public List<DynamicCavityTrack> DynamicCavities = new List<DynamicCavityTrack>();
+        public List<InverseFractureEvent> Fractures = new List<InverseFractureEvent>();
+        public List<InverseRollingEvent> Rolls = new List<InverseRollingEvent>();
+        public List<InverseRotaryRatchetEvent> RotaryRatchets = new List<InverseRotaryRatchetEvent>();
+        public List<InverseElasticRingEvent> ElasticRings = new List<InverseElasticRingEvent>();
         public float EstimatedDurationSec;
 
         // Static companion representation; aperture keyframes remain in this compiled plan.
@@ -266,6 +338,43 @@ namespace PhysSE.Core
                 layer.SpeedMs = e.PeakSpeedMs;
                 layer.SpeedEndMs = e.TerminalSpeedMs;
                 layer.NormalLoad = e.NormalForceN;
+                recipe.Layers.Add(layer);
+            }
+            foreach (var e in Rolls)
+            {
+                var layer = ContactLayer(e.MovingPart, e.SurfacePart);
+                layer.Kind = AtomicPrimitiveKind.MaterialFriction;
+                layer.TimeSec = e.StartTimeSec;
+                layer.DurationSec = e.DurationSec;
+                layer.SpeedMs = e.InitialSpeedMs;
+                layer.SpeedEndMs = e.EndSpeedMs;
+                layer.NormalLoad = e.NormalForceN;
+                recipe.Layers.Add(layer);
+            }
+            foreach (var e in RotaryRatchets)
+            {
+                var layer = ContactLayer(e.RotorPart, e.StatorPart);
+                layer.Kind = AtomicPrimitiveKind.RatchetTrain;
+                layer.TimeSec = e.StartTimeSec;
+                layer.DurationSec = e.DurationSec;
+                layer.RateStartHz = e.RateStartHz;
+                layer.RateEndHz = e.RateEndHz;
+                layer.SpeedMs = e.PawlImpactSpeedMs;
+                layer.NormalLoad = e.TorqueLoadRatio;
+                layer.Regularity = e.Regularity;
+                recipe.Layers.Add(layer);
+            }
+            foreach (var e in ElasticRings)
+            {
+                var layer = ContactLayer(e.ElasticPart, e.HostEnclosure ?? e.ElasticPart);
+                layer.Kind = AtomicPrimitiveKind.CoilSpring;
+                layer.TimeSec = e.TimeSec;
+                layer.DurationSec = Math.Max(0.02f, e.SupportDecayMs * 0.001f);
+                layer.FreqStartHz = e.NaturalFreqHz;
+                layer.SizeAMm = e.CoilSizeMm;
+                layer.NormalLoad = e.Tension;
+                layer.SupportDecayMs = e.SupportDecayMs;
+                layer.DecayMs = e.SupportDecayMs;
                 recipe.Layers.Add(layer);
             }
             foreach (var e in AirEvents)

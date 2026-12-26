@@ -17,7 +17,11 @@ internal static class InverseAcousticsChecks
         string json = definition.ToString();
         string[] forbidden = { "gun", "rifle", "pistol", "shutter", "camera", "clock", "door", "sword",
             "footstep", "explosion", "latch", "suitcase", "drawer", "銃", "シャッター", "時計", "ドア",
-            "足音", "爆発", "ラッチ", "引き出し", "スーツケース" };
+            "足音", "爆発", "ラッチ", "引き出し", "スーツケース",
+            "bottle", "mug", "cup", "ceramic", "coin", "marble", "dice", "ball", "dial", "knob",
+            "key", "watch", "screw", "bolt", "toggle", "switch", "clip", "trigger",
+            "ボトル", "カップ", "皿", "陶器", "コイン", "硬貨", "ビー玉", "球", "ダイヤル", "ノブ",
+            "鍵", "ネジ", "ボルト", "スイッチ", "クリップ", "トリガー", "掛け金" };
         // Decode JSON strings too: escaped Japanese must not bypass the check.
         string decoded = string.Join("\n", JsonStrings(definition));
         foreach (string word in forbidden)
@@ -70,6 +74,86 @@ internal static class InverseAcousticsChecks
         Check(reports[5].CentroidHz > reports[2].CentroidHz,
             "Glass cover centroid must exceed oak cover centroid.");
         CheckMcp(scenes[4]);
+
+
+        CheckPhase2StationarySilence();
+        var glassShatter = BuildGlassVesselDropShatter();
+        var glassMarble = BuildGlassMarbleDropBounce();
+        var dial = BuildMetalDetentDialTurn();
+        var bolt = BuildSteelBoltThreadedFastening();
+        var toggle = BuildMetalToggleElasticRelease();
+        var clip = BuildSlenderClipElasticRelease();
+        var suitcase = BuildMetalSuitcaseCloseDoubleLock();
+        InverseSceneSpec[] phase2Scenes = { glassShatter, glassMarble, BuildBrassDiscSpinRoll(),
+            BuildSteelBallRollingWoodTable(), dial, bolt, toggle, clip, suitcase };
+        var phase2Renders = phase2Scenes.Select(PhysSEEngine.RenderInverse).ToArray();
+        var phase2Reports = phase2Renders.Select(r => Healthy(r.Samples, r.Channels, r.SampleRate)).ToArray();
+        string? phase2Output = Environment.GetEnvironmentVariable("PHYSSE_INVERSE_PHASE2_DEMO_OUT_DIR");
+        if (!string.IsNullOrWhiteSpace(phase2Output))
+        {
+            Directory.CreateDirectory(phase2Output);
+            string[] names = { "ガラス容器_落下破砕_Inverse.wav", "ガラス球_机落下バウンドと転がり_Inverse.wav",
+                "真鍮円盤_転がりと回転収束_Inverse.wav", "鋼球_木製机上の転がり減速_Inverse.wav", "金属ダイヤルラチェット_クリック回転_Inverse.wav",
+                "金属ボルト_ねじ込み締付け_Inverse.wav", "金属トグルスイッチ_弾性解放_Inverse.wav", "金属板バネクリップ_弾性解放_Inverse.wav",
+                "金属スーツケース_蓋閉鎖とダブルロック_Inverse.wav" };
+            var summary = new StringBuilder();
+            for (int i = 0; i < phase2Scenes.Length; i++)
+            {
+                WavEncoder.WriteWavFile(Path.Combine(phase2Output, names[i]), phase2Renders[i], phase2Scenes[i].Export.BitDepth);
+                var r = phase2Reports[i];
+                var bands = r.BandEnergyRatios;
+                summary.AppendLine(FormattableString.Invariant($"{names[i]}: massKg={Mass(phase2Scenes[i]):F4}, durationSec={r.DurationSec:F3}, peakDb={r.PeakDb:F2}, rmsDb={r.RmsDb:F2}, centroidHz={r.CentroidHz:F1}, below250Hz={Low(r):F5}, lowT20Ms={r.BandDecay.SubLowLt300HzT20Ms:F2}, silent={r.IsSilent}, clipped={r.Clipped}, clippedSamples={r.ClippedSamples}"));
+                summary.AppendLine(FormattableString.Invariant($"  sub80={bands.SubLt80Hz:F5}, low80_250={bands.Low80To250Hz:F5}, lowMid250_800={bands.LowMid250To800Hz:F5}, mid800_2500={bands.Mid800To2500Hz:F5}, highMid2500_6k={bands.HighMid2500To6000Hz:F5}, high6k_12k={bands.High6000To12000Hz:F5}, air12k={bands.AirGt12000Hz:F5}"));
+                summary.AppendLine(FormattableString.Invariant($"  rolloff85Hz={r.Rolloff85Hz:F1}, flatness={r.MeanSpectralFlatness:F5}, peakToTail35MsDb={r.PhaseTransientProfile.PeakToTail35MsDb:F2}, peakToTail150MsDb={r.PhaseTransientProfile.PeakToTail150MsDb:F2}, midT20Ms={r.BandDecay.Mid300To2kHzT20Ms:F2}, highMidT20Ms={r.BandDecay.HighMid2kTo6kHzT20Ms:F2}, onsetCount={r.DiscreteOnsets.Count}"));
+                foreach (var segment in r.Segments)
+                    summary.AppendLine(FormattableString.Invariant($"  segment[{segment.StartSec:F2}-{segment.EndSec:F2}s]: rmsDb={segment.RmsDb:F2}, centroidHz={segment.CentroidHz:F1}"));
+            }
+            File.WriteAllText(Path.Combine(phase2Output, "metrics_summary.txt"), summary.ToString(), new UTF8Encoding(false));
+        }
+        for (int i = 0; i < phase2Scenes.Length; i++)
+            Check(phase2Renders[i].Samples.SequenceEqual(PhysSEEngine.RenderInverse(phase2Scenes[i]).Samples),
+                $"{phase2Scenes[i].Name}: render is not deterministic.");
+        var shatterPlan = PhysSEEngine.CompileInverse(glassShatter);
+        Check(shatterPlan.Fractures.Count == 1 && shatterPlan.Fractures[0].DebrisDrops.Count >= 4,
+            "Glass vessel must fracture into at least four debris drops.");
+        var marblePlan = PhysSEEngine.CompileInverse(glassMarble);
+        Check(marblePlan.Fractures.Count == 0 && marblePlan.Impacts.Count >= 3 && marblePlan.Rolls.Count >= 1,
+            "Glass sphere must bounce and roll without fracturing.");
+        var dialPlan = PhysSEEngine.CompileInverse(dial);
+        Check(dialPlan.RotaryRatchets.Count >= 1 && dialPlan.RotaryRatchets[0].DetentTimesSec.Count >= 8,
+            "Rotary motion must generate at least eight detents.");
+        Check(PhysSEEngine.CompileInverse(bolt).Slides.Count >= 3,
+            "Threaded fastening must generate at least three slide strokes.");
+        var clipPlan = PhysSEEngine.CompileInverse(clip);
+        var togglePlan = PhysSEEngine.CompileInverse(toggle);
+        Check(clipPlan.ElasticRings.Count >= 1 && togglePlan.ElasticRings.Count >= 1 &&
+            clipPlan.ElasticRings[0].NaturalFreqHz < togglePlan.ElasticRings[0].NaturalFreqHz,
+            "Slender leaf must ring below the shorter lever.");
+        var suitcasePlan = PhysSEEngine.CompileInverse(suitcase);
+        Check(suitcasePlan.Impacts.Any(e => e.Striker.Spec.Id == "cover" && e.TimeSec < 0.6f &&
+                e.SealedRatioAtImpact > 0.90f) &&
+            suitcasePlan.Impacts.Any(e => e.Striker.Spec.Id == "actuator_left" && e.TimeSec > 1.0f &&
+                e.TimeSec < 1.8f && e.SealedRatioAtImpact > 0.90f) &&
+            suitcasePlan.Impacts.Any(e => e.Striker.Spec.Id == "actuator_right" && e.TimeSec > 1.8f &&
+                e.SealedRatioAtImpact > 0.90f),
+            "Composite must couple the lid and both distinct snap impacts to the sealed enclosure.");
+        var suitcaseAudio = phase2Renders[8];
+        foreach (var window in new[] { (Start: 0.25f, End: 0.50f), (Start: 1.20f, End: 1.50f),
+            (Start: 2.00f, End: 2.30f) })
+        {
+            int start = (int)(window.Start * suitcaseAudio.SampleRate) * suitcaseAudio.Channels;
+            int end = (int)(window.End * suitcaseAudio.SampleRate) * suitcaseAudio.Channels;
+            Check(end <= suitcaseAudio.Samples.Length, "Composite action window must be present.");
+            double energy = 0;
+            for (int i = start; i < end; i++)
+                energy += (double)suitcaseAudio.Samples[i] * suitcaseAudio.Samples[i];
+            double rmsDb = 10.0 * Math.Log10(energy / (end - start));
+            Check(rmsDb > -45.0, $"Composite action window {window.Start:F2}-{window.End:F2}s must exceed -45 dBFS (rmsDb={rmsDb:F2}).");
+        }
+        CheckMcp(BuildGlassVesselDropShatter());
+        CheckMcp(BuildMetalDetentDialTurn());
+        CheckMcp(BuildMetalToggleElasticRelease());
+        CheckMcp(BuildMetalSuitcaseCloseDoubleLock());
 
         Console.WriteLine("Inverse acoustics checks passed.");
     }
@@ -258,6 +342,182 @@ internal static class InverseAcousticsChecks
         s.CamSnaps.Add(new InverseCamSnapSpec { ActuatorPartId = "actuator", CatchPartId = "catch_plate",
             HostEnclosurePartId = "enclosure", StartTimeSec = 0.24f, CamTravelM = 0.012f,
             InterferenceHeightM = 0.0024f, ActuationSpeedMs = 0.15f, PreloadForceN = 8.5f });
+        return s;
+    }
+
+
+    private static void CheckPhase2StationarySilence()
+    {
+        var free = BuildGlassVesselDropShatter();
+        free.FreeImpacts[0].DropHeightM = 0f;
+        free.FreeImpacts[0].InitialVelocityMs = Vec3.Zero;
+        free.FreeImpacts[0].AngularSpeedRadSec = 0f;
+        var roll = BuildBrassDiscSpinRoll();
+        roll.Rolling[0].InitialSpeedMs = 0f;
+        roll.Rolling[0].SpinTiltRad = 0f;
+        var rotary = BuildMetalDetentDialTurn();
+        rotary.RotaryRatchets[0].TotalRotationRad = 0f;
+        var threaded = BuildSteelBoltThreadedFastening();
+        threaded.ThreadedRotations[0].TotalRotationRad = 0f;
+        var elastic = BuildMetalToggleElasticRelease();
+        elastic.ElasticReleases[0].DeflectionM = 0f;
+        elastic.ElasticReleases[0].PreloadForceN = 0f;
+        foreach (var scene in new[] { free, roll, rotary, threaded, elastic })
+        {
+            var audio = PhysSEEngine.RenderInverse(scene);
+            Check(audio.Samples.Length > 0 && audio.Samples.All(s => s == 0f),
+                $"{scene.Name}: stationary primitive must be exactly silent.");
+        }
+    }
+
+    private static InverseSupportSpec Free() => new InverseSupportSpec { Kind = InverseSupportKind.Free };
+
+    private static InverseSupportSpec Fastened(string parent) => new InverseSupportSpec
+    { Kind = InverseSupportKind.FastenedToParent, ParentPartId = parent,
+        SupportMaterial = MaterialId.Steel, JointPreloadN = 22f, ContactAreaRatio = 0.65f };
+
+    private static InversePartSpec RoundPart(string id, MaterialId material, ShapeKind shape,
+        Vec3 dimensions, Vec3 position, InverseSupportSpec support, float wall = 0f, int openings = 0)
+    {
+        var part = Box(id, material, dimensions, wall, openings, position, support);
+        part.Shape = shape;
+        return part;
+    }
+
+    internal static InverseSceneSpec BuildGlassVesselDropShatter()
+    {
+        var s = new InverseSceneSpec { Name = "GlassVesselDropShatter", DurationSec = 2.4f };
+        s.Room.FloorMaterial = MaterialId.Concrete;
+        s.Parts.Add(RoundPart("vessel", MaterialId.Glass, ShapeKind.Cylinder,
+            new Vec3(0.08f, 0.14f, 0.08f), new Vec3(0f, 1.05f, 0f), Free(), 0.0024f, 1));
+        s.FreeImpacts.Add(new InverseFreeImpactSpec { MovingPartId = "vessel", DropHeightM = 1.05f,
+            AllowBrittleFracture = true, FractureFragmentScale = 0.80f });
+        return s;
+    }
+
+    internal static InverseSceneSpec BuildGlassMarbleDropBounce()
+    {
+        var s = new InverseSceneSpec { Name = "GlassMarbleDropBounce", DurationSec = 2.4f };
+        s.Parts.Add(Box("table", MaterialId.HardwoodOak, new Vec3(0.90f, 0.028f, 0.65f),
+            0f, 0, new Vec3(0f, 0.76f, 0f), Surface(0.90f, 0.65f)));
+        s.Parts.Add(RoundPart("sphere", MaterialId.Glass, ShapeKind.Sphere,
+            new Vec3(0.022f, 0.022f, 0.022f), new Vec3(-0.22f, 1.10f, 0f), Free()));
+        s.FreeImpacts.Add(new InverseFreeImpactSpec { MovingPartId = "sphere", TargetPartId = "table",
+            DropHeightM = 0.32f, InitialVelocityMs = new Vec3(0.42f, 0f, 0.06f),
+            AllowBrittleFracture = true, TransitionToRolling = true });
+        return s;
+    }
+
+    internal static InverseSceneSpec BuildBrassDiscSpinRoll()
+    {
+        var s = new InverseSceneSpec { Name = "BrassDiscSpinRoll", DurationSec = 2.4f };
+        s.Parts.Add(Box("table", MaterialId.HardwoodOak, new Vec3(0.90f, 0.028f, 0.65f),
+            0f, 0, new Vec3(0f, 0.76f, 0f), Surface(0.90f, 0.65f)));
+        s.Parts.Add(RoundPart("disc", MaterialId.BrassBell, ShapeKind.Cylinder,
+            new Vec3(0.026f, 0.0022f, 0.026f), new Vec3(-0.20f, 0.78f, 0f), Free()));
+        s.Rolling.Add(new InverseRollingSpec { MovingPartId = "disc", SurfacePartId = "table",
+            InitialSpeedMs = 0.55f, TravelDirection = new Vec3(1f, 0f, 0f),
+            SpinTiltRad = 0.34f, MaxDurationSec = 1.8f });
+        return s;
+    }
+
+    internal static InverseSceneSpec BuildSteelBallRollingWoodTable()
+    {
+        var s = new InverseSceneSpec { Name = "SteelBallRollingWoodTable", DurationSec = 2.6f };
+        s.Parts.Add(Box("table", MaterialId.HardwoodOak, new Vec3(0.95f, 0.055f, 0.55f),
+            0.012f, 1, new Vec3(0f, 0.75f, 0f), Surface(0.95f, 0.65f)));
+        s.Parts.Add(RoundPart("sphere", MaterialId.Steel, ShapeKind.Sphere,
+            new Vec3(0.028f, 0.028f, 0.028f), new Vec3(-0.36f, 0.79f, 0f), Free()));
+        s.Rolling.Add(new InverseRollingSpec { MovingPartId = "sphere", SurfacePartId = "table",
+            InitialSpeedMs = 0.95f, TravelDirection = new Vec3(1f, 0f, 0f), MaxDurationSec = 2.2f });
+        return s;
+    }
+
+    internal static InverseSceneSpec BuildMetalDetentDialTurn()
+    {
+        var s = new InverseSceneSpec { Name = "MetalDetentDialTurn", DurationSec = 1.8f };
+        s.Parts.Add(Box("housing", MaterialId.Aluminum, new Vec3(0.18f, 0.09f, 0.14f),
+            0.0016f, 0, new Vec3(0f, 0.80f, 0f), Surface(0.85f, 0.65f)));
+        s.Parts.Add(RoundPart("rotor", MaterialId.Steel, ShapeKind.Cylinder,
+            new Vec3(0.044f, 0.018f, 0.044f), new Vec3(0f, 0.85f, -0.07f), Fastened("housing")));
+        s.Parts.Add(Box("stator", MaterialId.Steel, new Vec3(0.014f, 0.005f, 0.008f),
+            0f, 0, new Vec3(0.018f, 0.85f, -0.07f), Fastened("housing")));
+        s.RotaryRatchets.Add(new InverseRotaryRatchetSpec { RotorPartId = "rotor", PawlOrStatorPartId = "stator",
+            HostEnclosurePartId = "housing", StartTimeSec = 0.15f, DetentCountPerRev = 24,
+            TotalRotationRad = 3.14f, InitialAngularSpeedRadSec = 4.8f, EndAngularSpeedRadSec = 2.0f,
+            DriveTorqueNm = 0.14f, DetentDepthM = 0.0014f, ShaftFrictionPreloadN = 1.4f, Regularity = 0.92f });
+        return s;
+    }
+
+    internal static InverseSceneSpec BuildSteelBoltThreadedFastening()
+    {
+        var s = new InverseSceneSpec { Name = "SteelBoltThreadedFastening", DurationSec = 2.4f };
+        s.Parts.Add(Box("housing", MaterialId.Steel, new Vec3(0.22f, 0.08f, 0.18f),
+            0.0020f, 0, new Vec3(0f, 0.78f, 0f), Surface(0.85f, 0.65f)));
+        s.Parts.Add(RoundPart("nut", MaterialId.Steel, ShapeKind.Cylinder,
+            new Vec3(0.022f, 0.016f, 0.022f), new Vec3(0f, 0.825f, 0f), Fastened("housing")));
+        s.Parts.Add(RoundPart("shaft", MaterialId.Steel, ShapeKind.Cylinder,
+            new Vec3(0.012f, 0.052f, 0.012f), new Vec3(0f, 0.85f, 0f), Fastened("housing")));
+        s.ThreadedRotations.Add(new InverseThreadedRotationSpec { RotatingPartId = "shaft", MatingPartId = "nut",
+            HostEnclosurePartId = "housing", StartTimeSec = 0.15f, ThreadPitchM = 0.0015f,
+            TotalRotationRad = 18.85f, MeanAngularSpeedRadSec = 13.0f, TurnStrokes = 3,
+            AxialPreloadStartN = 1.5f, AxialPreloadEndN = 18.0f, ThreadClearanceM = 0.00018f, SeatAtEnd = true });
+        return s;
+    }
+
+    internal static InverseSceneSpec BuildMetalToggleElasticRelease()
+    {
+        var s = new InverseSceneSpec { Name = "MetalToggleElasticRelease", DurationSec = 1.2f };
+        s.Parts.Add(Box("housing", MaterialId.Aluminum, new Vec3(0.14f, 0.07f, 0.10f),
+            0.0015f, 0, new Vec3(0f, 0.80f, 0f), Surface(0.85f, 0.60f)));
+        s.Parts.Add(Box("stop", MaterialId.Steel, new Vec3(0.014f, 0.008f, 0.010f),
+            0f, 0, new Vec3(0f, 0.84f, -0.05f), Fastened("housing")));
+        s.Parts.Add(Box("lever", MaterialId.Steel, new Vec3(0.024f, 0.003f, 0.008f),
+            0f, 0, new Vec3(0f, 0.84f, -0.052f), Fastened("housing")));
+        s.ElasticReleases.Add(new InverseElasticReleaseSpec { ElasticPartId = "lever", StopPartId = "stop",
+            HostEnclosurePartId = "housing", StartTimeSec = 0.20f, DeflectionM = 0.0035f,
+            PreloadForceN = 4.5f, LoadDurationSec = 0.038f, ReboundCount = 2 });
+        return s;
+    }
+
+    internal static InverseSceneSpec BuildSlenderClipElasticRelease()
+    {
+        var s = new InverseSceneSpec { Name = "SlenderClipElasticRelease", DurationSec = 1.5f };
+        s.Parts.Add(Box("housing", MaterialId.Steel, new Vec3(0.24f, 0.10f, 0.16f),
+            0.0014f, 0, new Vec3(0f, 0.79f, 0f), Surface(0.85f, 0.65f)));
+        s.Parts.Add(Box("stop", MaterialId.Steel, new Vec3(0.020f, 0.010f, 0.008f),
+            0f, 0, new Vec3(0f, 0.84f, -0.08f), Fastened("housing")));
+        s.Parts.Add(Box("leaf", MaterialId.Steel, new Vec3(0.075f, 0.0012f, 0.014f),
+            0f, 0, new Vec3(0f, 0.84f, -0.082f), Fastened("housing")));
+        s.ElasticReleases.Add(new InverseElasticReleaseSpec { ElasticPartId = "leaf", StopPartId = "stop",
+            HostEnclosurePartId = "housing", StartTimeSec = 0.20f, DeflectionM = 0.0085f,
+            PreloadForceN = 3.2f, LoadDurationSec = 0.025f, ReboundCount = 2 });
+        return s;
+    }
+
+    internal static InverseSceneSpec BuildMetalSuitcaseCloseDoubleLock()
+    {
+        var s = HingedBox("MetalSuitcaseCloseDoubleLock", MaterialId.Steel,
+            new Vec3(0.48f, 0.16f, 0.34f), new Vec3(0.48f, 0.042f, 0.34f),
+            0.0011f, 0.0011f, 0.90f, 0.0009f, 0.95f, 0.72f, MaterialId.Steel, 0.18f);
+        s.DurationSec = 2.85f;
+        s.HingedClosures.Add(new InverseHingedClosureSpec { MovingPartId = "cover", BasePartId = "base",
+            StartTimeSec = 0.14f, HingeRadiusM = 0.34f, InitialAngleRad = 0.42f,
+            AppliedClosingTorqueNm = 0.04f, GravityMps2 = 9.81f, HingePinRadiusM = 0.003f,
+            HingeFrictionPreloadN = 2.2f, FinalOpenApertureRatio = 0.015f });
+        foreach (bool left in new[] { true, false })
+        {
+            string side = left ? "left" : "right";
+            var position = new Vec3(left ? -0.17f : 0.17f, 0.85f, -0.17f);
+            s.Parts.Add(Box("catch_" + side, MaterialId.Steel, new Vec3(0.036f, 0.014f, 0.007f),
+                0f, 0, position, Fastened("base")));
+            s.Parts.Add(Box("actuator_" + side, MaterialId.Steel, new Vec3(0.048f, 0.016f, 0.009f),
+                0.0020f, 2, position, Fastened("base")));
+            s.CamSnaps.Add(new InverseCamSnapSpec { ActuatorPartId = "actuator_" + side,
+                CatchPartId = "catch_" + side, HostEnclosurePartId = "base",
+                StartTimeSec = left ? 1.18f : 1.98f, CamTravelM = 0.014f, InterferenceHeightM = 0.0028f,
+                ActuationSpeedMs = left ? 0.14f : 0.15f, PreloadForceN = left ? 9.5f : 10.2f });
+        }
         return s;
     }
 

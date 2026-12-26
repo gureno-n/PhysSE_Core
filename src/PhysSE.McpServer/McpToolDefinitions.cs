@@ -811,7 +811,7 @@ namespace PhysSE.McpServer
                 new
                 {
                     name = "synthesize_inverse",
-                    description = "Synthesize deterministic physical audio WAV from 3D structural part geometries, physical materials, support impedances, and kinematic interactions (linearSlides, hingedClosures, camSnaps) without timbral presets.",
+                    description = "Synthesize deterministic physical audio WAV from 3D structural part geometries, physical materials, support impedances, and kinematic interactions (linearSlides, hingedClosures, camSnaps, freeImpacts, rolling, rotaryRatchets, threadedRotations, elasticReleases) without timbral presets.",
                     inputSchema = ParseSchema(@"
                     {
                       ""type"": ""object"",
@@ -932,6 +932,106 @@ namespace PhysSE.McpServer
                                   ""springStiffnessNPerM"": { ""type"": ""number"" },
                                   ""actuationSpeedMs"": { ""type"": ""number"" },
                                   ""preloadForceN"": { ""type"": ""number"" }
+                                }
+                              }
+                            },
+                            ""freeImpacts"": {
+                              ""type"": ""array"",
+                              ""items"": {
+                                ""type"": ""object"",
+                                ""additionalProperties"": false,
+                                ""properties"": {
+                                  ""movingPartId"": { ""type"": ""string"" },
+                                  ""targetPartId"": { ""type"": ""string"" },
+                                  ""startTimeSec"": { ""type"": ""number"" },
+                                  ""dropHeightM"": { ""type"": ""number"" },
+                                  ""initialVelocityMs"": { ""type"": [ ""array"", ""object"" ] },
+                                  ""gravityMps2"": { ""type"": ""number"" },
+                                  ""angularSpeedRadSec"": { ""type"": ""number"" },
+                                  ""allowBrittleFracture"": { ""type"": ""boolean"" },
+                                  ""fractureFragmentScale"": { ""type"": ""number"" },
+                                  ""transitionToRolling"": { ""type"": ""boolean"" },
+                                  ""maxBounces"": { ""type"": ""integer"" }
+                                }
+                              }
+                            },
+                            ""rolling"": {
+                              ""type"": ""array"",
+                              ""items"": {
+                                ""type"": ""object"",
+                                ""additionalProperties"": false,
+                                ""properties"": {
+                                  ""movingPartId"": { ""type"": ""string"" },
+                                  ""surfacePartId"": { ""type"": ""string"" },
+                                  ""startTimeSec"": { ""type"": ""number"" },
+                                  ""initialSpeedMs"": { ""type"": ""number"" },
+                                  ""travelDirection"": { ""type"": [ ""array"", ""object"" ] },
+                                  ""gravityMps2"": { ""type"": ""number"" },
+                                  ""surfaceSlopeDeg"": { ""type"": ""number"" },
+                                  ""maxDurationSec"": { ""type"": ""number"" },
+                                  ""spinTiltRad"": { ""type"": ""number"" }
+                                }
+                              }
+                            },
+                            ""rotaryRatchets"": {
+                              ""type"": ""array"",
+                              ""items"": {
+                                ""type"": ""object"",
+                                ""additionalProperties"": false,
+                                ""properties"": {
+                                  ""rotorPartId"": { ""type"": ""string"" },
+                                  ""pawlOrStatorPartId"": { ""type"": ""string"" },
+                                  ""hostEnclosurePartId"": { ""type"": ""string"" },
+                                  ""startTimeSec"": { ""type"": ""number"" },
+                                  ""detentCountPerRev"": { ""type"": ""integer"" },
+                                  ""totalRotationRad"": { ""type"": ""number"" },
+                                  ""initialAngularSpeedRadSec"": { ""type"": ""number"" },
+                                  ""endAngularSpeedRadSec"": { ""type"": ""number"" },
+                                  ""driveTorqueNm"": { ""type"": ""number"" },
+                                  ""pawlSpringStiffnessNPerM"": { ""type"": ""number"" },
+                                  ""detentDepthM"": { ""type"": ""number"" },
+                                  ""shaftFrictionPreloadN"": { ""type"": ""number"" },
+                                  ""regularity"": { ""type"": ""number"" }
+                                }
+                              }
+                            },
+                            ""threadedRotations"": {
+                              ""type"": ""array"",
+                              ""items"": {
+                                ""type"": ""object"",
+                                ""additionalProperties"": false,
+                                ""properties"": {
+                                  ""rotatingPartId"": { ""type"": ""string"" },
+                                  ""matingPartId"": { ""type"": ""string"" },
+                                  ""hostEnclosurePartId"": { ""type"": ""string"" },
+                                  ""startTimeSec"": { ""type"": ""number"" },
+                                  ""threadPitchM"": { ""type"": ""number"" },
+                                  ""totalRotationRad"": { ""type"": ""number"" },
+                                  ""meanAngularSpeedRadSec"": { ""type"": ""number"" },
+                                  ""turnStrokes"": { ""type"": ""integer"" },
+                                  ""axialPreloadStartN"": { ""type"": ""number"" },
+                                  ""axialPreloadEndN"": { ""type"": ""number"" },
+                                  ""threadClearanceM"": { ""type"": ""number"" },
+                                  ""seatAtEnd"": { ""type"": ""boolean"" }
+                                }
+                              }
+                            },
+                            ""elasticReleases"": {
+                              ""type"": ""array"",
+                              ""items"": {
+                                ""type"": ""object"",
+                                ""additionalProperties"": false,
+                                ""properties"": {
+                                  ""elasticPartId"": { ""type"": ""string"" },
+                                  ""stopPartId"": { ""type"": ""string"" },
+                                  ""hostEnclosurePartId"": { ""type"": ""string"" },
+                                  ""startTimeSec"": { ""type"": ""number"" },
+                                  ""deflectionM"": { ""type"": ""number"" },
+                                  ""stiffnessNPerM"": { ""type"": ""number"" },
+                                  ""preloadForceN"": { ""type"": ""number"" },
+                                  ""loadDurationSec"": { ""type"": ""number"" },
+                                  ""springRingRatio"": { ""type"": ""number"" },
+                                  ""reboundCount"": { ""type"": ""integer"" }
                                 }
                               }
                             },

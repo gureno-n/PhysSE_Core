@@ -145,6 +145,45 @@ def main():
                 })
                 assert m.analyze(path)["safety"]["isSilent"] == expect_silence, filename
             print("PASS strict no-contact/plate hit and slider early stop/end contact over MCP")
+
+            assert "synthesize_inverse" in schemas, schemas.keys()
+            inverse_properties = schemas["synthesize_inverse"]["properties"]["inverseScene"]["properties"]
+            for primitive in ("freeImpacts", "rolling", "rotaryRatchets",
+                              "threadedRotations", "elasticReleases"):
+                assert primitive in inverse_properties, primitive
+            inverse_scene = {
+                "durationSec": 0.8, "seed": 87,
+                "parts": [
+                    {"id": "ball", "material": "Steel", "shape": "Sphere",
+                     "dimensionsM": [0.03, 0.03, 0.03], "positionM": [0.0, 0.5, 0.0],
+                     "support": {"kind": "Free"}},
+                    {"id": "plate", "material": "Steel", "shape": "Plate",
+                     "dimensionsM": [0.3, 0.004, 0.25], "positionM": [0.0, 0.05, 0.0]},
+                ],
+                "room": {"enableFloor": False, "enableReverb": False},
+                "freeImpacts": [{"movingPartId": "ball", "targetPartId": "plate",
+                                 "dropHeightM": 0.0, "initialVelocityMs": [0.0, 0.0, 0.0],
+                                 "angularSpeedRadSec": 0.0}],
+            }
+            stationary_inverse = m.tool("synthesize_inverse", {
+                "outputPath": str(current / "inverse-stationary.wav"),
+                "inverseScene": inverse_scene,
+            })
+            assert stationary_inverse["isSilent"] == True, stationary_inverse
+            inverse_scene["freeImpacts"][0]["dropHeightM"] = 0.45
+            inverse_scene["elasticReleases"] = [
+                {"elasticPartId": "plate", "stopPartId": "ball",
+                 "startTimeSec": 0.1, "deflectionM": 0.002, "stiffnessNPerM": 200.0},
+            ]
+            active_inverse = m.tool("synthesize_inverse", {
+                "outputPath": str(current / "inverse-active.wav"),
+                "inverseScene": inverse_scene,
+            })
+            assert active_inverse["isSilent"] == False, active_inverse
+            assert active_inverse["clipped"] == False, active_inverse
+            assert Path(active_inverse["outputPath"]).exists(), active_inverse
+            assert m.analyze(active_inverse["outputPath"])["safety"]["isSilent"] == False
+            print("PASS synthesize_inverse schema and Phase 2 primitives over MCP")
         if args.baseline_dll:
             original = base / "original"
             original.mkdir()
