@@ -104,46 +104,57 @@ namespace PhysSE.Core
                 {
                     var frac = plan.Fractures[idx];
                     if (frac.TimeSec >= durationSec) continue;
-                    SynthesizeFractureEvent(scratch, sr, frac, unchecked(spec.Seed + idx * 401 + 109));
+                    int seed = unchecked(spec.Seed + idx * 401 + 109);
+                    var a = frac.Striker.EquivalentBody.Clone();
+                    var b = frac.Receiver.EquivalentBody.Clone();
+                    b.IsStatic = true;
+                    int fracIdx = frac.FracturedIsStriker ? 0 : 1;
+                    var debBody = frac.FracturedIsStriker ? a : b;
+                    var flrBody = frac.FracturedIsStriker ? b : a;
+                    float crackSpanSec = Math.Max(0.68f, DebrisSynthesizer.FractureWindowSec(debBody.Material) + 0.58f);
+                    var local = new float[Math.Min(totalSamples, Math.Max(64, (int)Math.Ceiling(crackSpanSec * sr)))];
+                    var impactEv = new ImpactEvent(0f, frac.ContactPositionM, Vec3.UnitY, frac.NormalSpeedMs, 0f, 1f);
+                    DebrisSynthesizer.SynthesizeFractureCrack(local, sr, impactEv, a, b, frac.FragmentScale, frac.Severity, fracIdx, seed + 701);
+                    DebrisSynthesizer.SynthesizeMicroDebrisCloud(local, sr, impactEv, a, b, frac.FragmentScale, frac.Severity, fracIdx, seed + 907);
+                    int start = Start(frac.TimeSec, sr, scratch.Length);
+                    for (int i = 0; i < local.Length && start + i < scratch.Length; i++) scratch[start + i] += local[i] * 0.68f;
                     Flush(frac.TimeSec, frac.ContactPositionM, frac.Receiver, frac.HostEnclosure);
+                    foreach (var drop in frac.DebrisDrops)
+                    {
+                        if (drop.FloorHitTimeSec >= durationSec) continue;
+                        local = new float[Math.Max(64, (int)Math.Ceiling(0.25f * sr))];
+                        var shifted = new DebrisDropEvent(Math.Max(0f, drop.LaunchTimeSec - drop.FloorHitTimeSec), 0f,
+                            drop.LaunchPos, drop.HitPos, drop.HitSpeed, drop.PieceSize, drop.IsWaterDrop, drop.BounceIndex, drop.ScaleTier, drop.Seed);
+                        DebrisSynthesizer.SynthesizeDebrisBounce(local, sr, shifted, debBody.Material, flrBody.Material, debBody.Hardness, flrBody.Hardness, debBody.Resonance, frac.Severity, 0f);
+                        start = Start(drop.FloorHitTimeSec, sr, scratch.Length);
+                        for (int i = 0; i < local.Length && start + i < scratch.Length; i++) scratch[start + i] += local[i] * 0.68f;
+                        Flush(drop.FloorHitTimeSec, drop.HitPos, null, null);
+                    }
+                    foreach (var roll in frac.DebrisRolls)
+                    {
+                        if (roll.StartTimeSec >= durationSec) continue;
+                        local = new float[Math.Max(64, (int)Math.Ceiling((roll.DurationSec + 0.08f) * sr))];
+                        var shifted = new RollingEvent(0f, roll.DurationSec, roll.StartPosition, roll.EndPosition,
+                            roll.InitialSpeed, roll.BodyRadius, roll.PieceSize, roll.IsDebris, roll.IsRollableShape, roll.Seed);
+                        DebrisSynthesizer.SynthesizeDebrisRoll(local, sr, shifted, debBody.Material, flrBody.Material, debBody.Hardness, debBody.Resonance, frac.Severity, 0f);
+                        start = Start(roll.StartTimeSec, sr, scratch.Length);
+                        for (int i = 0; i < local.Length && start + i < scratch.Length; i++) scratch[start + i] += local[i] * 0.68f;
+                        Flush(roll.StartTimeSec, Vec3.Lerp(roll.StartPosition, roll.EndPosition, 0.5f), null, null);
+                    }
                 }
                 for (int idx = 0; idx < plan.Rolls.Count; idx++)
                 {
                     var rl = plan.Rolls[idx];
                     if (rl.StartTimeSec >= durationSec || rl.DurationSec <= 0f) continue;
                     int seed = unchecked(spec.Seed + idx * 419 + 127);
-                    if (Vec3.Distance(rl.StartPositionM, rl.EndPositionM) > 0.08f && rl.DurationSec > 0.30f)
-                    {
-                        var local = new float[totalSamples];
-                        SynthesizeRollingEvent(local, sr, rl, seed);
-                        int first = Start(rl.StartTimeSec, sr, totalSamples);
-                        ApplyCavities(local, first, rl.SurfacePart, null);
-                        Sanitize(local, first);
-                        int stop = local.Length;
-                        while (stop > first && local[stop - 1] == 0f) stop--;
-                        int step = Math.Max(1, (int)Math.Round(0.25f * sr));
-                        // Centered Hann windows with a half-window step form a partition of unity.
-                        // Include the last center beyond the signal to preserve both boundaries.
-                        for (int center = first; center < stop + step; center += step)
-                        {
-                            int from = Math.Max(first, center - step);
-                            int to = Math.Min(stop, center + step);
-                            for (int i = from; i < to; i++)
-                            {
-                                float phase = (i - center) / (float)step;
-                                float weight = 0.5f + 0.5f * (float)Math.Cos(Pi * phase);
-                                scratch[i] = local[i] * weight;
-                            }
-                            float uChunk = MathEx.Clamp01((center - first) / (sr * rl.DurationSec));
-                            mixer.MixAndClear(scratch, from / (float)sr,
-                                Vec3.Lerp(rl.StartPositionM, rl.EndPositionM, uChunk));
-                        }
-                    }
+                    SynthesizeRollingEvent(scratch, sr, rl, seed);
+                    int startSample = Start(rl.StartTimeSec, sr, scratch.Length);
+                    ApplyCavities(scratch, startSample, rl.SurfacePart, null);
+                    Sanitize(scratch, startSample);
+                    if (Vec3.Distance(rl.StartPositionM, rl.EndPositionM) > 0.04f && rl.DurationSec > 0.04f)
+                        mixer.MixMovingAndClear(scratch, rl.StartTimeSec, rl.DurationSec, rl.StartPositionM, rl.EndPositionM);
                     else
-                    {
-                        SynthesizeRollingEvent(scratch, sr, rl, seed);
-                        Flush(rl.StartTimeSec, Vec3.Lerp(rl.StartPositionM, rl.EndPositionM, 0.5f), rl.SurfacePart, null);
-                    }
+                        mixer.MixAndClear(scratch, rl.StartTimeSec, Vec3.Lerp(rl.StartPositionM, rl.EndPositionM, 0.5f));
                 }
                 for (int idx = 0; idx < plan.RotaryRatchets.Count; idx++)
                 {
@@ -263,12 +274,17 @@ namespace PhysSE.Core
             float tau = ContactTime(ev);
             if (ev.IsFreeImpact)
             {
+                float strikerIntact = ev.FractureDampingStriker > 0f ? 1f / (1f + ev.FractureDampingStriker * 0.12f) : 1f;
+                float receiverIntact = ev.FractureDampingReceiver > 0f ? 1f / (1f + ev.FractureDampingReceiver * 0.12f) : 1f;
+                float maxFracDamp = Math.Max(ev.FractureDampingStriker, ev.FractureDampingReceiver);
+                float recoilIntact = maxFracDamp > 0f ? MathEx.Clamp(1f / (1f + maxFracDamp * 0.08f), 0.12f, 1f) : 1f;
                 float freeScale = MathEx.Clamp((float)Math.Pow(massRatio, 0.45) * 0.62f, 0.06f, 0.90f);
+                if (maxFracDamp > 0f) freeScale *= MathEx.Lerp(1f, 0.68f, MathEx.Clamp01(maxFracDamp / 45f));
                 if (ev.NormalSpeedMs < 0.25f) freeScale *= ev.NormalSpeedMs / 0.25f;
                 var impactEv = new ImpactEvent(ev.TimeSec, ev.ContactPositionM, new Vec3(0f, 1f, 0f), ev.NormalSpeedMs, ev.TangentialSpeedMs, freeScale);
                 ModalSynthesizer.SynthesizeImpactPair(target, sr, impactEv, a, b, seed, 0f, 0f, ev.FractureDampingStriker, ev.FractureDampingReceiver);
-                if (ev.Receiver.IsHollow) Synthesize3DHollowEnclosure(target, sr, ev, ev.Receiver, tau, 0.85f, seed + 2);
-                if (ev.Striker.IsHollow) Synthesize3DHollowEnclosure(target, sr, ev, ev.Striker, tau, 0.68f, seed + 1);
+                if (ev.Receiver.IsHollow && receiverIntact >= 0.12f) Synthesize3DHollowEnclosure(target, sr, ev, ev.Receiver, tau, 0.85f * receiverIntact, seed + 2);
+                if (ev.Striker.IsHollow && strikerIntact >= 0.12f) Synthesize3DHollowEnclosure(target, sr, ev, ev.Striker, tau, 0.68f * strikerIntact, seed + 1);
                 if (ev.HostEnclosure != null && ev.HostEnclosure.IsHollow && ev.HostEnclosure != ev.Receiver && ev.HostEnclosure != ev.Striker)
                 {
                     float z1 = ev.Receiver.DrivingPointImpedanceNsPerM;
@@ -276,7 +292,7 @@ namespace PhysSE.Core
                     float transmission = 2f * (float)Math.Sqrt(z1 * z2) / Math.Max(1e-5f, z1 + z2);
                     Synthesize3DHollowEnclosure(target, sr, ev, ev.HostEnclosure, tau, 0.24f * transmission, seed + 3);
                 }
-                SynthesizeSupportSurfaceRecoil(target, sr, ev, tau);
+                SynthesizeSupportSurfaceRecoil(target, sr, ev, tau, recoilIntact);
             }
             else if (ev.IsDetentImpact)
             {
@@ -353,7 +369,7 @@ namespace PhysSE.Core
                 DebrisSynthesizer.SynthesizeDebrisRoll(local, sr, shifted, debBody.Material, flrBody.Material, debBody.Hardness, debBody.Resonance, frac.Severity, 0f);
             }
             int start = Start(frac.TimeSec, sr, target.Length);
-            for (int i = 0; i < local.Length && start + i < target.Length; i++) target[start + i] += local[i] * 0.52f;
+            for (int i = 0; i < local.Length && start + i < target.Length; i++) target[start + i] += local[i] * 0.68f;
         }
 
         private static void SynthesizeRollingEvent(float[] target, int sr, InverseRollingEvent rl, int seed)
@@ -362,46 +378,17 @@ namespace PhysSE.Core
             var a = rl.MovingPart.EquivalentBody.Clone();
             var b = rl.SurfacePart.EquivalentBody.Clone();
             b.IsStatic = true;
+            float resSup = (rl.SurfacePart.IsHollow || rl.SurfacePart.Spec.Shape == ShapeKind.Plate) ? 0.45f : 0.28f;
             FrictionSynthesizer.SynthesizeRolling(local, sr, new RollingEvent(0f, rl.DurationSec, rl.StartPositionM, rl.EndPositionM,
-                rl.InitialSpeedMs, rl.BodyRadiusM, a.Size, false, rl.IsRollableShape, seed), a, b, seed, 0.58f);
-            int rollLen = Math.Min(local.Length, Math.Max(32, (int)(rl.DurationSec * sr)));
+                rl.InitialSpeedMs, rl.BodyRadiusM, a.Size, false, rl.IsRollableShape, seed), a, b, seed, resSup);
             for (int i = 0; i < local.Length; i++) local[i] *= 1.15f;
-            var rng = new DeterministicRng(seed ^ 0x41B9);
-            float avgRough = MathEx.Clamp01(0.5f * (a.Roughness + b.Roughness));
-            float uneven = MathEx.Clamp01(b.Unevenness + a.Unevenness * 0.6f);
-            float pairE = 0.5f * (rl.MovingPart.MaterialDef.YoungsModulusGpa + rl.SurfacePart.MaterialDef.YoungsModulusGpa);
-            float stiff = MathEx.Clamp01(((float)Math.Log10(Math.Max(0.05, pairE)) + 1f) / 3.65f);
-            var grainBp = new SvfFilter(); grainBp.SetCoefficients(MathEx.Clamp(MathEx.Lerp(380f, 1550f, stiff * (0.45f + 0.55f * avgRough)), 300f, 2200f), 0.78f, sr);
-            var grainLp = new SvfFilter(); grainLp.SetCoefficients(MathEx.Clamp(MathEx.Lerp(1200f, 3600f, stiff), 900f, 4000f), 0.707f, sr);
-            var lowRumble = new SvfFilter(); lowRumble.SetCoefficients(MathEx.Clamp(MathEx.Lerp(110f, 260f, stiff), 95f, 280f), 0.75f, sr);
-            double nextBump = rng.Range(0.008f, 0.028f) * MathEx.Lerp(1.35f, 0.55f, avgRough);
-            float pulse = 0f; float pulseDec = (float)Math.Exp(-1.0 / (0.0024 * sr));
-            float massGain = MathEx.Clamp((float)Math.Pow(Math.Max(0.004f, rl.MovingPart.MassKg) / 0.05f, 0.28), 0.42f, 1.55f);
-            int atk = Math.Min(rollLen / 6, (int)(0.018f * sr)), rel = Math.Min(rollLen / 3, (int)(0.065f * sr));
-            for (int i = 0; i < rollLen; i++)
-            {
-                float u = i / (float)Math.Max(1, rollLen);
-                float vNow = Math.Max(0f, MathEx.Lerp(rl.InitialSpeedMs, rl.EndSpeedMs, u));
-                nextBump -= vNow / sr;
-                if (nextBump <= 0.0 && vNow > 0.03f)
-                {
-                    nextBump += rng.Range(0.007f, 0.030f) * MathEx.Lerp(1.40f, 0.55f, avgRough);
-                    pulse += (rng.NextFloat() * 2f - 1f) * MathEx.Clamp(vNow / 0.75f, 0.14f, 1.6f) * (0.45f + 0.55f * avgRough + 0.55f * uneven);
-                }
-                pulse *= pulseDec;
-                float velCurve = MathEx.Clamp((float)Math.Pow(vNow / 0.80f, 0.95), 0f, 1.5f);
-                float fine = (rng.NextFloat() * 2f - 1f) * 0.24f * (0.35f + 0.65f * avgRough) * velCurve;
-                float env = (i < atk ? i / (float)Math.Max(1, atk) : 1f) * (i > rollLen - rel ? (rollLen - 1 - i) / (float)Math.Max(1, rel) : 1f);
-                float tex = grainLp.ProcessLowPass(grainBp.ProcessBandPassUnity(pulse + fine)) * 0.11f + lowRumble.ProcessLowPass(pulse * 0.75f + fine * 0.5f) * 0.09f;
-                local[i] += tex * massGain * env;
-            }
             if (rl.SurfacePart.IsHollow || rl.SurfacePart.Spec.Shape == ShapeKind.Plate || rl.SurfacePart.Spec.Support.Kind == InverseSupportKind.RestingOnSurface)
             {
                 var modes = new SvfFilter[3];
                 float[] ratios = { 0.85f, 1.48f, 2.25f };
                 for (int k = 0; k < modes.Length; k++)
-                    modes[k].SetCoefficients(MathEx.Clamp(rl.SurfacePart.PanelFreqXzHz * ratios[k], 95f, 950f), 1.10f, sr);
-                float gain = 0.09f * MathEx.Clamp((float)Math.Sqrt(Math.Max(0.05f, rl.NormalForceN) / 3.0f), 0.2f, 0.85f);
+                    modes[k].SetCoefficients(MathEx.Clamp(rl.SurfacePart.PanelFreqXzHz * ratios[k], 95f, 720f), 1.05f, sr);
+                float gain = 0.035f * MathEx.Clamp((float)Math.Sqrt(Math.Max(0.05f, rl.NormalForceN) / 3.0f), 0.2f, 0.85f);
                 for (int i = 0; i < local.Length; i++)
                 {
                     float rawDrive = local[i], coupled = 0f;
@@ -684,7 +671,7 @@ namespace PhysSE.Core
             }
         }
 
-        private static void SynthesizeSupportSurfaceRecoil(float[] dst, int sr, InverseImpactContactEvent ev, float tau)
+        private static void SynthesizeSupportSurfaceRecoil(float[] dst, int sr, InverseImpactContactEvent ev, float tau, float scale = 1f)
         {
             float impulse = ev.VerticalSupportImpulseNs * ev.Receiver.SupportMomentumTransferRatio;
             float f = ev.Receiver.SupportFundamentalHz;
@@ -711,7 +698,7 @@ namespace PhysSE.Core
                 for (int k = 0; k < 3; k++) value += modes[k].ProcessBandPassNoiseNorm(drive) / (k + 1f);
                 value *= (float)Math.Exp(-(i / (float)sr) / 0.135f);
                 lp = MathEx.Sanitize(lp + alpha * (value - lp));
-                dst[start + i] = MathEx.Sanitize(dst[start + i] + PressureScale * impulse * lp * 36.0f);
+                dst[start + i] = MathEx.Sanitize(dst[start + i] + PressureScale * impulse * lp * 36.0f * scale);
             }
         }
 

@@ -39,6 +39,51 @@ namespace PhysSE.Core
             }
         }
 
+        private static bool IsFinite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
+        private static float Finite(float value, float fallback = 0f)
+        {
+            return float.IsNaN(value) || float.IsInfinity(value) ? fallback : value;
+        }
+
+        private static float ComputeShardClarity(MaterialDefinition def)
+        {
+            float lowLoss = MathEx.Clamp01((24f - Finite(def.BaseDamping, 24f)) / 17f)
+                * (1f - MathEx.Clamp01(Finite(def.ViscoelasticLoss, 1f) * 1.6f + Finite(def.Porosity, 1f) * 1.4f));
+            float stiff = MathEx.Clamp01(((float)Math.Log10(Math.Max(1.0, Finite(def.YoungsModulusGpa, 1f))) - 0.85f) / 1.15f);
+            return MathEx.Clamp01(lowLoss * stiff * MathEx.Clamp01(Finite(def.Brittleness)));
+        }
+
+        private static void AddResonantShardPulse(float[] buffer, int sampleRate, int startSample,
+            float centerHz, float q, float excitationDurSec, float amp, ref FastDeterministicRng rng)
+        {
+            if (buffer == null || sampleRate < 200 || startSample < 0 || startSample >= buffer.Length) return;
+            centerHz = MathEx.Clamp(Finite(centerHz, 120f), 60f, sampleRate * 0.43f);
+            q = MathEx.Clamp(Finite(q, 1f), 0.6f, 48f);
+            amp = MathEx.Clamp(Finite(amp), -4f, 4f);
+            excitationDurSec = MathEx.Clamp(Finite(excitationDurSec, 0.0002f), 0.00002f, 0.0042f);
+            float effExcDur = Math.Min(excitationDurSec, 0.35f / Math.Max(400f, centerHz));
+            int contactSamples = Math.Max(2, (int)Math.Ceiling(effExcDur * sampleRate));
+            float ringSec = MathEx.Clamp(2.2f * q / Math.Max(120f, centerHz), 0.008f, 0.190f);
+            int len = Math.Min(buffer.Length - startSample, contactSamples + (int)(ringSec * sampleRate));
+            int fadeSamples = Math.Min(len, Math.Max(2, (int)(0.006f * sampleRate)));
+            float qComp = (float)Math.Sqrt(Math.Max(1.0f, q)) * 1.35f;
+            var bp = new DebrisBiquad();
+            bp.SetBandPass(centerHz, q, sampleRate);
+            for (int i = 0; i < len; i++)
+            {
+                float exc = 0f;
+                if (i < contactSamples)
+                {
+                    float pulse = (float)Math.Sin(Math.PI * (i + 0.5f) / contactSamples);
+                    exc = pulse * (1f + rng.Range(-0.15f, 0.15f)) + (i < 3 ? rng.NextGaussian() * 0.28f : 0f);
+                }
+                float fade = MathEx.Clamp01((float)(len - 1 - i) / Math.Max(1, fadeSamples - 1));
+                fade = fade * fade * (3f - 2f * fade);
+                buffer[startSample + i] += Finite(bp.Process(exc) * amp * qComp * fade);
+            }
+        }
+
         internal static float FractureWindowSec(MaterialId id) =>
             id == MaterialId.TemperedGlass ? 0.085f : (id == MaterialId.Glass ? 0.055f : 0.045f);
 
@@ -56,13 +101,16 @@ namespace PhysSE.Core
             int fracturedBodyIndex,
             int seed)
         {
+            if (buffer == null || buffer.Length == 0 || sampleRate < 200 || !IsFinite(ev.TimeSec) || !IsFinite(ev.NormalSpeed) || !IsFinite(fractureSeverity) || !IsFinite(debrisAmount)) return;
             if (fractureSeverity <= 0.001f || fracturedBodyIndex < 0 || debrisAmount <= 0.05f) return;
             var defA = MaterialLibrary.Get(bodyA.Material);
             var defB = MaterialLibrary.Get(bodyB.Material);
             if (defA.IsLiquid || defB.IsLiquid) return;
 
+            float clarity;
             var crackMat = fracturedBodyIndex == 0 ? defA : defB;
             if (!crackMat.CanBrittleFracture) return;
+            clarity = ComputeShardClarity(crackMat);
 
             var rng = new FastDeterministicRng(seed);
             int baseStart = MathEx.Clamp((int)(ev.TimeSec * sampleRate), 0, Math.Max(0, buffer.Length - 1));
@@ -75,7 +123,7 @@ namespace PhysSE.Core
                 ? MathEx.Clamp((int)Math.Round(MathEx.Lerp(10f, 24f, strength)), 8, 26)
                 : MathEx.Clamp((int)Math.Round(MathEx.Lerp(5f, 16f, strength)), 4, 18);
             float windowSec = FractureWindowSec(crackMat.Id);
-            float speedScale = MathEx.Clamp((float)Math.Pow(Math.Min(ev.NormalSpeed, 30f) / 3.5f, 0.72), 0.25f, 2.2f);
+            float speedScale = MathEx.Clamp((float)Math.Pow(MathEx.Clamp(ev.NormalSpeed, 0f, 30f) / 3.5f, 0.72), 0.25f, 2.2f);
 
             for (int c = 0; c < crackCount; c++)
             {
@@ -88,7 +136,13 @@ namespace PhysSE.Core
 
                 float centerHz;
                 float q;
-                if (isPlainGlass)
+                if (clarity > 0.20f)
+                {
+                    centerHz = rng.Range(2800f, 11200f);
+                    q = rng.Range(1.6f, 3.6f);
+                    amp *= MathEx.Lerp(1.0f, 0.42f, clarity);
+                }
+                else if (isPlainGlass)
                 {
                     // 一般ガラスの初期破断：中域の太い「ガシャン」と高域の鋭い「パリン」を両立
                     bool midSnap = c % 3 == 0;
@@ -109,8 +163,35 @@ namespace PhysSE.Core
                     q = rng.Range(1.6f, 4.0f);
                 }
 
-                float grainDur = isTemperedGlass ? rng.Range(0.0025f, 0.009f) : rng.Range(0.0045f, 0.015f);
+                float grainDur = clarity > 0.20f ? rng.Range(0.0010f, 0.0042f) : isTemperedGlass ? rng.Range(0.0025f, 0.009f) : rng.Range(0.0045f, 0.015f);
                 AddFilteredBurst(buffer, sampleRate, startSample, centerHz, q, grainDur, amp, ref rng);
+            }
+
+            if (clarity > 0.15f)
+            {
+                int releaseShards = MathEx.Clamp((int)Math.Round(MathEx.Lerp(6f, 16f, strength) * (isTemperedGlass ? 1.35f : 1.0f)), 5, 22);
+                for (int shard = 0; shard < releaseShards; shard++)
+                {
+                    float tS = MathEx.Clamp((float)Math.Pow(rng.NextFloat(), 1.35) * (windowSec * 0.85f), 0.0005f, 0.042f);
+                    int startS = baseStart + (int)(tS * sampleRate);
+                    float sizeClass = rng.NextFloat();
+                    float fShard = sizeClass < 0.32f ? rng.Range(1450f, 2900f)
+                        : (sizeClass < 0.75f ? rng.Range(2900f, 5800f) : rng.Range(5800f, 10800f));
+                    fShard *= isTemperedGlass ? 1.25f : 1f;
+                    float envDecay = (float)Math.Exp(-tS * 18f);
+                    float releaseAmp = rng.Range(0.22f, 0.42f) * strength * speedScale * clarity * envDecay;
+                    for (int m = 0; m < 3; m++)
+                    {
+                        float ratio = m == 0 ? 1f : (m == 1 ? rng.Range(1.48f, 1.88f) : rng.Range(2.25f, 3.10f));
+                        float modeFreq = fShard * ratio;
+                        if (modeFreq > sampleRate * 0.43f) continue;
+                        float modeQ = MathEx.Lerp(4.5f, isTemperedGlass ? 26f : 36f, clarity)
+                            * rng.Range(0.75f, 1.28f) / (1f + m * 0.20f);
+                        float shardAmp = releaseAmp / (1f + m * 0.45f);
+                        AddResonantShardPulse(buffer, sampleRate, startS, modeFreq, modeQ,
+                            rng.Range(0.00018f, 0.00050f), shardAmp, ref rng);
+                    }
+                }
             }
         }
 
@@ -128,6 +209,7 @@ namespace PhysSE.Core
             int fracturedBodyIndex,
             int seed)
         {
+            if (buffer == null || buffer.Length == 0 || sampleRate < 200 || !IsFinite(ev.TimeSec) || !IsFinite(ev.NormalSpeed) || !IsFinite(fractureSeverity) || !IsFinite(debrisAmount)) return;
             if (fractureSeverity <= 0.001f || fracturedBodyIndex < 0 || debrisAmount <= 0.08f) return;
             var defA = MaterialLibrary.Get(bodyA.Material);
             var defB = MaterialLibrary.Get(bodyB.Material);
@@ -142,6 +224,7 @@ namespace PhysSE.Core
             bool isPlainGlass = debrisDef.Id == MaterialId.Glass;
             bool isTemperedGlass = debrisDef.Id == MaterialId.TemperedGlass;
 
+            float clarity = ComputeShardClarity(debrisDef);
             int grainCount;
             float cloudSpanSec;
             if (isPlainGlass)
@@ -161,7 +244,12 @@ namespace PhysSE.Core
                 grainCount = MathEx.Clamp((int)Math.Round(MathEx.Lerp(14f, 52f, strength * MathEx.Clamp01(0.35f + debrisDef.Brittleness * 0.70f))), 10, 56);
                 cloudSpanSec = MathEx.Lerp(0.18f, 0.38f, strength);
             }
-            float speedScale = MathEx.Clamp((float)Math.Pow(Math.Min(ev.NormalSpeed, 30f) / 3.5f, 0.72), 0.25f, 2.0f);
+            if (clarity > 0.15f)
+            {
+                grainCount = (int)Math.Round(MathEx.Lerp(isTemperedGlass ? 28f : 16f, isTemperedGlass ? 64f : 38f, strength));
+                cloudSpanSec = MathEx.Lerp(isTemperedGlass ? 0.22f : 0.14f, isTemperedGlass ? 0.44f : 0.28f, strength);
+            }
+            float speedScale = MathEx.Clamp((float)Math.Pow(MathEx.Clamp(Finite(ev.NormalSpeed), 0f, 30f) / 3.5f, 0.72), 0.25f, 2.0f);
 
             for (int i = 0; i < grainCount; i++)
             {
@@ -173,6 +261,15 @@ namespace PhysSE.Core
                 float timeFade = (float)Math.Exp(-delaySec * (isPlainGlass ? 7.5f : 4.6f));
                 float amp = rng.Range(0.12f, 0.34f) * (isPlainGlass ? 0.85f : 1.0f) * strength * speedScale * timeFade;
 
+                if (clarity > 0.15f)
+                {
+                    float tickFreq = isTemperedGlass ? rng.Range(3400f, 11800f) : rng.Range(2600f, 10800f);
+                    float tickQ = MathEx.Lerp(3.5f, isTemperedGlass ? 20f : 26f, clarity) * rng.Range(0.75f, 1.30f);
+                    float tickAmp = rng.Range(0.055f, 0.16f) * strength * speedScale * timeFade;
+                    AddResonantShardPulse(buffer, sampleRate, startSample, tickFreq, tickQ,
+                        rng.Range(0.00012f, 0.00035f), tickAmp, ref rng);
+                    continue;
+                }
                 float freqHz;
                 float q;
                 if (isPlainGlass)
@@ -235,6 +332,7 @@ namespace PhysSE.Core
             float fractureSeverity,
             float resonanceSuppression)
         {
+            if (buffer == null || buffer.Length == 0 || sampleRate < 200 || !IsFinite(drop.FloorHitTimeSec) || !IsFinite(drop.PieceSize) || !IsFinite(drop.HitSpeed) || !IsFinite(fractureSeverity)) return;
             if (fractureSeverity <= 0.001f) return;
             var debrisDef = MaterialLibrary.Get(debrisMaterialId);
             var floorDef = MaterialLibrary.Get(floorMaterialId);
@@ -245,8 +343,13 @@ namespace PhysSE.Core
             if (remaining <= 16) return;
 
             var rng = new FastDeterministicRng(drop.Seed);
-            float sup = MathEx.Clamp01(resonanceSuppression);
-            float bounceAtten = (float)Math.Pow(0.58, drop.BounceIndex);
+            float clarity = ComputeShardClarity(debrisDef);
+            debrisHardness = MathEx.Clamp01(Finite(debrisHardness));
+            floorHardness = MathEx.Clamp01(Finite(floorHardness));
+            debrisResonance = MathEx.Clamp01(Finite(debrisResonance));
+            fractureSeverity = MathEx.Clamp01(Finite(fractureSeverity));
+            float sup = MathEx.Clamp01(Finite(resonanceSuppression));
+            float bounceAtten = (float)Math.Pow(0.58, Math.Max(0, drop.BounceIndex));
             float sizeNorm = MathEx.Clamp(drop.PieceSize / 0.045f, 0.30f, 1.85f);
             float speedNorm = MathEx.Clamp(drop.HitSpeed / 3.2f, 0.14f, 1.50f);
 
@@ -277,12 +380,24 @@ namespace PhysSE.Core
             float sizePitch = MathEx.Clamp(0.045f / Math.Max(isTemperedGlass ? 0.005f : 0.012f, drop.PieceSize), 0.55f, isTemperedGlass ? 3.2f : 2.2f);
             float f0 = MathEx.Clamp(debrisDef.BaseFrequencyHz * 1.35f * sizePitch * rng.Range(0.86f, 1.16f), minF, maxF);
 
+            if (clarity > 0.15f)
+            {
+                minF = isTemperedGlass ? 2800f : 1400f;
+                maxF = isTemperedGlass ? 9200f : 7800f;
+                sizePitch = MathEx.Clamp(0.042f / Math.Max(0.008f, Finite(drop.PieceSize, 0.042f)), 0.60f, 3.8f);
+                // Plate bending frequency scales as sqrt(E / density) for fixed aspect ratio.
+                float elasticPitch = (float)Math.Sqrt(
+                    MathEx.Clamp(Finite(debrisDef.YoungsModulusGpa, 70f), 0.01f, 1500f) / 70f
+                    * 2500f / MathEx.Clamp(Finite(debrisDef.DensityKgM3, 2500f), 10f, 30000f));
+                f0 = MathEx.Clamp(debrisDef.BaseFrequencyHz * 1.45f * sizePitch * elasticPitch * rng.Range(0.84f, 1.18f), minF, maxF);
+            }
+
             int bankCount = isTemperedGlass ? 4 : (drop.ScaleTier >= 2 ? 7 : 5);
             Span<DebrisBiquad> bank = stackalloc DebrisBiquad[bankCount + 2];
             Span<float> bankGains = stackalloc float[bankCount + 2];
 
             float floorAbsorb = floorDef.Category == MaterialCategory.Soft
-                ? 0.36f
+                ? 0.32f
                 : (floorDef.Category == MaterialCategory.Wood || floorDef.Id == MaterialId.HardPlastic ? 0.65f : 1.0f);
             float baseQ = (isPlainGlass
                 ? MathEx.Lerp(3.2f, 6.8f, debrisResonance)
@@ -292,15 +407,21 @@ namespace PhysSE.Core
             baseQ *= MathEx.Lerp(1.0f, 0.45f, sup);
             baseQ = MathEx.Clamp(baseQ, 1.4f, 12.0f);
 
+            if (clarity > 0.15f)
+            {
+                float targetQ = MathEx.Lerp(6.5f, isTemperedGlass ? 28f : 42f, clarity)
+                    * MathEx.Lerp(0.72f, 1.25f, debrisResonance) * floorAbsorb;
+                baseQ = MathEx.Clamp(targetQ * MathEx.Lerp(1.0f, 0.38f, sup), 2.0f, 48.0f);
+            }
             float maxFreq = sampleRate * 0.43f;
-            float maxRatio = Math.Min(4.8f, (maxFreq * 0.90f) / Math.Max(100f, f0));
+            ReadOnlySpan<float> irrat = stackalloc float[] { 1.0f, 1.56f, 2.23f, 3.07f, 3.94f, 4.88f, 5.79f };
+            float shardModeScale = clarity > 0.15f ? (float)Math.Sqrt(Math.Max(1f, baseQ / 5.0f)) * 1.45f : 0.95f;
 
             for (int m = 0; m < bankCount; m++)
             {
-                float u = (float)m / Math.Max(1, bankCount - 1);
-                float ratio = 1.0f + (maxRatio - 1.0f) * (float)Math.Pow(u, 1.18) * rng.Range(0.90f, 1.10f);
-                float freq = f0 * ratio;
-                float q = MathEx.Clamp(baseQ / (1.0f + m * 0.16f), 1.6f, 12.0f);
+                float ratio = irrat[m] * rng.Range(0.91f, 1.09f);
+                float freq = Math.Min(maxFreq, f0 * ratio);
+                float q = MathEx.Clamp(baseQ / (1.0f + m * 0.16f), 1.6f, clarity > 0.15f ? 48f : 12f);
                 bank[m].SetBandPass(freq, q, sampleRate);
                 bankGains[m] = (1.0f / (1.0f + m * 0.34f)) * rng.Range(0.6f, 1.25f);
             }
@@ -310,15 +431,18 @@ namespace PhysSE.Core
             float floorF2 = MathEx.Clamp(floorF1 * rng.Range(1.55f, 2.1f), 260f, 3400f);
             float floorQ = floorDef.Category == MaterialCategory.Stone ? 2.6f : 2.0f;
             bank[bankCount].SetBandPass(floorF1, floorQ, sampleRate);
-            bankGains[bankCount] = 0.55f;
+            bankGains[bankCount] = clarity > 0.25f ? 0.18f : 0.55f;
             bank[bankCount + 1].SetBandPass(floorF2, floorQ, sampleRate);
-            bankGains[bankCount + 1] = 0.38f;
+            bankGains[bankCount + 1] = clarity > 0.25f ? 0.12f : 0.38f;
 
             // 励振長：短い接触インパルス(0.5〜1.6ms) + フィルタリング残響（合計 18〜38ms）
             float contactDur = MathEx.Lerp(0.0016f, 0.0005f, (debrisHardness + floorHardness) * 0.5f);
-            float totalDur = isTemperedGlass
-                ? 0.018f
-                : (isPlainGlass ? (drop.ScaleTier >= 2 ? 0.038f : 0.028f) : 0.030f);
+            if (clarity > 0.15f)
+                contactDur = MathEx.Lerp(0.00055f, 0.00018f, (debrisHardness + floorHardness) * 0.5f);
+            float ringDur = clarity > 0.15f
+                ? MathEx.Clamp(2.15f * baseQ / Math.Max(250f, Math.Min(f0, maxFreq)), 0.032f, isTemperedGlass ? 0.068f : 0.165f)
+                : 0.030f;
+            float totalDur = contactDur + ringDur;
             int len = Math.Min(remaining, Math.Max(16, (int)(totalDur * sampleRate)));
             int contactSamples = Math.Max(4, (int)(contactDur * sampleRate));
             float invSr = 1.0f / sampleRate;
@@ -330,9 +454,11 @@ namespace PhysSE.Core
                 {
                     float u = (float)i / Math.Max(1, contactSamples - 1);
                     float pulse = (float)Math.Sin(Math.PI * u);
-                    exc = (pulse * 0.65f + rng.NextGaussian() * 0.65f) * 1.4f;
+                    exc = clarity > 0.25f
+                        ? pulse * (1f + rng.Range(-0.12f, 0.12f)) * 1.4f
+                        : (pulse * 0.65f + rng.NextGaussian() * 0.65f) * 1.4f;
                 }
-                else
+                else if (clarity <= 0.25f)
                 {
                     // 接触直後のわずかな表面擦れマイクロノイズ
                     float tAfter = (i - contactSamples) * invSr;
@@ -342,12 +468,14 @@ namespace PhysSE.Core
                 float sum = 0f;
                 for (int b = 0; b < bank.Length; b++)
                 {
-                    sum += bank[b].Process(exc) * bankGains[b];
+                    sum += bank[b].Process(exc) * bankGains[b] * (b < bankCount ? shardModeScale : 0.95f);
                 }
 
                 // 初期クリックをわずかに混ぜて輪郭を立たせる
-                float directClick = i < contactSamples ? exc * 0.18f : 0f;
-                buffer[startSample + i] += (sum * 0.95f + directClick) * baseAmp;
+                float directClick = i < contactSamples ? exc * (clarity > 0.25f ? 0.10f : 0.18f) : 0f;
+                float fade = MathEx.Clamp01((float)(len - 1 - i) / Math.Max(1f, sampleRate * 0.006f));
+                fade = fade * fade * (3f - 2f * fade);
+                buffer[startSample + i] += Finite((sum + directClick) * baseAmp * fade);
             }
 
             // 最終バウンド付近の微小転がり収束クリック（ガラスは別パスの滑り停止音へ一本化するため除外）
@@ -394,6 +522,10 @@ namespace PhysSE.Core
             float fractureSeverity,
             float resonanceSuppression)
         {
+            if (buffer == null || buffer.Length == 0 || sampleRate < 200 || !IsFinite(rollEv.StartTimeSec) || !IsFinite(rollEv.DurationSec) || !IsFinite(rollEv.InitialSpeed) || !IsFinite(rollEv.PieceSize) || !IsFinite(fractureSeverity)) return;
+            debrisHardness = MathEx.Clamp01(Finite(debrisHardness));
+            debrisResonance = MathEx.Clamp01(Finite(debrisResonance));
+            resonanceSuppression = MathEx.Clamp01(Finite(resonanceSuppression));
             if (buffer == null || rollEv.DurationSec <= 0.03f || rollEv.InitialSpeed <= 0.05f || fractureSeverity <= 0.001f) return;
             var debrisDef = MaterialLibrary.Get(debrisMaterialId);
             var floorDef = MaterialLibrary.Get(floorMaterialId);
@@ -457,7 +589,7 @@ namespace PhysSE.Core
             ref FastDeterministicRng rng)
         {
             int startSample = MathEx.Clamp((int)(rollEv.StartTimeSec * sampleRate), 0, Math.Max(0, buffer.Length - 1));
-            float durSec = MathEx.Clamp(rollEv.DurationSec, 0.05f, 0.18f);
+            float durSec = MathEx.Clamp(Finite(rollEv.DurationSec, 0.035f), 0.035f, 0.11f);
             int len = Math.Min(buffer.Length - startSample, Math.Max(32, (int)(durSec * sampleRate)));
             if (len <= 24) return;
 
@@ -465,7 +597,7 @@ namespace PhysSE.Core
             float speedWeight = MathEx.Clamp(rollEv.InitialSpeed / 1.8f, 0.15f, 0.95f);
             float sizeWeight = MathEx.Clamp(rollEv.PieceSize / 0.055f, 0.35f, 1.25f);
             float floorRough = floorDef.Category == MaterialCategory.Soft ? 0.35f : MathEx.Lerp(0.70f, 1.15f, floorDef.DefaultRoughness);
-            float baseGain = 0.24f * speedWeight * sizeWeight * floorRough * (0.45f + 0.55f * fractureSeverity) * MathEx.Lerp(0.85f, 1.15f, debrisHardness);
+            float baseGain = 0.095f * speedWeight * sizeWeight * floorRough * (0.45f + 0.55f * fractureSeverity) * MathEx.Lerp(0.85f, 1.15f, debrisHardness);
 
             // 2本の低Q広帯域バンドパス（床擦れ中域＋ガラス縁の微細シャリ高域）
             var bpLow = new DebrisBiquad();
@@ -504,7 +636,7 @@ namespace PhysSE.Core
             int stopSample = startSample + (int)(len * 0.82f);
             if (stopSample < buffer.Length - 24)
             {
-                AddFilteredBurst(buffer, sampleRate, stopSample, fHigh * rng.Range(0.75f, 1.05f), 1.5f, 0.0045f, baseGain * 0.14f, ref rng);
+                AddResonantShardPulse(buffer, sampleRate, stopSample, fHigh * rng.Range(0.75f, 1.05f), 14f, 0.0002f, baseGain * 0.32f, ref rng);
             }
         }
 

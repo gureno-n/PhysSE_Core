@@ -480,14 +480,16 @@ namespace PhysSE.Core
 
                 Span<CoupledMode> modes = stackalloc CoupledMode[12];
                 int modeCount = 0;
-                AppendBodyModes(modes, ref modeCount, defRoll, rollingBody, defFloor, sampleRate, dtSample, 6, ref rng, sup);
-                AppendBodyModes(modes, ref modeCount, defFloor, floorBody, defRoll, sampleRate, dtSample, 6, ref rng, sup);
+                float rollEqSize = rollingBody.GetEquivalentSize();
+                AppendBodyModes(modes, ref modeCount, defRoll, rollingBody, defFloor, sampleRate, dtSample, 6, ref rng, sup, contactDamping: 0.24f, denseLowModes: rollEqSize >= 0.05f);
+                AppendBodyModes(modes, ref modeCount, defFloor, floorBody, defRoll, sampleRate, dtSample, 6, ref rng, sup, contactDamping: 0.24f, denseLowModes: true);
                 if (modeCount == 0) return;
 
-                float rollEqSize = rollingBody.GetEquivalentSize();
                 double invDx = TerrainLen / TerrainPhysicalLenM;
                 double rollX = rng.NextFloat() * TerrainPhysicalLenM;
-                double radius = Math.Max(0.0005f, rollingBody.GetAxisSizeY() * 0.5f);
+                double radius = ev.BodyRadius > 0.0005f
+                ? ev.BodyRadius
+                : Math.Max(0.0005f, rollingBody.GetAxisSizeY() * 0.5f);
                 double theta = rng.NextFloat() * Math.PI * 2.0;
 
                 float rollShape = ev.IsRollableShape ? 1.0f : 0.38f;
@@ -496,14 +498,16 @@ namespace PhysSE.Core
                 double forceScale = MathEx.Clamp((float)Math.Sqrt(mass) * 3.8f, 0.6f, 18.0f) * MathEx.Lerp(0.55f, 1.35f, avgHard);
                 // 球・円柱は接地面の曲率架橋（Rath & Rocchesso 2005）により高域の鋭い擦れが遮断され、低い転がり振動として静かに減衰する
                 double roughExcite = 0.08 + 0.92 * Math.Pow(avgRough, 1.45);
-                double patchLen = Math.Max(0.004, Math.Sqrt(radius * 0.0012));
-                double outScale = 3.8 * sizeWeight * rollShape * (0.45 + 0.65 * avgRough + 0.45 * uneven);
+                double patchCompliance = MathEx.Lerp(0.0014f, 0.00020f, avgHard);
+                double patchLen = Math.Max(0.0011, Math.Sqrt(radius * patchCompliance));
+                float fcPatchMax = MathEx.Lerp(440f, 1250f, avgHard);
+                double outScale = 6.2 * sizeWeight * rollShape * (0.45 + 0.65 * avgRough + 0.45 * uneven);
 
-                double nextTickDist = rng.Range(0.022f, 0.068f) * Math.Max(0.55, 1.45 - 0.55 * avgRough);
+                double nextTickDist = rng.Range(0.011f, 0.036f) * Math.Max(0.55, 1.45 - 0.55 * avgRough);
                 double grainTarget = 0.0;
                 double grainSmooth = 0.0;
-                double grainAtk = 1.0 - Math.Exp(-dtSample / 0.0015);
-                double grainDecay = Math.Exp(-dtSample / 0.0038);
+                double grainAtk = 1.0 - Math.Exp(-dtSample / 0.00050);
+                double grainDecay = Math.Exp(-dtSample / 0.0016);
                 double lpForce1 = 0.0;
                 double lpForce2 = 0.0;
                 double lpRad = 0.0;
@@ -536,7 +540,7 @@ namespace PhysSE.Core
                     nextTickDist -= vNow * dtSample;
                     if (nextTickDist <= 0.0 && vNow > 0.05)
                     {
-                        double step = rng.Range(0.024f, 0.068f) * Math.Max(0.55, 1.45 - 0.55 * avgRough);
+                        double step = rng.Range(0.012f, 0.038f) * Math.Max(0.55, 1.45 - 0.55 * avgRough);
                         nextTickDist += ev.IsRollableShape ? step : step * 1.8;
                         double speedPow = MathEx.FastPow125(Math.Min(vNow, 8.0) / 1.5);
                         grainTarget += rng.Range(0.32f, 0.95f) * speedPow * (0.18 + 0.65 * avgRough + 0.70 * uneven);
@@ -549,9 +553,9 @@ namespace PhysSE.Core
                                           * Math.Pow(Math.Max(0.0, speedRatio), 1.35) * eccentricity;
 
                     // 球体接触パッチによる2次ローパスフィルタ（高域のザラザラ摩擦スクレープ成分を物理的に遮断）
-                    double fcPatch = MathEx.Clamp((float)((vNow / patchLen) * (1.05 + 1.65 * avgRough)), 70.0f, 460.0f);
+                    double fcPatch = MathEx.Clamp((float)((vNow / patchLen) * (0.95 + 1.45 * avgRough)), 75.0f, fcPatchMax);
                     double alphaLp = 1.0 - Math.Exp(-2.0 * Math.PI * fcPatch * dtSample);
-                    double fRaw = (continuousBump + grainSmooth * 1.10) * forceScale;
+                    double fRaw = (continuousBump * 0.72 + grainSmooth * 1.45) * forceScale;
                     lpForce1 += alphaLp * (fRaw - lpForce1);
                     lpForce2 += alphaLp * (lpForce1 - lpForce2);
 
@@ -563,7 +567,7 @@ namespace PhysSE.Core
                     }
 
                     // 速度型出力(+6dB/oct)を転がり音圧帯域（低・中低域ゴロゴロ感）へ穏やかに整形
-                    double fcRad = MathEx.Clamp((float)(240.0 + 360.0 * avgRough + 140.0 * speedRatio), 200.0f, 760.0f);
+                    double fcRad = MathEx.Clamp((float)(280.0 + 480.0 * avgHard + 360.0 * avgRough + 220.0 * speedRatio), 240.0f, 1450.0f);
                     double alphaRad = 1.0 - Math.Exp(-2.0 * Math.PI * fcRad * dtSample);
                     double rawRad = radiatedVel * outScale;
                     lpRad += alphaRad * (rawRad - lpRad);
@@ -685,7 +689,8 @@ namespace PhysSE.Core
             int maxForBody,
             ref FastDeterministicRng rng,
             float resonanceSuppression = 0.0f,
-            float contactDamping = 0.0f)
+            float contactDamping = 0.0f,
+            bool denseLowModes = false)
         {
             if (def.IsLiquid) return;
 
@@ -711,7 +716,7 @@ namespace PhysSE.Core
             float smoothW = SmoothStep01((0.35f - body.Roughness) / 0.20f);
             float stiffW = MathEx.Clamp01(((float)Math.Log10(Math.Max(0.05f, def.YoungsModulusGpa)) - 1.0f) / 1.25f);
             float hardSmoothW = smoothW * stiffW;
-            int stepStride = Math.Max(1, def.Modes.Count / maxForBody);
+            int stepStride = denseLowModes ? 1 : Math.Max(1, def.Modes.Count / maxForBody);
             int added = 0;
 
             for (int i = 0; i < def.Modes.Count && added < maxForBody; i += stepStride)
@@ -733,6 +738,7 @@ namespace PhysSE.Core
                 float phi = MathEx.Lerp(phiRough, phiSmooth, hardSmoothW * highFreqW) * supPhiMult;
                 float modalMass = baseModalMass / (1.0f + 0.12f * added);
                 float radWeight = src.Gain * (freq > 900f ? 1.18f : 0.85f);
+                if (denseLowModes) radWeight *= 1.0f + 0.35f * added;
 
                 var m = new CoupledMode();
                 m.Init(freq, gamma, modalMass, phi, radWeight, dt);

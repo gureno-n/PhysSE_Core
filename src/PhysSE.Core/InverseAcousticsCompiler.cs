@@ -342,48 +342,6 @@ namespace PhysSE.Core
             return slend < 0.25f ? MathEx.Clamp((float)Math.Pow(0.25f / Math.Max(0.005f, slend), 0.42), 1f, 3.2f) : 1f;
         }
 
-        private static void AddFractureDebris(InverseFractureEvent fracture, DerivedPartPhysics part,
-            float gravity, DeterministicRng rng)
-        {
-            bool plain = part.Spec.Material == MaterialId.Glass;
-            bool fine = part.Spec.Material == MaterialId.TemperedGlass;
-            int minCount = fine ? 12 : 4, maxCount = fine ? 30 : (plain ? 12 : 18);
-            int count = rng.RangeInt(minCount, maxCount + 1);
-            int stopLimit = plain || fine ? 4 : 6;
-            float g = Math.Max(0f, gravity);
-            for (int i = 0; i < count; i++)
-            {
-                float size = MathEx.Clamp(part.EquivalentBody.Size * fracture.FragmentScale
-                    * rng.Range(fine ? 0.015f : 0.07f, fine ? 0.06f : (plain ? 0.26f : 0.20f)), 0.001f, 0.12f);
-                float angle = rng.Range(0f, 6.2831853f);
-                var direction = new Vec3((float)Math.Cos(angle), 0f, (float)Math.Sin(angle));
-                float speedH = rng.Range(0.12f, 0.75f) * (0.3f + fracture.Severity);
-                float up = rng.Range(0.08f, 0.7f) * Math.Max(0.3f, fracture.NormalSpeedMs);
-                float time = fracture.TimeSec + rng.Range(0f, 0.035f);
-                var pos = fracture.ContactPositionM;
-                int bounces = fine ? rng.RangeInt(2, 6) : (plain ? rng.RangeInt(1, 4) : rng.RangeInt(3, 7));
-                if (g <= 0.01f) continue;
-                for (int j = 0; j <= bounces; j++)
-                {
-                    float down = (float)Math.Sqrt(up * up + 2f * g * Math.Max(0f, pos.Y));
-                    float dt = (up + down) / g;
-                    var hit = pos + direction * (speedH * dt);
-                    hit.Y = 0f;
-                    fracture.DebrisDrops.Add(new DebrisDropEvent(time, time + dt, pos, hit, down, size,
-                        false, j, fine ? 0 : (plain ? 2 : 1), rng.RangeInt(0, int.MaxValue)));
-                    time += dt;
-                    pos = hit;
-                    up = down * rng.Range(plain ? 0.24f : 0.36f, plain ? 0.42f : 0.58f);
-                    speedH *= 0.78f;
-                }
-                if (i >= stopLimit) continue;
-                float duration = plain || fine ? rng.Range(0.05f, 0.18f) : rng.Range(0.15f, 0.65f);
-                fracture.DebrisRolls.Add(new RollingEvent(time, duration, pos,
-                    pos + direction * (speedH * duration * 0.5f), speedH, size * 0.5f, size,
-                    true, !(plain || fine), rng.RangeInt(0, int.MaxValue)));
-            }
-        }
-
         private static void CompileFreeImpacts(InverseSceneSpec spec, CompiledInversePlan plan, DeterministicRng rng)
         {
             foreach (var fi in spec.FreeImpacts)
@@ -454,22 +412,50 @@ namespace PhysSE.Core
                                 : Math.Min(6.2f, 2.35f + 2f * (float)Math.Log10(1.0 + (vNormal - 8.0) / 5.5));
                             bool isPlainGlass = fracPart.Spec.Material == MaterialId.Glass;
                             bool isTempered = fracPart.Spec.Material == MaterialId.TemperedGlass;
-                            int pieces = isPlainGlass ? MathEx.Clamp((int)Math.Round(MathEx.Lerp(4f, 12f, MathEx.Clamp01(fracInt * (0.65f + 0.35f * velScatter)))), 4, 14)
-                                : isTempered ? MathEx.Clamp((int)Math.Round(MathEx.Lerp(14f, 32f, MathEx.Clamp01(fracInt * (0.72f + 0.35f * velScatter)))), 12, 34)
-                                : MathEx.Clamp((int)Math.Round(MathEx.Lerp(4f, 18f, MathEx.Clamp01(fracInt * (0.45f + fracPart.MaterialDef.Brittleness * 0.65f)))), 3, 20);
-                            float restBase = isPlainGlass ? 0.24f : (isTempered ? 0.36f : MathEx.Lerp(0.46f, 0.28f, fracPart.MaterialDef.Brittleness));
+                            int pieces = isPlainGlass ? MathEx.Clamp((int)Math.Round(MathEx.Lerp(10f, 20f, MathEx.Clamp01(fracInt * (0.65f + 0.35f * velScatter)))), 9, 22)
+                                : isTempered ? MathEx.Clamp((int)Math.Round(MathEx.Lerp(16f, 34f, MathEx.Clamp01(fracInt * (0.72f + 0.35f * velScatter)))), 14, 36)
+                                : MathEx.Clamp((int)Math.Round(MathEx.Lerp(6f, 18f, MathEx.Clamp01(fracInt * (0.45f + fracPart.MaterialDef.Brittleness * 0.65f)))), 4, 20);
                             for (int i = 0; i < pieces; i++)
                             {
-                                float size = MathEx.Clamp(fracPart.EquivalentBody.Size * fi.FractureFragmentScale
-                                    * rng.Range(isTempered ? 0.015f : 0.07f, isTempered ? 0.06f : (isPlainGlass ? 0.26f : 0.20f)), 0.001f, 0.12f);
+                                float sizeRank = (i + rng.NextFloat()) / Math.Max(1, pieces);
+                                float sizeRatio;
+                                int tier;
+                                if (isTempered)
+                                {
+                                    sizeRatio = rng.Range(0.018f, 0.065f);
+                                    tier = 0;
+                                }
+                                else if (sizeRank < 0.26f)
+                                {
+                                    sizeRatio = rng.Range(0.18f, 0.36f);
+                                    tier = 2;
+                                }
+                                else if (sizeRank < 0.66f)
+                                {
+                                    sizeRatio = rng.Range(0.08f, 0.18f);
+                                    tier = 1;
+                                }
+                                else
+                                {
+                                    sizeRatio = rng.Range(0.032f, 0.085f);
+                                    tier = 0;
+                                }
+                                float size = MathEx.Clamp(fracPart.EquivalentBody.Size * fi.FractureFragmentScale * sizeRatio, 0.002f, 0.12f);
                                 float angle = rng.Range(0f, 6.2831853f);
                                 Vec3 direction = new Vec3((float)Math.Cos(angle), 0f, (float)Math.Sin(angle));
-                                float speedH = rng.Range(0.12f, 0.75f) * velScatter * (0.3f + fracInt);
-                                float up = rng.Range(0.08f, 0.7f) * velScatter;
-                                float time = t0 + rng.Range(0f, 0.035f);
-                                Vec3 pos = new Vec3(hitPos.X, hitPos.Y + rng.Range(0.015f, Math.Max(0.03f, 0.72f * fracPart.Spec.DimensionsM.Y)), hitPos.Z);
+                                bool lowerZone = (i % 2 == 0);
+                                float posY = hitPos.Y + (lowerZone
+                                    ? rng.Range(0.006f, Math.Max(0.018f, 0.28f * fracPart.Spec.DimensionsM.Y))
+                                    : rng.Range(0.03f, Math.Max(0.05f, 0.85f * fracPart.Spec.DimensionsM.Y)));
+                                float up = (lowerZone ? rng.Range(0.02f, 0.24f) : rng.Range(0.10f, 0.68f)) * velScatter;
+                                float speedH = (lowerZone ? rng.Range(0.22f, 1.15f) : rng.Range(0.15f, 0.85f)) * velScatter * (0.35f + fracInt);
+                                float time = t0 + (lowerZone ? rng.Range(0.002f, 0.024f) : rng.Range(0.006f, 0.042f));
+                                Vec3 pos = new Vec3(hitPos.X, posY, hitPos.Z);
                                 float floorY = hitPos.Y;
-                                int bounces = isTempered ? rng.RangeInt(2, 6) : (isPlainGlass ? rng.RangeInt(1, 4) : rng.RangeInt(3, 7));
+                                float restBase = isPlainGlass ? (tier == 0 ? 0.46f : (tier == 1 ? 0.39f : 0.31f))
+                                    : (isTempered ? 0.36f : MathEx.Lerp(0.46f, 0.28f, fracPart.MaterialDef.Brittleness));
+                                int bounces = isTempered ? rng.RangeInt(2, 6)
+                                    : (isPlainGlass ? (tier == 0 ? rng.RangeInt(3, 7) : rng.RangeInt(2, 5)) : rng.RangeInt(3, 7));
                                 for (int j = 0; j <= bounces; j++)
                                 {
                                     float down = (float)Math.Sqrt(up * up + 2f * g * Math.Max(0f, pos.Y - floorY));
@@ -477,14 +463,14 @@ namespace PhysSE.Core
                                     if (dt < 0.008f || time + dt > t0 + 4.5f) break;
                                     Vec3 hit = new Vec3(pos.X + direction.X * speedH * dt, floorY, pos.Z + direction.Z * speedH * dt);
                                     fracture.DebrisDrops.Add(new DebrisDropEvent(time, time + dt, pos, hit, down, size,
-                                        false, j, isTempered ? 0 : (isPlainGlass ? 2 : 1), rng.RangeInt(0, int.MaxValue)));
+                                        false, j, tier, rng.RangeInt(0, int.MaxValue)));
                                     time += dt;
                                     pos = hit;
                                     up = down * restBase * rng.Range(0.85f, 1.12f);
                                     speedH *= 0.78f;
                                 }
-                                if (i >= (isPlainGlass ? 4 : 6) || time >= t0 + 4.5f || Math.Abs(pos.Y - floorY) > 1e-4f) continue;
-                                float duration = Math.Min(t0 + 4.5f - time, isPlainGlass || isTempered ? rng.Range(0.05f, 0.18f) : rng.Range(0.15f, 0.65f));
+                                if (i >= 3 || time >= t0 + 4.5f || Math.Abs(pos.Y - floorY) > 1e-4f) continue;
+                                float duration = Math.Min(t0 + 4.5f - time, isPlainGlass || isTempered ? rng.Range(0.04f, 0.11f) : rng.Range(0.15f, 0.65f));
                                 fracture.DebrisRolls.Add(new RollingEvent(time, duration, pos,
                                     pos + direction * (speedH * duration * 0.5f), speedH, size * 0.5f, size,
                                     true, !(isPlainGlass || isTempered), rng.RangeInt(0, int.MaxValue)));
@@ -691,18 +677,6 @@ namespace PhysSE.Core
                         NormalForceN = loadN, RailClearanceM = tr.ThreadClearanceM,
                         StartPositionM = rot.Spec.PositionM, EndPositionM = mat.Spec.PositionM
                     });
-                    if (tr.ThreadClearanceM > 1e-5f)
-                    {
-                        int ticks = MathEx.Clamp((int)Math.Round((strokeRad / (2.0 * Math.PI)) * 3.0), 2, 10);
-                        for (int k = 0; k < ticks; k++)
-                        {
-                            float u = MathEx.Clamp((k + 0.5f) / ticks + (rng.NextFloat() - 0.5f) * 0.06f, 0.05f, 0.95f);
-                            float tTick = tCur + strokeDur * u;
-                            var imp = AddImpact(plan, tTick, rot, mat, 0.14f * rot.MassKg, MathEx.Clamp(0.14f + 420f * tr.ThreadClearanceM * vPeak, 0.12f, 0.72f), QuerySealedRatio(plan, host, tTick), MathEx.Clamp01(loadN / 25f), 0.05f, false, host);
-                            imp.IsDetentImpact = true;
-                            imp.DetentResonanceSuppression = 0.82f;
-                        }
-                    }
                     tCur += strokeDur;
                     if (s < strokes - 1) tCur += MathEx.Clamp(0.145f + 0.045f * rng.NextFloat(), 0.11f, 0.22f);
                 }
@@ -711,14 +685,11 @@ namespace PhysSE.Core
                     float tSeat = tCur;
                     plan.Slides.Add(new InverseContinuousSlideEvent
                     {
-                        StartTimeSec = Math.Max(tr.StartTimeSec, tSeat - 0.045f), DurationSec = 0.045f, MovingPart = rot, GuidePart = mat,
-                        InitialSpeedMs = Math.Max(0.03f, vPeakLast * 0.55f), PeakSpeedMs = Math.Max(0.04f, vPeakLast * 0.45f),
-                        TerminalSpeedMs = 0.015f, NormalForceN = Math.Max(2f, tr.AxialPreloadEndN * 1.4f),
+                        StartTimeSec = Math.Max(tr.StartTimeSec, tSeat - 0.065f), DurationSec = 0.065f, MovingPart = rot, GuidePart = mat,
+                        InitialSpeedMs = Math.Max(0.03f, vPeakLast * 0.65f), PeakSpeedMs = Math.Max(0.04f, vPeakLast * 0.50f),
+                        TerminalSpeedMs = 0.01f, NormalForceN = Math.Max(2.5f, tr.AxialPreloadEndN * 1.55f), RailClearanceM = 0f,
                         StartPositionM = rot.Spec.PositionM, EndPositionM = mat.Spec.PositionM
                     });
-                    var seatImp = AddImpact(plan, tSeat, rot, mat, 0.30f * rot.MassKg, MathEx.Clamp(0.28f + 0.030f * tr.AxialPreloadEndN + vPeakLast * 0.90f, 0.25f, 1.8f), QuerySealedRatio(plan, host, tSeat), MathEx.Clamp01(tr.AxialPreloadEndN / 24f), host != null ? 0.20f : 0.12f, false, host);
-                    seatImp.IsDetentImpact = true;
-                    seatImp.DetentResonanceSuppression = 0.65f;
                 }
             }
         }

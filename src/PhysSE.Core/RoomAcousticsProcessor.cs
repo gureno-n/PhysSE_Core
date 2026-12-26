@@ -267,6 +267,84 @@ namespace PhysSE.Core
                 Array.Clear(dry, start, stop - start);
             }
 
+            internal void MixMovingAndClear(float[] dry, float startSec, float durationSec, Vec3 startPos, Vec3 endPos)
+            {
+                int start = MathEx.Clamp((int)(startSec * _sampleRate), 0, dry.Length - 1);
+                int stop = dry.Length;
+                while (stop > start && dry[stop - 1] == 0f) stop--;
+                if (stop == start) return;
+
+                if (Vec3.Distance(startPos, endPos) <= 0.02f || durationSec <= 0.02f)
+                {
+                    MixAndClear(dry, startSec, Vec3.Lerp(startPos, endPos, 0.5f));
+                    return;
+                }
+
+                if (_cavity != null && _cavity.IsActive)
+                {
+                    stop = Math.Min(dry.Length, stop + _cavityTailFrames);
+                    _cavity.Reset();
+                    _cavity.ProcessBuffer(dry.AsSpan(start, stop - start));
+                }
+
+                float invDurSamples = 1f / Math.Max(1f, durationSec * _sampleRate);
+                float lp = 0f;
+                int filterTail = Math.Min((int)(0.02f * _sampleRate), 160);
+                int maxEnd = Math.Min(stop + filterTail, _left.Length);
+                for (int i = start; i < maxEnd; i++)
+                {
+                    float u = MathEx.Clamp01((i - start) * invDurSamples);
+                    Vec3 pos = Vec3.Lerp(startPos, endPos, u);
+                    Vec3 toSource = pos - _mic.Position;
+                    float dist = Math.Max(0.25f, toSource.Length);
+                    float pathDelay = MathEx.Sanitize(toSource.Length * (_sampleRate / SpeedOfSound), _left.Length);
+                    if (i + (int)pathDelay >= _left.Length) continue;
+                    float gain = MathEx.Clamp(1.35f / (0.65f + dist), 0.12f, 1.6f);
+                    float alpha = MathEx.Clamp(1f - dist * 0.03f, 0.35f, 0.98f);
+                    float pan = _stereo ? MathEx.Clamp(Vec3.Dot(toSource.Normalized, _micRight) * _mic.StereoWidth, -0.9f, 0.9f) : 0f;
+                    float gainL = _stereo ? gain * (float)Math.Sqrt(0.5f * (1f - pan)) : gain;
+                    float gainR = _stereo ? gain * (float)Math.Sqrt(0.5f * (1f + pan)) : gain;
+                    float itd = _wet ? ItdSamples(pan, _sampleRate) : 0f;
+                    float delayL = pathDelay + Math.Max(0f, itd);
+                    float delayR = pathDelay + Math.Max(0f, -itd);
+                    float input = i < stop ? dry[i] : 0f;
+                    lp += alpha * (input - lp);
+                    new EmissionDelay(delayL).Add(_left, i, lp * gainL);
+                    if (_right != null)
+                        new EmissionDelay(delayR).Add(_right, i, lp * gainR);
+                    if (_wet && i < stop)
+                        new EmissionDelay(pathDelay).Add(_send, i, input);
+                    _lastArrivalFrame = Math.Max(_lastArrivalFrame,
+                        Math.Min(_left.Length, i + (int)Math.Ceiling(Math.Max(delayL, delayR)) + 2));
+                }
+
+                Vec3 midPos = Vec3.Lerp(startPos, endPos, 0.5f);
+                if (_wet)
+                {
+                    float halfW = Math.Max(1f, _room.Dimensions.X * 0.5f);
+                    float ceilY = Math.Max(1.5f, _room.Dimensions.Y);
+                    float halfD = Math.Max(1f, _room.Dimensions.Z * 0.5f);
+                    float reflection = MathEx.Clamp(1f - _room.Absorption, 0.12f, 0.92f) * 0.52f;
+                    for (int wall = 0; wall < 6; wall++)
+                    {
+                        Vec3 image = wall switch
+                        {
+                            0 => new Vec3(-2f * halfW - midPos.X, midPos.Y, midPos.Z),
+                            1 => new Vec3(2f * halfW - midPos.X, midPos.Y, midPos.Z),
+                            2 => new Vec3(midPos.X, -midPos.Y, midPos.Z),
+                            3 => new Vec3(midPos.X, 2f * ceilY - midPos.Y, midPos.Z),
+                            4 => new Vec3(midPos.X, midPos.Y, -2f * halfD - midPos.Z),
+                            _ => new Vec3(midPos.X, midPos.Y, 2f * halfD - midPos.Z),
+                        };
+                        Vec3 fromMic = image - _mic.Position;
+                        float reflectedGain = reflection * MathEx.Clamp(1.1f / (0.8f + fromMic.Length), 0.03f, 0.55f);
+                        MixPath(dry, start, stop, fromMic, reflectedGain, 0.55f, 0.95f, direct: false);
+                    }
+                }
+
+                Array.Clear(dry, start, stop - start);
+            }
+
             // A two-tap delay is a moving average at a half sample (−3 dB at
             // one quarter the sample rate). Use a 4-tap Lagrange interpolation
             // here so positions do not act as different high-frequency filters.
