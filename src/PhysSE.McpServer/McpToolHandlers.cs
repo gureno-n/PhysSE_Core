@@ -63,6 +63,7 @@ namespace PhysSE.McpServer
                 "mix_timeline" => HandleMixTimeline(args),
                 "expand_action_parts" => HandleExpandActionParts(args),
                 "synthesize_recipe" => HandleSynthesizeRecipe(args),
+                "synthesize_inverse" => HandleSynthesizeInverse(args),
                 "analyze_audio" => HandleAnalyzeAudio(args),
                 _ => throw new ArgumentException($"Unknown tool name: '{toolName}'")
             };
@@ -1698,6 +1699,81 @@ namespace PhysSE.McpServer
                 });
             }
             return list;
+        }
+
+        public object HandleSynthesizeInverse(JsonElement args)
+        {
+            if (!JsonCodec.TryGetProp(args, "inverseScene", out var invEl))
+                throw new ArgumentException("Required parameter 'inverseScene' is missing.");
+            InverseSceneSpec spec = JsonCodec.ParseInverseScene(invEl);
+            bool writePhysse = ReadWritePhysseFlag(args);
+            bool allowOverwrite = ReadOverwriteFlag(args);
+            WavBitDepth bitDepth = WavBitDepth.Pcm16;
+            if (JsonCodec.TryGetProp(args, "bitDepth", out var bdEl) && JsonCodec.TryGetInt(bdEl, out int bdv))
+            {
+                bitDepth = bdv switch
+                {
+                    24 => WavBitDepth.Pcm24,
+                    32 => WavBitDepth.Float32,
+                    _ => WavBitDepth.Pcm16
+                };
+                spec.Export.BitDepth = bitDepth;
+            }
+
+            string? rawOutputPath = JsonCodec.TryGetProp(args, "outputPath", out var opEl) && opEl.ValueKind == JsonValueKind.String
+                ? opEl.GetString()
+                : null;
+            if (string.IsNullOrWhiteSpace(rawOutputPath))
+            {
+                string safeName = SanitizeFileName(string.IsNullOrWhiteSpace(spec.Name) ? "inverse_scene" : spec.Name);
+                rawOutputPath = Path.Combine(_defaultOutputDir, $"{safeName}_{spec.Seed}.wav");
+            }
+
+            var plan = _pathGuard.CreatePlan();
+            string outputPath = plan.AddOutput("outputPath", rawOutputPath!, OutputFileKind.Wav);
+            string? physsePath = writePhysse
+                ? plan.AddOutput("physsePath", BuildCompanionPhyssePath(outputPath), OutputFileKind.Physse)
+                : null;
+            plan.Validate(allowOverwrite);
+            EnsureParentDirectory(outputPath);
+
+            CompiledInversePlan compiled = PhysSEEngine.CompileInverse(spec);
+            RenderResult result = InverseCoupledSynthesizer.RenderPlan(compiled);
+            WavEncoder.WriteWavFile(outputPath, result, bitDepth);
+            if (physsePath != null)
+                JsonCodec.SavePhysseDocumentForRecipe(physsePath, compiled.BuildCompanionAtomicRecipe(), null, null, bitDepth);
+            ComputeSignalHealth(result.Samples, out bool isSilent, out bool clipped);
+
+            var response = new Dictionary<string, object>
+            {
+                ["name"] = spec.Name,
+                ["outputPath"] = outputPath,
+                ["physsePath"] = PhyssePathForResponse(physsePath),
+                ["durationSec"] = Math.Round(result.DurationSec, 4),
+                ["impactCount"] = compiled.Impacts.Count,
+                ["slideCount"] = compiled.Slides.Count,
+                ["isSilent"] = isSilent,
+                ["clipped"] = clipped,
+                ["wasSoftLimited"] = result.WasSoftLimited
+            };
+            if (JsonCodec.TryGetProp(args, "includeDerivedSummary", out var summaryEl) && summaryEl.ValueKind == JsonValueKind.True)
+            {
+                var derivedParts = new List<object>(spec.Parts.Count);
+                foreach (var part in spec.Parts)
+                {
+                    DerivedPartPhysics derived = compiled.PartsById[part.Id];
+                    derivedParts.Add(new
+                    {
+                        massKg = derived.MassKg,
+                        isHollow = derived.IsHollow,
+                        panelFreqXzHz = derived.PanelFreqXzHz,
+                        enclosedAirSpringFreqHz = derived.EnclosedAirSpringFreqHz,
+                        derivedSupportDecayMs = derived.DerivedSupportDecayMs
+                    });
+                }
+                response["derivedParts"] = derivedParts;
+            }
+            return response;
         }
 
         public object HandleSynthesizeRecipe(JsonElement args)

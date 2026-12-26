@@ -807,6 +807,211 @@ namespace PhysSE.McpServer
                       },
                       ""additionalProperties"": false
                     }")
+                },
+                new
+                {
+                    name = "synthesize_inverse",
+                    description = "Synthesize deterministic physical audio WAV from 3D structural part geometries, physical materials, support impedances, and kinematic interactions (linearSlides, hingedClosures, camSnaps) without timbral presets.",
+                    inputSchema = ParseSchema(@"
+                    {
+                      ""type"": ""object"",
+                      ""required"": [
+                        ""inverseScene""
+                      ],
+                      ""additionalProperties"": false,
+                      ""properties"": {
+                        ""inverseScene"": {
+                          ""type"": ""object"",
+                          ""additionalProperties"": false,
+                          ""properties"": {
+                            ""name"": { ""type"": ""string"" },
+                            ""durationSec"": { ""type"": ""number"" },
+                            ""seed"": { ""type"": ""integer"" },
+                            ""parts"": {
+                              ""type"": ""array"",
+                              ""items"": {
+                                ""type"": ""object"",
+                                ""additionalProperties"": false,
+                                ""properties"": {
+                                  ""id"": { ""type"": ""string"" },
+                                  ""material"": { ""type"": ""string"" },
+                                  ""shape"": { ""type"": ""string"" },
+                                  ""dimensionsM"": {
+                                    ""type"": [
+                                      ""array"",
+                                      ""object""
+                                    ]
+                                  },
+                                  ""wallThicknessM"": { ""type"": ""number"" },
+                                  ""bottomWallThicknessM"": { ""type"": ""number"" },
+                                  ""openFaces"": { ""type"": ""integer"" },
+                                  ""positionM"": {
+                                    ""type"": [
+                                      ""array"",
+                                      ""object""
+                                    ]
+                                  },
+                                  ""surfaceRoughness"": { ""type"": ""number"" },
+                                  ""macroUnevenness"": { ""type"": ""number"" },
+                                  ""geometricToleranceM"": { ""type"": ""number"" },
+                                  ""support"": {
+                                    ""type"": ""object"",
+                                    ""additionalProperties"": false,
+                                    ""properties"": {
+                                      ""kind"": { ""type"": ""string"" },
+                                      ""supportMaterial"": { ""type"": ""string"" },
+                                      ""supportThicknessM"": { ""type"": ""number"" },
+                                      ""supportSpanM"": { ""type"": ""number"" },
+                                      ""parentPartId"": { ""type"": ""string"" },
+                                      ""jointPreloadN"": { ""type"": ""number"" },
+                                      ""contactAreaRatio"": { ""type"": ""number"" }
+                                    }
+                                  }
+                                }
+                              },
+                              ""minItems"": 1,
+                              ""maxItems"": 32
+                            },
+                            ""linearSlides"": {
+                              ""type"": ""array"",
+                              ""items"": {
+                                ""type"": ""object"",
+                                ""additionalProperties"": false,
+                                ""properties"": {
+                                  ""movingPartId"": { ""type"": ""string"" },
+                                  ""guidePartId"": { ""type"": ""string"" },
+                                  ""stopTargetPartId"": { ""type"": ""string"" },
+                                  ""startTimeSec"": { ""type"": ""number"" },
+                                  ""strokeLengthM"": { ""type"": ""number"" },
+                                  ""travelDistanceM"": { ""type"": ""number"" },
+                                  ""slideDurationSec"": { ""type"": ""number"" },
+                                  ""initialSpeedMs"": { ""type"": ""number"" },
+                                  ""peakSpeedMs"": { ""type"": ""number"" },
+                                  ""terminalSpeedMs"": { ""type"": ""number"" },
+                                  ""externalNormalLoadN"": { ""type"": ""number"" },
+                                  ""railClearanceM"": { ""type"": ""number"" },
+                                  ""cavityOpenStartRatio"": { ""type"": ""number"" },
+                                  ""cavityOpenEndRatio"": { ""type"": ""number"" }
+                                }
+                              }
+                            },
+                            ""hingedClosures"": {
+                              ""type"": ""array"",
+                              ""items"": {
+                                ""type"": ""object"",
+                                ""additionalProperties"": false,
+                                ""properties"": {
+                                  ""movingPartId"": { ""type"": ""string"" },
+                                  ""basePartId"": { ""type"": ""string"" },
+                                  ""startTimeSec"": { ""type"": ""number"" },
+                                  ""hingeRadiusM"": { ""type"": ""number"" },
+                                  ""initialAngleRad"": { ""type"": ""number"" },
+                                  ""initialAngularSpeedRadSec"": { ""type"": ""number"" },
+                                  ""appliedClosingTorqueNm"": { ""type"": ""number"" },
+                                  ""gravityMps2"": { ""type"": ""number"" },
+                                  ""hingePinRadiusM"": { ""type"": ""number"" },
+                                  ""hingeFrictionPreloadN"": { ""type"": ""number"" },
+                                  ""rimInterferenceDepthM"": { ""type"": ""number"" },
+                                  ""rimInterferenceHeightM"": { ""type"": ""number"" },
+                                  ""finalOpenApertureRatio"": { ""type"": ""number"" }
+                                }
+                              }
+                            },
+                            ""camSnaps"": {
+                              ""type"": ""array"",
+                              ""items"": {
+                                ""type"": ""object"",
+                                ""additionalProperties"": false,
+                                ""properties"": {
+                                  ""actuatorPartId"": { ""type"": ""string"" },
+                                  ""catchPartId"": { ""type"": ""string"" },
+                                  ""hostEnclosurePartId"": { ""type"": ""string"" },
+                                  ""startTimeSec"": { ""type"": ""number"" },
+                                  ""camTravelM"": { ""type"": ""number"" },
+                                  ""interferenceHeightM"": { ""type"": ""number"" },
+                                  ""springStiffnessNPerM"": { ""type"": ""number"" },
+                                  ""actuationSpeedMs"": { ""type"": ""number"" },
+                                  ""preloadForceN"": { ""type"": ""number"" }
+                                }
+                              }
+                            },
+                            ""microphone"": {
+                              ""type"": ""object"",
+                              ""additionalProperties"": false,
+                              ""properties"": {
+                                ""position"": {
+                                  ""type"": [
+                                    ""array"",
+                                    ""object""
+                                  ]
+                                },
+                                ""yawDeg"": { ""type"": ""number"" },
+                                ""pitchDeg"": { ""type"": ""number"" },
+                                ""stereoWidth"": { ""type"": ""number"" }
+                              }
+                            },
+                            ""room"": {
+                              ""type"": ""object"",
+                              ""additionalProperties"": false,
+                              ""properties"": {
+                                ""dimensions"": {
+                                  ""type"": [
+                                    ""array"",
+                                    ""object""
+                                  ]
+                                },
+                                ""absorption"": { ""type"": ""number"" },
+                                ""enableReverb"": { ""type"": ""boolean"" },
+                                ""enableFloor"": { ""type"": ""boolean"" },
+                                ""floorMaterial"": { ""type"": ""string"" },
+                                ""floorHardness"": { ""type"": ""number"" },
+                                ""floorResonance"": { ""type"": ""number"" },
+                                ""floorRoughness"": { ""type"": ""number"" },
+                                ""floorUnevenness"": { ""type"": ""number"" }
+                              }
+                            },
+                            ""export"": {
+                              ""type"": ""object"",
+                              ""additionalProperties"": false,
+                              ""properties"": {
+                                ""sampleRate"": { ""type"": ""integer"" },
+                                ""bitDepth"": { ""type"": ""string"" },
+                                ""usagePreset"": { ""type"": ""string"" },
+                                ""autoNormalize"": { ""type"": ""boolean"" },
+                                ""targetPeakDb"": { ""type"": ""number"" },
+                                ""outputGainDb"": { ""type"": ""number"" },
+                                ""trimSilence"": { ""type"": ""boolean"" },
+                                ""batchVelocitySteps"": { ""type"": ""integer"" },
+                                ""batchVariationsPerStep"": { ""type"": ""integer"" },
+                                ""fileNamePrefix"": { ""type"": ""string"" }
+                              }
+                            }
+                          }
+                        },
+                        ""outputPath"": { ""type"": ""string"" },
+                        ""writePhysse"": {
+                          ""type"": ""boolean"",
+                          ""default"": true
+                        },
+                        ""overwrite"": {
+                          ""type"": ""boolean"",
+                          ""default"": false
+                        },
+                        ""bitDepth"": {
+                          ""type"": ""integer"",
+                          ""enum"": [
+                            16,
+                            24,
+                            32
+                          ],
+                          ""default"": 16
+                        },
+                        ""includeDerivedSummary"": {
+                          ""type"": ""boolean"",
+                          ""default"": false
+                        }
+                      }
+                    }")
                 }
             };
         }

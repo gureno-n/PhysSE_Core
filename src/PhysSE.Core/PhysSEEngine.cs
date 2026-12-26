@@ -257,6 +257,24 @@ namespace PhysSE.Core
             return RenderRecipe(recipe, 0f);
         }
 
+        /// <summary>
+        /// 3D 部品構造・材質・運動仕様（InverseSceneSpec）から連成物理イベントと音響パラメータを導出し波形合成する。
+        /// </summary>
+        public static RenderResult RenderInverse(InverseSceneSpec spec)
+        {
+            if (spec == null) throw new ArgumentNullException(nameof(spec));
+            return InverseCoupledSynthesizer.Render(spec);
+        }
+
+        /// <summary>
+        /// 3D 部品構造・材質・運動仕様から導出される物理特性および連成イベント計画（CompiledInversePlan）を返す。
+        /// </summary>
+        public static CompiledInversePlan CompileInverse(InverseSceneSpec spec)
+        {
+            if (spec == null) throw new ArgumentNullException(nameof(spec));
+            return InverseAcousticsCompiler.Compile(spec);
+        }
+
         private static RenderResult RenderRecipe(AtomicRecipe recipe, float outputGainDb)
         {
             if (recipe == null) throw new ArgumentNullException(nameof(recipe));

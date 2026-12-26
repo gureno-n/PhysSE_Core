@@ -1743,6 +1743,24 @@ namespace PhysSE.McpServer
             return motion;
         }
 
+        public static InverseSceneSpec ParseInverseScene(JsonElement el)
+        {
+            if (el.ValueKind != JsonValueKind.Object)
+                throw new ArgumentException("Inverse scene must be a JSON object.", nameof(el));
+
+            try
+            {
+                var spec = JsonSerializer.Deserialize<InverseSceneSpec>(el.GetRawText(), SceneJsonOptions)
+                    ?? throw new ArgumentException("Inverse scene must not be null.", nameof(el));
+                spec.Validate();
+                return spec;
+            }
+            catch (JsonException ex)
+            {
+                throw new ArgumentException($"Invalid inverse scene JSON: {ex.Message}", nameof(el), ex);
+            }
+        }
+
 
     }
 }
