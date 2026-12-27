@@ -811,7 +811,7 @@ namespace PhysSE.McpServer
                 new
                 {
                     name = "synthesize_inverse",
-                    description = "Synthesize deterministic physical audio WAV from 3D structural part geometries, physical materials, support impedances, and kinematic interactions (linearSlides, hingedClosures, camSnaps, freeImpacts, rolling, rotaryRatchets, threadedRotations, elasticReleases) without timbral presets.",
+                    description = "Synthesize deterministic physical audio WAV from 3D structural part geometries, physical materials, support impedances, and kinematic interactions (linearSlides, hingedClosures, camSnaps, freeImpacts, rolling, rotaryRatchets, threadedRotations, elasticReleases, sheetDeformations, fluidInteractions, airflows, combustion) without timbral presets.",
                     inputSchema = ParseSchema(@"
                     {
                       ""type"": ""object"",
@@ -1032,6 +1032,105 @@ namespace PhysSE.McpServer
                                   ""loadDurationSec"": { ""type"": ""number"" },
                                   ""springRingRatio"": { ""type"": ""number"" },
                                   ""reboundCount"": { ""type"": ""integer"" }
+                                }
+                              }
+                            },
+                            ""sheetDeformations"": {
+                              ""type"": ""array"",
+                              ""items"": {
+                                ""type"": ""object"",
+                                ""additionalProperties"": false,
+                                ""properties"": {
+                                  ""sheetPartId"": { ""type"": ""string"" },
+                                  ""contactPartId"": { ""type"": ""string"" },
+                                  ""startTimeSec"": { ""type"": ""number"" },
+                                  ""durationSec"": { ""type"": ""number"" },
+                                  ""thicknessM"": { ""type"": ""number"" },
+                                  ""bendingModulusGpa"": { ""type"": ""number"" },
+                                  ""inPlaneTensionNPerM"": { ""type"": ""number"" },
+                                  ""bendAngleRad"": { ""type"": ""number"" },
+                                  ""bendingAngularSpeedRadSec"": { ""type"": ""number"" },
+                                  ""curvatureChangePerM"": { ""type"": ""number"" },
+                                  ""bucklingSnapCount"": { ""type"": ""integer"" },
+                                  ""slidingSpeedMs"": { ""type"": ""number"" },
+                                  ""normalContactForceN"": { ""type"": ""number"" },
+                                  ""tearingSpeedMs"": { ""type"": ""number"" },
+                                  ""tensileStressMpa"": { ""type"": ""number"" },
+                                  ""tearStrengthMpa"": { ""type"": ""number"" },
+                                  ""cycleCount"": { ""type"": ""integer"" },
+                                  ""travelDirection"": { ""type"": [ ""array"", ""object"" ] }
+                                }
+                              }
+                            },
+                            ""fluidInteractions"": {
+                              ""type"": ""array"",
+                              ""items"": {
+                                ""type"": ""object"",
+                                ""additionalProperties"": false,
+                                ""properties"": {
+                                  ""fluidPartId"": { ""type"": ""string"" },
+                                  ""containerPartId"": { ""type"": ""string"" },
+                                  ""impactorPartId"": { ""type"": ""string"" },
+                                  ""startTimeSec"": { ""type"": ""number"" },
+                                  ""durationSec"": { ""type"": ""number"" },
+                                  ""volumeFlowRateM3PerSec"": { ""type"": ""number"" },
+                                  ""jetDiameterM"": { ""type"": ""number"" },
+                                  ""jetDropHeightM"": { ""type"": ""number"" },
+                                  ""initialFillRatio"": { ""type"": ""number"" },
+                                  ""fluidDepthM"": { ""type"": ""number"" },
+                                  ""dropHeightM"": { ""type"": ""number"" },
+                                  ""impactSpeedMs"": { ""type"": ""number"" },
+                                  ""gravityMps2"": { ""type"": ""number"" },
+                                  ""channelSlopeDeg"": { ""type"": ""number"" },
+                                  ""bedRoughnessM"": { ""type"": ""number"" },
+                                  ""aerationRatio"": { ""type"": ""number"" },
+                                  ""surfaceBreakupRatio"": { ""type"": ""number"" },
+                                  ""entryPositionM"": { ""type"": [ ""array"", ""object"" ] }
+                                }
+                              }
+                            },
+                            ""airflows"": {
+                              ""type"": ""array"",
+                              ""items"": {
+                                ""type"": ""object"",
+                                ""additionalProperties"": false,
+                                ""properties"": {
+                                  ""obstaclePartId"": { ""type"": ""string"" },
+                                  ""cavityPartId"": { ""type"": ""string"" },
+                                  ""startTimeSec"": { ""type"": ""number"" },
+                                  ""durationSec"": { ""type"": ""number"" },
+                                  ""flowSpeedStartMs"": { ""type"": ""number"" },
+                                  ""flowSpeedEndMs"": { ""type"": ""number"" },
+                                  ""apertureDiameterM"": { ""type"": ""number"" },
+                                  ""turbulenceIntensity"": { ""type"": ""number"" },
+                                  ""gustIntensity"": { ""type"": ""number"" },
+                                  ""porousElementDensity"": { ""type"": ""number"" },
+                                  ""porousElementSizeM"": { ""type"": ""number"" },
+                                  ""flowDirection"": { ""type"": [ ""array"", ""object"" ] },
+                                  ""startPositionM"": { ""type"": [ ""array"", ""object"" ] },
+                                  ""endPositionM"": { ""type"": [ ""array"", ""object"" ] }
+                                }
+                              }
+                            },
+                            ""combustion"": {
+                              ""type"": ""array"",
+                              ""items"": {
+                                ""type"": ""object"",
+                                ""additionalProperties"": false,
+                                ""properties"": {
+                                  ""sourcePartId"": { ""type"": ""string"" },
+                                  ""enclosurePartId"": { ""type"": ""string"" },
+                                  ""startTimeSec"": { ""type"": ""number"" },
+                                  ""durationSec"": { ""type"": ""number"" },
+                                  ""heatReleaseRateW"": { ""type"": ""number"" },
+                                  ""releaseEnergyJ"": { ""type"": ""number"" },
+                                  ""overpressurePa"": { ""type"": ""number"" },
+                                  ""expansionSpeedMs"": { ""type"": ""number"" },
+                                  ""pulseRateStartHz"": { ""type"": ""number"" },
+                                  ""pulseRateEndHz"": { ""type"": ""number"" },
+                                  ""regularity"": { ""type"": ""number"" },
+                                  ""turbulenceIntensity"": { ""type"": ""number"" },
+                                  ""positionM"": { ""type"": [ ""array"", ""object"" ] }
                                 }
                               }
                             },

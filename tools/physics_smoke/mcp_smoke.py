@@ -184,6 +184,65 @@ def main():
             assert Path(active_inverse["outputPath"]).exists(), active_inverse
             assert m.analyze(active_inverse["outputPath"])["safety"]["isSilent"] == False
             print("PASS synthesize_inverse schema and Phase 2 primitives over MCP")
+            for primitive in ("sheetDeformations", "fluidInteractions", "airflows", "combustion"):
+                assert primitive in inverse_properties, primitive
+            phase3_scene = {
+                "durationSec": 0.8, "seed": 88,
+                "parts": [
+                    {"id": "sheet", "material": "SoftwoodCedar", "shape": "Plate",
+                     "dimensionsM": [0.21, 0.001, 0.297], "positionM": [0.0, 0.82, 0.0],
+                     "support": {"kind": "Free"}},
+                    {"id": "cup", "material": "Glass", "shape": "Cylinder",
+                     "dimensionsM": [0.08, 0.14, 0.08], "wallThicknessM": 0.003,
+                     "openFaces": 1, "positionM": [0.25, 0.85, 0.0]},
+                    {"id": "fuel", "material": "SoftwoodCedar", "shape": "Box",
+                     "dimensionsM": [0.20, 0.10, 0.15], "positionM": [-0.25, 0.20, 0.0]},
+                ],
+                "room": {"enableFloor": False, "enableReverb": False},
+                "sheetDeformations": [
+                    {"sheetPartId": "sheet", "startTimeSec": 0.0, "durationSec": 0.6,
+                     "thicknessM": 0.00011, "bendingModulusGpa": 3.5,
+                     "bendAngleRad": 0.0, "bendingAngularSpeedRadSec": 0.0, "cycleCount": 1},
+                ],
+                "fluidInteractions": [
+                    {"containerPartId": "cup", "startTimeSec": 0.0, "durationSec": 0.8,
+                     "volumeFlowRateM3PerSec": 0.0, "jetDiameterM": 0.007,
+                     "jetDropHeightM": 0.0, "dropHeightM": 0.0, "impactSpeedMs": 0.0,
+                     "initialFillRatio": 0.08},
+                ],
+                "airflows": [
+                    {"cavityPartId": "cup", "startTimeSec": 0.0, "durationSec": 0.8,
+                     "apertureDiameterM": 0.018, "flowSpeedStartMs": 0.0,
+                     "flowSpeedEndMs": 0.0, "turbulenceIntensity": 0.5, "gustIntensity": 0.6},
+                ],
+                "combustion": [
+                    {"sourcePartId": "fuel", "startTimeSec": 0.0, "durationSec": 0.8,
+                     "heatReleaseRateW": 0.0, "releaseEnergyJ": 0.0, "overpressurePa": 0.0,
+                     "regularity": 0.05, "turbulenceIntensity": 0.55},
+                ],
+            }
+            stationary_phase3 = m.tool("synthesize_inverse", {
+                "outputPath": str(current / "inverse-phase3-stationary.wav"),
+                "inverseScene": phase3_scene,
+            })
+            assert stationary_phase3["isSilent"] == True, stationary_phase3
+            phase3_scene["sheetDeformations"][0].update(
+                bendAngleRad=2.4, bendingAngularSpeedRadSec=4.2)
+            phase3_scene["fluidInteractions"][0].update(
+                volumeFlowRateM3PerSec=0.00014, jetDropHeightM=0.2)
+            phase3_scene["airflows"][0].update(flowSpeedStartMs=10.0, flowSpeedEndMs=18.0)
+            phase3_scene["combustion"][0]["heatReleaseRateW"] = 4500.0
+            active_phase3 = m.tool("synthesize_inverse", {
+                "outputPath": str(current / "inverse-phase3-active.wav"),
+                "inverseScene": phase3_scene,
+            })
+            assert active_phase3["isSilent"] == False, active_phase3
+            assert active_phase3["clipped"] == False, active_phase3
+            for count in ("sheetDeformationCount", "fluidPourCount", "airflowCount", "combustionCount"):
+                assert active_phase3[count] >= 1, active_phase3
+            assert Path(active_phase3["outputPath"]).exists(), active_phase3
+            assert m.analyze(active_phase3["outputPath"])["safety"]["isSilent"] == False
+            print("PASS synthesize_inverse Phase 3 primitives over MCP")
         if args.baseline_dll:
             original = base / "original"
             original.mkdir()

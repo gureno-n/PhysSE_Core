@@ -235,6 +235,119 @@ namespace PhysSE.Core
     }
 
     [Serializable]
+    public sealed class InverseSheetDeformationSpec
+    {
+        public string SheetPartId = "";
+        public string ContactPartId = "";
+        public float StartTimeSec = 0f;
+        public float DurationSec = 0.65f;
+        // Nonpositive thickness derives geometry from the sheet part.
+        public float ThicknessM = 0f;
+        // Nonpositive modulus uses the sheet material parameters.
+        public float BendingModulusGpa = 0f;
+        public float InPlaneTensionNPerM = 0f;
+        public float BendAngleRad = 0f;
+        public float BendingAngularSpeedRadSec = 0f;
+        public float CurvatureChangePerM = 0f;
+        // Zero derives the count from the deformation.
+        public int BucklingSnapCount = 0;
+        public float SlidingSpeedMs = 0f;
+        public float NormalContactForceN = 0f;
+        public float TearingSpeedMs = 0f;
+        public float TensileStressMpa = 0f;
+        // Zero derives strength from the sheet material.
+        public float TearStrengthMpa = 0f;
+        public int CycleCount = 1;
+        public Vec3 TravelDirection = new Vec3(1f, 0f, 0f);
+
+        public InverseSheetDeformationSpec Clone()
+        {
+            return (InverseSheetDeformationSpec)MemberwiseClone();
+        }
+    }
+
+    [Serializable]
+    public sealed class InverseFluidInteractionSpec
+    {
+        public string FluidPartId = "";
+        public string ContainerPartId = "";
+        public string ImpactorPartId = "";
+        public float StartTimeSec = 0f;
+        // Zero derives the duration from the interaction.
+        public float DurationSec = 0f;
+        public float VolumeFlowRateM3PerSec = 0f;
+        public float JetDiameterM = 0.008f;
+        public float JetDropHeightM = 0.18f;
+        public float InitialFillRatio = 0.05f;
+        // Zero derives depth from the fluid part.
+        public float FluidDepthM = 0f;
+        public float DropHeightM = 0f;
+        public float ImpactSpeedMs = 0f;
+        public float GravityMps2 = 9.81f;
+        public float ChannelSlopeDeg = 0f;
+        public float BedRoughnessM = 0.015f;
+        // Negative values derive aeration from the interaction.
+        public float AerationRatio = -1f;
+        // Negative values derive the ratio from the interaction.
+        public float SurfaceBreakupRatio = -1f;
+        public Vec3 EntryPositionM = Vec3.Zero;
+
+        public InverseFluidInteractionSpec Clone()
+        {
+            return (InverseFluidInteractionSpec)MemberwiseClone();
+        }
+    }
+
+    [Serializable]
+    public sealed class InverseAirflowSpec
+    {
+        public string ObstaclePartId = "";
+        public string CavityPartId = "";
+        public float StartTimeSec = 0f;
+        public float DurationSec = 2.0f;
+        public float FlowSpeedStartMs = 0f;
+        public float FlowSpeedEndMs = 0f;
+        // Zero derives the aperture from the geometry.
+        public float ApertureDiameterM = 0f;
+        public float TurbulenceIntensity = 0.45f;
+        public float GustIntensity = 0.60f;
+        public float PorousElementDensity = 0f;
+        public float PorousElementSizeM = 0.065f;
+        public Vec3 FlowDirection = new Vec3(1f, 0f, 0f);
+        public Vec3 StartPositionM = Vec3.Zero;
+        public Vec3 EndPositionM = Vec3.Zero;
+
+        public InverseAirflowSpec Clone()
+        {
+            return (InverseAirflowSpec)MemberwiseClone();
+        }
+    }
+
+    [Serializable]
+    public sealed class InverseCombustionSpec
+    {
+        public string SourcePartId = "";
+        public string EnclosurePartId = "";
+        public float StartTimeSec = 0f;
+        // Zero derives the duration from the interaction.
+        public float DurationSec = 0f;
+        public float HeatReleaseRateW = 0f;
+        public float ReleaseEnergyJ = 0f;
+        public float OverpressurePa = 0f;
+        public float ExpansionSpeedMs = 0f;
+        public float PulseRateStartHz = 0f;
+        public float PulseRateEndHz = 0f;
+        public float Regularity = 0f;
+        public float TurbulenceIntensity = 0.50f;
+        public Vec3 PositionM = Vec3.Zero;
+
+        public InverseCombustionSpec Clone()
+        {
+            return (InverseCombustionSpec)MemberwiseClone();
+        }
+    }
+
+    [Serializable]
     public sealed class InverseSceneSpec
     {
         public string Name = "InverseScene";
@@ -250,6 +363,10 @@ namespace PhysSE.Core
         public List<InverseRotaryRatchetSpec> RotaryRatchets = new List<InverseRotaryRatchetSpec>();
         public List<InverseThreadedRotationSpec> ThreadedRotations = new List<InverseThreadedRotationSpec>();
         public List<InverseElasticReleaseSpec> ElasticReleases = new List<InverseElasticReleaseSpec>();
+        public List<InverseSheetDeformationSpec> SheetDeformations = new List<InverseSheetDeformationSpec>();
+        public List<InverseFluidInteractionSpec> FluidInteractions = new List<InverseFluidInteractionSpec>();
+        public List<InverseAirflowSpec> Airflows = new List<InverseAirflowSpec>();
+        public List<InverseCombustionSpec> Combustion = new List<InverseCombustionSpec>();
         public MicrophoneParams Microphone = new MicrophoneParams
         {
             Position = new Vec3(0f, 1.05f, -0.55f), YawDeg = 0f,
@@ -279,6 +396,10 @@ namespace PhysSE.Core
             copy.RotaryRatchets = RotaryRatchets == null ? null : RotaryRatchets.ConvertAll(p => p == null ? null : p.Clone());
             copy.ThreadedRotations = ThreadedRotations == null ? null : ThreadedRotations.ConvertAll(p => p == null ? null : p.Clone());
             copy.ElasticReleases = ElasticReleases == null ? null : ElasticReleases.ConvertAll(p => p == null ? null : p.Clone());
+            copy.SheetDeformations = SheetDeformations == null ? null : SheetDeformations.ConvertAll(p => p == null ? null : p.Clone());
+            copy.FluidInteractions = FluidInteractions == null ? null : FluidInteractions.ConvertAll(p => p == null ? null : p.Clone());
+            copy.Airflows = Airflows == null ? null : Airflows.ConvertAll(p => p == null ? null : p.Clone());
+            copy.Combustion = Combustion == null ? null : Combustion.ConvertAll(p => p == null ? null : p.Clone());
             copy.Microphone = Microphone == null ? null : Microphone.Clone();
             copy.Room = Room == null ? null : Room.Clone();
             copy.Export = Export == null ? null : Export.Clone();
@@ -454,6 +575,93 @@ namespace PhysSE.Core
                 CheckNonnegative(primitive.LoadDurationSec, nameof(primitive.LoadDurationSec));
                 CheckMaterialRatio(primitive.SpringRingRatio, nameof(primitive.SpringRingRatio));
                 CheckRange(primitive.ReboundCount, 0f, 6f, nameof(primitive.ReboundCount));
+            }
+            RequireObject(SheetDeformations, nameof(SheetDeformations));
+            foreach (var primitive in SheetDeformations)
+            {
+                RequireObject(primitive, nameof(SheetDeformations));
+                CheckReference(ids, primitive.SheetPartId, false, nameof(primitive.SheetPartId));
+                CheckReference(ids, primitive.ContactPartId, true, nameof(primitive.ContactPartId));
+                CheckNonnegative(primitive.StartTimeSec, nameof(primitive.StartTimeSec));
+                CheckRange(primitive.DurationSec, 0.02f, 15f, nameof(primitive.DurationSec));
+                CheckFinite(primitive.ThicknessM, nameof(primitive.ThicknessM));
+                if (primitive.ThicknessM > 0f)
+                    CheckRange(primitive.ThicknessM, 0.00001f, 0.05f, nameof(primitive.ThicknessM));
+                CheckFinite(primitive.BendingModulusGpa, nameof(primitive.BendingModulusGpa));
+                if (primitive.BendingModulusGpa > 0f)
+                    CheckRange(primitive.BendingModulusGpa, 0.001f, 300f, nameof(primitive.BendingModulusGpa));
+                CheckRange(primitive.InPlaneTensionNPerM, 0f, 50000f, nameof(primitive.InPlaneTensionNPerM));
+                CheckRange(primitive.BendAngleRad, 0f, 6.2832f, nameof(primitive.BendAngleRad));
+                CheckRange(primitive.BendingAngularSpeedRadSec, 0f, 80f, nameof(primitive.BendingAngularSpeedRadSec));
+                CheckRange(primitive.CurvatureChangePerM, 0f, 500f, nameof(primitive.CurvatureChangePerM));
+                CheckRange(primitive.BucklingSnapCount, 0f, 32f, nameof(primitive.BucklingSnapCount));
+                CheckRange(primitive.SlidingSpeedMs, 0f, 20f, nameof(primitive.SlidingSpeedMs));
+                CheckRange(primitive.NormalContactForceN, 0f, 500f, nameof(primitive.NormalContactForceN));
+                CheckRange(primitive.TearingSpeedMs, 0f, 20f, nameof(primitive.TearingSpeedMs));
+                CheckRange(primitive.TensileStressMpa, 0f, 5000f, nameof(primitive.TensileStressMpa));
+                CheckRange(primitive.TearStrengthMpa, 0f, 5000f, nameof(primitive.TearStrengthMpa));
+                CheckRange(primitive.CycleCount, 1f, 16f, nameof(primitive.CycleCount));
+                CheckVector(primitive.TravelDirection, nameof(primitive.TravelDirection), -float.MaxValue, float.MaxValue);
+            }
+            RequireObject(FluidInteractions, nameof(FluidInteractions));
+            foreach (var primitive in FluidInteractions)
+            {
+                RequireObject(primitive, nameof(FluidInteractions));
+                CheckReference(ids, primitive.FluidPartId, true, nameof(primitive.FluidPartId));
+                CheckReference(ids, primitive.ContainerPartId, true, nameof(primitive.ContainerPartId));
+                CheckReference(ids, primitive.ImpactorPartId, true, nameof(primitive.ImpactorPartId));
+                CheckNonnegative(primitive.StartTimeSec, nameof(primitive.StartTimeSec));
+                CheckRange(primitive.DurationSec, 0f, 20f, nameof(primitive.DurationSec));
+                CheckRange(primitive.VolumeFlowRateM3PerSec, 0f, 0.5f, nameof(primitive.VolumeFlowRateM3PerSec));
+                CheckRange(primitive.JetDiameterM, 0.0005f, 0.5f, nameof(primitive.JetDiameterM));
+                CheckRange(primitive.JetDropHeightM, 0f, 10f, nameof(primitive.JetDropHeightM));
+                CheckRatio(primitive.InitialFillRatio, nameof(primitive.InitialFillRatio));
+                CheckRange(primitive.FluidDepthM, 0f, 5f, nameof(primitive.FluidDepthM));
+                CheckRange(primitive.DropHeightM, 0f, 20f, nameof(primitive.DropHeightM));
+                CheckRange(primitive.ImpactSpeedMs, 0f, 50f, nameof(primitive.ImpactSpeedMs));
+                CheckRange(primitive.GravityMps2, 0f, 50f, nameof(primitive.GravityMps2));
+                CheckRange(primitive.ChannelSlopeDeg, 0f, 45f, nameof(primitive.ChannelSlopeDeg));
+                CheckRange(primitive.BedRoughnessM, 0f, 0.5f, nameof(primitive.BedRoughnessM));
+                CheckMaterialRatio(primitive.AerationRatio, nameof(primitive.AerationRatio));
+                CheckMaterialRatio(primitive.SurfaceBreakupRatio, nameof(primitive.SurfaceBreakupRatio));
+                CheckVector(primitive.EntryPositionM, nameof(primitive.EntryPositionM), -float.MaxValue, float.MaxValue);
+            }
+            RequireObject(Airflows, nameof(Airflows));
+            foreach (var primitive in Airflows)
+            {
+                RequireObject(primitive, nameof(Airflows));
+                CheckReference(ids, primitive.ObstaclePartId, true, nameof(primitive.ObstaclePartId));
+                CheckReference(ids, primitive.CavityPartId, true, nameof(primitive.CavityPartId));
+                CheckNonnegative(primitive.StartTimeSec, nameof(primitive.StartTimeSec));
+                CheckRange(primitive.DurationSec, 0.05f, 20f, nameof(primitive.DurationSec));
+                CheckRange(primitive.FlowSpeedStartMs, 0f, 120f, nameof(primitive.FlowSpeedStartMs));
+                CheckRange(primitive.FlowSpeedEndMs, 0f, 120f, nameof(primitive.FlowSpeedEndMs));
+                CheckRange(primitive.ApertureDiameterM, 0f, 5f, nameof(primitive.ApertureDiameterM));
+                CheckRatio(primitive.TurbulenceIntensity, nameof(primitive.TurbulenceIntensity));
+                CheckRatio(primitive.GustIntensity, nameof(primitive.GustIntensity));
+                CheckRatio(primitive.PorousElementDensity, nameof(primitive.PorousElementDensity));
+                CheckRange(primitive.PorousElementSizeM, 0.005f, 0.5f, nameof(primitive.PorousElementSizeM));
+                CheckVector(primitive.FlowDirection, nameof(primitive.FlowDirection), -float.MaxValue, float.MaxValue);
+                CheckVector(primitive.StartPositionM, nameof(primitive.StartPositionM), -float.MaxValue, float.MaxValue);
+                CheckVector(primitive.EndPositionM, nameof(primitive.EndPositionM), -float.MaxValue, float.MaxValue);
+            }
+            RequireObject(Combustion, nameof(Combustion));
+            foreach (var primitive in Combustion)
+            {
+                RequireObject(primitive, nameof(Combustion));
+                CheckReference(ids, primitive.SourcePartId, true, nameof(primitive.SourcePartId));
+                CheckReference(ids, primitive.EnclosurePartId, true, nameof(primitive.EnclosurePartId));
+                CheckNonnegative(primitive.StartTimeSec, nameof(primitive.StartTimeSec));
+                CheckRange(primitive.DurationSec, 0f, 20f, nameof(primitive.DurationSec));
+                CheckRange(primitive.HeatReleaseRateW, 0f, 5000000f, nameof(primitive.HeatReleaseRateW));
+                CheckRange(primitive.ReleaseEnergyJ, 0f, 1000000f, nameof(primitive.ReleaseEnergyJ));
+                CheckRange(primitive.OverpressurePa, 0f, 2000000f, nameof(primitive.OverpressurePa));
+                CheckRange(primitive.ExpansionSpeedMs, 0f, 1500f, nameof(primitive.ExpansionSpeedMs));
+                CheckRange(primitive.PulseRateStartHz, 0f, 300f, nameof(primitive.PulseRateStartHz));
+                CheckRange(primitive.PulseRateEndHz, 0f, 300f, nameof(primitive.PulseRateEndHz));
+                CheckRatio(primitive.Regularity, nameof(primitive.Regularity));
+                CheckRatio(primitive.TurbulenceIntensity, nameof(primitive.TurbulenceIntensity));
+                CheckVector(primitive.PositionM, nameof(primitive.PositionM), -float.MaxValue, float.MaxValue);
             }
             CheckFinite(DurationSec, nameof(DurationSec));
             RequireObject(Microphone, nameof(Microphone));

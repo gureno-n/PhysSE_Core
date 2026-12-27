@@ -3,6 +3,116 @@ using System.Collections.Generic;
 
 namespace PhysSE.Core
 {
+    /// <summary>Dimensionless coefficients distilled from offline NVIDIA Warp 1.20.1 calibration.</summary>
+    public static class WarpDistilledPhysics
+    {
+        public const float SheetFlexFreqCoeff = 1.5613f;
+        public const float SheetAirAddedMassCoeff = 0.3695f;
+        public const float SheetSnapTauCoeff = 0.0967f;
+        public const float SheetSnapAlphaOmega = -0.0990f;
+        public const float SheetSnapAlphaThickness = 1.3540f;
+        public const float CavityEndCorrectionCoeff = 0.0617f;
+        public const float CavityNeckEndCoeff = 0.8297f;
+        public const float CavityHybridPower = 2.3042f;
+        public const float FluidWallAddedMassCoeff = 0.5560f;
+        public const float FluidWallFillExponent = 1.6720f;
+        public const float AirflowLockInGainCoeff = 0.4369f;
+        public const float AirflowLockInSigma = 0.2948f;
+        public const float AirflowPressureSpeedExp = 1.9958f;
+        public const float CombustionTPlusCoeff = 0.4027f;
+        public const float CombustionAlphaR = 0.7254f;
+        public const float CombustionAlphaE = 0.0378f;
+        public const float CombustionAlphaV = 0.5738f;
+        public const float CombustionPeakEnergyExp = 0.6240f;
+
+        public static float ComputeSheetFlexuralFreqHz(float lengthM, float thicknessM,
+            float youngsModulusPa, float densityKgM3, float inPlaneTensionNPerM)
+        {
+            double length = Positive(lengthM, nameof(lengthM));
+            double thickness = Positive(thicknessM, nameof(thicknessM));
+            double modulus = Positive(youngsModulusPa, nameof(youngsModulusPa));
+            double density = Positive(densityKgM3, nameof(densityKgM3));
+            double rigidity = modulus * thickness * thickness * thickness / (12.0 * (1.0 - 0.3 * 0.3));
+            double mass = density * thickness + SheetAirAddedMassCoeff * 1.225 * length;
+            double bending = SheetFlexFreqCoeff / (length * length) * Math.Sqrt(rigidity / mass);
+            double tension = Math.Sqrt(Math.Max(0.0, inPlaneTensionNPerM) / mass) / (2.0 * length);
+            return Clamp(Math.Sqrt(bending * bending + tension * tension), 18f, 4500f);
+        }
+
+        public static float ComputeSheetSnapPulseWidthSec(float lengthM, float thicknessM,
+            float youngsModulusPa, float densityKgM3, float angularSpeedRadSec)
+        {
+            double length = Positive(lengthM, nameof(lengthM));
+            double thickness = Positive(thicknessM, nameof(thicknessM));
+            double speed = Math.Sqrt(Positive(youngsModulusPa, nameof(youngsModulusPa))
+                / Positive(densityKgM3, nameof(densityKgM3)));
+            double tau = SheetSnapTauCoeff * (length / speed)
+                * Math.Pow(Math.Max(0.1, angularSpeedRadSec * length / speed), -SheetSnapAlphaOmega)
+                * Math.Pow(Math.Max(1e-4, thickness / length), -SheetSnapAlphaThickness);
+            return Clamp(tau, 0.00045f, 0.045f);
+        }
+
+        public static float ComputeVariableCavityFreqHz(float airHeightM, float cavityRadiusM,
+            float openRadiusM, float wallThicknessM)
+        {
+            double length = Positive(airHeightM, nameof(airHeightM));
+            double radius = Positive(cavityRadiusM, nameof(cavityRadiusM));
+            double opening = Positive(openRadiusM, nameof(openRadiusM));
+            double wall = Math.Max(0.0, wallThicknessM);
+            double quarter = 343.0 / (4.0 * (length + CavityEndCorrectionCoeff * opening));
+            double area = Math.PI * opening * opening;
+            double volume = Math.PI * radius * radius * length;
+            double helmholtz = 343.0 / (2.0 * Math.PI)
+                * Math.Sqrt(area / (volume * (wall + CavityNeckEndCoeff * opening)));
+            double a = -CavityHybridPower * Math.Log(helmholtz);
+            double b = -CavityHybridPower * Math.Log(quarter);
+            double maximum = Math.Max(a, b);
+            double logSum = maximum + Math.Log(Math.Exp(a - maximum) + Math.Exp(b - maximum));
+            return Clamp(Math.Exp(-logSum / CavityHybridPower), 45f, 6500f);
+        }
+
+        public static float ComputeFluidLoadedWallFreqRatio(float fillRatio, float containerRadiusM,
+            float wallThicknessM, float wallDensityKgM3, float fluidDensityKgM3 = 998f)
+        {
+            double radius = Positive(containerRadiusM, nameof(containerRadiusM));
+            double wall = Positive(wallThicknessM, nameof(wallThicknessM));
+            double density = Positive(wallDensityKgM3, nameof(wallDensityKgM3));
+            double fill = Math.Max(0.0, Math.Min(1.0, fillRatio));
+            double added = FluidWallAddedMassCoeff * Math.Max(0.0, fluidDensityKgM3) * radius
+                / (density * wall) * Math.Pow(fill, FluidWallFillExponent);
+            return Clamp(1.0 / Math.Sqrt(1.0 + added), 0.25f, 1f);
+        }
+
+        public static float ComputeAirflowCavityLockInGain(float strouhalFreqHz, float cavityFreqHz)
+        {
+            double delta = ((double)strouhalFreqHz - cavityFreqHz) / Math.Max(20.0, cavityFreqHz);
+            double normalized = delta / AirflowLockInSigma;
+            return (float)(1.0 + AirflowLockInGainCoeff * Math.Exp(-normalized * normalized));
+        }
+
+        public static float ComputeCombustionPositivePhaseSec(float initialRadiusM, float releaseEnergyJ,
+            float expansionSpeedMs)
+        {
+            double radius = Positive(initialRadiusM, nameof(initialRadiusM));
+            double energyRatio = Math.Max(1e-4, releaseEnergyJ / (101325.0 * radius * radius * radius));
+            double phase = CombustionTPlusCoeff * Math.Pow(radius / 343.0, CombustionAlphaR)
+                * Math.Pow(energyRatio, CombustionAlphaE)
+                * Math.Pow(343.0 / Math.Max(1.0, expansionSpeedMs), CombustionAlphaV);
+            return Clamp(phase, 0.00035f, 0.25f);
+        }
+
+        // Reject degenerate dimensions rather than introduce a material or sound-specific fallback.
+        private static double Positive(float value, string name)
+        {
+            if (float.IsNaN(value) || float.IsInfinity(value) || value <= 0f)
+                throw new ArgumentOutOfRangeException(name, "A finite positive physical value is required.");
+            return value;
+        }
+
+        private static float Clamp(double value, float minimum, float maximum)
+            => (float)Math.Max(minimum, Math.Min(maximum, value));
+    }
+
     public sealed class DerivedPartPhysics
     {
         public InversePartSpec Spec;
@@ -297,6 +407,62 @@ namespace PhysSE.Core
         public List<CavityApertureKeyframe> Keyframes = new List<CavityApertureKeyframe>();
     }
 
+    public sealed class InverseSheetDeformationEvent
+    {
+        public float StartTimeSec, DurationSec;
+        public DerivedPartPhysics SheetPart, ContactPart;
+        public Vec3 StartPositionM, EndPositionM;
+        public float ThicknessM, BendingModulusGpa, InPlaneTensionNPerM, AreaM2, LengthM;
+        public float FlexFreqHz, SnapPulseWidthSec, Porosity, ViscoelasticLoss, Stiffness01, Roughness;
+        public float BendAngleRad, BendingAngularSpeedRadSec, CurvatureChangePerM, SlidingSpeedMs;
+        public float NormalContactForceN, TearingSpeedMs, TearSeverity, CycleCount;
+        public PaperSheetParams DerivedPaperParams;
+        public List<float> BucklingSnapTimesSec = new List<float>();
+        public List<float> BucklingSnapEnergiesJ = new List<float>();
+    }
+
+    public sealed class InverseFluidPourEvent
+    {
+        public float StartTimeSec, DurationSec;
+        public DerivedPartPhysics FluidPart, ContainerPart;
+        public Vec3 EntryPositionM;
+        public float VolumeFlowRateM3PerSec, JetSpeedMs, JetDiameterM, JetDropHeightM;
+        public float InitialFillRatio, FinalFillRatio, ContainerInnerRadiusM, ContainerInnerHeightM;
+        public float ContainerOpenRadiusM, ContainerWallThicknessM;
+        public float StartCavityFreqHz, EndCavityFreqHz, WallFreqRatioStart, WallFreqRatioEnd, WallCouplingGain;
+        public FlowingWaterParams DerivedFlowParams;
+    }
+
+    public sealed class InverseFluidImpactEvent
+    {
+        public float TimeSec;
+        public DerivedPartPhysics ImpactorPart, FluidPart, ContainerPart;
+        public Vec3 EntryPositionM;
+        public float ImpactSpeedMs, WaterDepthM, SplashAmount, EstimatedTailSec;
+        public float FillRatio, CavityFreqHz, CavityLengthM, WallFreqRatio, WallCouplingGain;
+    }
+
+    public sealed class InverseAirflowEvent
+    {
+        public float StartTimeSec, DurationSec;
+        public DerivedPartPhysics ObstaclePart, CavityPart;
+        public Vec3 StartPositionM, EndPositionM;
+        public float FlowSpeedStartMs, FlowSpeedEndMs, ApertureDiameterM;
+        public float CavityFreqHz, CavityLengthM, CavityLockInGain, CavityWetMix;
+        public AirWindParams DerivedAirWindParams;
+    }
+
+    public sealed class InverseCombustionEvent
+    {
+        public float StartTimeSec, DurationSec;
+        public DerivedPartPhysics SourcePart, EnclosurePart;
+        public Vec3 PositionM;
+        public bool IsPressureBurst, IsSingleShot;
+        public float ReleaseEnergyJ, HeatReleaseRateW, OverpressurePa, ExpansionSpeedMs;
+        public float CavityLengthM, EnclosureCouplingGain;
+        public CombustionParams DerivedCombustionParams;
+    }
+
     public sealed class CompiledInversePlan
     {
         public InverseSceneSpec Scene;
@@ -309,6 +475,11 @@ namespace PhysSE.Core
         public List<InverseRollingEvent> Rolls = new List<InverseRollingEvent>();
         public List<InverseRotaryRatchetEvent> RotaryRatchets = new List<InverseRotaryRatchetEvent>();
         public List<InverseElasticRingEvent> ElasticRings = new List<InverseElasticRingEvent>();
+        public List<InverseSheetDeformationEvent> SheetDeformations = new List<InverseSheetDeformationEvent>();
+        public List<InverseFluidPourEvent> FluidPours = new List<InverseFluidPourEvent>();
+        public List<InverseFluidImpactEvent> FluidImpacts = new List<InverseFluidImpactEvent>();
+        public List<InverseAirflowEvent> Airflows = new List<InverseAirflowEvent>();
+        public List<InverseCombustionEvent> Combustions = new List<InverseCombustionEvent>();
         public float EstimatedDurationSec;
 
         // Static companion representation; aperture keyframes remain in this compiled plan.
@@ -383,6 +554,76 @@ namespace PhysSE.Core
                     Kind = AtomicPrimitiveKind.VortexTone,
                     TimeSec = Math.Max(0f, e.PeakTimeSec - e.DurationSec * 0.5f), DurationSec = e.DurationSec,
                     FreqStartHz = e.GapCharacteristicHz, Gain = MathEx.Clamp01(e.DisplacedFlowM3PerSec)
+                });
+            foreach (var e in SheetDeformations)
+            {
+                recipe.Layers.Add(new AtomicLayer
+                {
+                    Kind = AtomicPrimitiveKind.FrictionSlide,
+                    TimeSec = e.StartTimeSec, DurationSec = e.DurationSec,
+                    FreqStartHz = e.FlexFreqHz, SpeedMs = e.SlidingSpeedMs,
+                    NormalLoad = e.NormalContactForceN, Roughness = e.Roughness,
+                    Pan = e.SheetPart?.StereoPan ?? 0f
+                });
+                // Snap times are absolute plan times; unmatched entries cannot define an energy pulse.
+                int snapCount = Math.Min(e.BucklingSnapTimesSec.Count, e.BucklingSnapEnergiesJ.Count);
+                for (int i = 0; i < snapCount; i++)
+                    recipe.Layers.Add(new AtomicLayer
+                    {
+                        Kind = AtomicPrimitiveKind.ShockPulse,
+                        TimeSec = e.BucklingSnapTimesSec[i], DurationSec = e.SnapPulseWidthSec,
+                        AttackMs = e.SnapPulseWidthSec * 1000f,
+                        FreqStartHz = e.FlexFreqHz,
+                        Gain = MathEx.Clamp01((float)Math.Sqrt(Math.Max(0f, e.BucklingSnapEnergiesJ[i]))),
+                        Pan = e.SheetPart?.StereoPan ?? 0f
+                    });
+                if (e.TearSeverity > 0f && e.TearingSpeedMs > 0f)
+                    recipe.Layers.Add(new AtomicLayer
+                    {
+                        Kind = AtomicPrimitiveKind.GrainBurst,
+                        TimeSec = e.StartTimeSec, DurationSec = e.DurationSec,
+                        FreqStartHz = e.FlexFreqHz, SpeedMs = e.TearingSpeedMs,
+                        Gain = MathEx.Clamp01(e.TearSeverity), Roughness = e.Roughness,
+                        Pan = e.SheetPart?.StereoPan ?? 0f
+                    });
+            }
+            foreach (var e in FluidPours)
+                recipe.Layers.Add(new AtomicLayer
+                {
+                    Kind = AtomicPrimitiveKind.BubbleChirp,
+                    TimeSec = e.StartTimeSec, DurationSec = e.DurationSec,
+                    FreqStartHz = e.StartCavityFreqHz, FreqEndHz = e.EndCavityFreqHz,
+                    SpeedMs = e.JetSpeedMs, SizeAMm = e.JetDiameterM * 1000f,
+                    Pan = e.ContainerPart?.StereoPan ?? e.FluidPart?.StereoPan ?? 0f
+                });
+            foreach (var e in FluidImpacts)
+                recipe.Layers.Add(new AtomicLayer
+                {
+                    Kind = AtomicPrimitiveKind.BubbleChirp,
+                    TimeSec = e.TimeSec, DurationSec = e.EstimatedTailSec,
+                    FreqStartHz = e.CavityFreqHz, SpeedMs = e.ImpactSpeedMs,
+                    Gain = MathEx.Clamp01(e.SplashAmount),
+                    Pan = e.ContainerPart?.StereoPan ?? e.FluidPart?.StereoPan ?? 0f
+                });
+            foreach (var e in Airflows)
+                recipe.Layers.Add(new AtomicLayer
+                {
+                    Kind = AtomicPrimitiveKind.VortexTone,
+                    TimeSec = e.StartTimeSec, DurationSec = e.DurationSec,
+                    FreqStartHz = e.CavityFreqHz,
+                    SpeedMs = e.FlowSpeedStartMs, SpeedEndMs = e.FlowSpeedEndMs,
+                    SizeAMm = e.ApertureDiameterM * 1000f,
+                    Pan = e.ObstaclePart?.StereoPan ?? e.CavityPart?.StereoPan ?? 0f
+                });
+            foreach (var e in Combustions)
+                recipe.Layers.Add(new AtomicLayer
+                {
+                    Kind = e.IsPressureBurst || e.IsSingleShot
+                        ? AtomicPrimitiveKind.ShockPulse : AtomicPrimitiveKind.GrainBurst,
+                    TimeSec = e.StartTimeSec, DurationSec = e.DurationSec,
+                    SpeedMs = e.ExpansionSpeedMs,
+                    FreqStartHz = e.CavityLengthM > 0f ? 343f / (4f * e.CavityLengthM) : -1f,
+                    Pan = e.SourcePart?.StereoPan ?? e.EnclosurePart?.StereoPan ?? 0f
                 });
             return recipe;
         }

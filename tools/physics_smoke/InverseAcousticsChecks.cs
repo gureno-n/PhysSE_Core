@@ -22,6 +22,9 @@ internal static class InverseAcousticsChecks
             "key", "watch", "screw", "bolt", "toggle", "switch", "clip", "trigger",
             "ボトル", "カップ", "皿", "陶器", "コイン", "硬貨", "ビー玉", "球", "ダイヤル", "ノブ",
             "鍵", "ネジ", "ボルト", "スイッチ", "クリップ", "トリガー", "掛け金" };
+        forbidden = forbidden.Concat(new[] { "paper", "cloth", "fabric", "vinyl", "page", "water", "pour",
+            "splash", "wind", "whistle", "fire", "campfire", "flame", "balloon", "burst",
+            "紙", "布", "水", "注水", "風", "焚き火", "炎", "風船", "破裂" }).ToArray();
         // Decode JSON strings too: escaped Japanese must not bypass the check.
         string decoded = string.Join("\n", JsonStrings(definition));
         foreach (string word in forbidden)
@@ -155,6 +158,7 @@ internal static class InverseAcousticsChecks
         CheckMcp(BuildMetalToggleElasticRelease());
         CheckMcp(BuildMetalSuitcaseCloseDoubleLock());
 
+        CheckPhase3();
         Console.WriteLine("Inverse acoustics checks passed.");
     }
 
@@ -346,6 +350,99 @@ internal static class InverseAcousticsChecks
     }
 
 
+    private static void CheckPhase3StationarySilence()
+    {
+        var sheet = BuildSheetPageTurn();
+        var deformation = sheet.SheetDeformations[0];
+        deformation.BendAngleRad = 0f;
+        deformation.BendingAngularSpeedRadSec = 0f;
+        deformation.CurvatureChangePerM = 0f;
+        deformation.BucklingSnapCount = 0;
+        deformation.SlidingSpeedMs = 0f;
+        deformation.TearingSpeedMs = 0f;
+        var pour = BuildGlassCupWaterPour();
+        pour.FluidInteractions[0].VolumeFlowRateM3PerSec = 0f;
+        pour.FluidInteractions[0].DropHeightM = 0f;
+        pour.FluidInteractions[0].ImpactSpeedMs = 0f;
+        var airflow = BuildApertureWindCavity();
+        airflow.Airflows[0].FlowSpeedStartMs = 0f;
+        airflow.Airflows[0].FlowSpeedEndMs = 0f;
+        var combustion = BuildWoodCombustionFire();
+        combustion.Combustion[0].HeatReleaseRateW = 0f;
+        combustion.Combustion[0].ReleaseEnergyJ = 0f;
+        combustion.Combustion[0].OverpressurePa = 0f;
+        foreach (var scene in new[] { sheet, pour, airflow, combustion })
+        {
+            var audio = PhysSEEngine.RenderInverse(scene);
+            Check(audio.Samples.Length > 0 && audio.Samples.All(s => s == 0f),
+                $"{scene.Name}: stationary primitive must be exactly silent.");
+        }
+    }
+
+    private static void CheckPhase3()
+    {
+        CheckPhase3StationarySilence();
+        InverseSceneSpec[] phase3Scenes = { BuildSheetPageTurn(), BuildClothFabricRub(),
+            BuildSheetPaperTear(), BuildThinPolymerBuckle(), BuildGlassCupWaterPour(),
+            BuildPebbleWaterSplash(), BuildMetalBallContainerSplash(), BuildApertureWindCavity(),
+            BuildWoodCombustionFire(), BuildPressurizedMembraneBurst(), BuildCompositeWindowWindSheetPour() };
+        var phase3Renders = phase3Scenes.Select(PhysSEEngine.RenderInverse).ToArray();
+        var phase3Reports = phase3Renders.Select(r => Healthy(r.Samples, r.Channels, r.SampleRate)).ToArray();
+        for (int i = 0; i < phase3Scenes.Length; i++)
+            Check(phase3Renders[i].Samples.SequenceEqual(PhysSEEngine.RenderInverse(phase3Scenes[i]).Samples),
+                $"{phase3Scenes[i].Name}: render is not deterministic.");
+
+        float Mass(InverseSceneSpec s) => PhysSEEngine.CompileInverse(s).PartsById.Values.Sum(p => p.MassKg);
+        string? phase3Output = Environment.GetEnvironmentVariable("PHYSSE_INVERSE_PHASE3_DEMO_OUT_DIR");
+        if (!string.IsNullOrWhiteSpace(phase3Output))
+        {
+            Directory.CreateDirectory(phase3Output);
+            string[] names = { "紙_ページめくり_Inverse.wav", "布_衣擦れ摺動_Inverse.wav",
+                "紙_引き裂き破断_Inverse.wav", "ビニールシート_折り曲げ座屈_Inverse.wav",
+                "ガラスコップ_注水と水位上昇_Inverse.wav", "小石_水面落下と飛沫_Inverse.wav",
+                "金属球_容器内水面落下_Inverse.wav", "隙間開口_風切りと空洞共鳴_Inverse.wav",
+                "薪火_着火と連続燃焼_Inverse.wav", "加圧膜_急激破裂_Inverse.wav",
+                "複合シーン_窓際強風と紙めくり注水_Inverse.wav" };
+            var summary = new StringBuilder();
+            for (int i = 0; i < phase3Scenes.Length; i++)
+            {
+                WavEncoder.WriteWavFile(Path.Combine(phase3Output, names[i]), phase3Renders[i], phase3Scenes[i].Export.BitDepth);
+                var r = phase3Reports[i];
+                var bands = r.BandEnergyRatios;
+                summary.AppendLine(FormattableString.Invariant($"{names[i]}: massKg={Mass(phase3Scenes[i]):F4}, durationSec={r.DurationSec:F3}, peakDb={r.PeakDb:F2}, rmsDb={r.RmsDb:F2}, centroidHz={r.CentroidHz:F1}, below250Hz={Low(r):F5}, lowT20Ms={r.BandDecay.SubLowLt300HzT20Ms:F2}, silent={r.IsSilent}, clipped={r.Clipped}, clippedSamples={r.ClippedSamples}"));
+                summary.AppendLine(FormattableString.Invariant($"  sub80={bands.SubLt80Hz:F5}, low80_250={bands.Low80To250Hz:F5}, lowMid250_800={bands.LowMid250To800Hz:F5}, mid800_2500={bands.Mid800To2500Hz:F5}, highMid2500_6k={bands.HighMid2500To6000Hz:F5}, high6k_12k={bands.High6000To12000Hz:F5}, air12k={bands.AirGt12000Hz:F5}"));
+                summary.AppendLine(FormattableString.Invariant($"  rolloff85Hz={r.Rolloff85Hz:F1}, flatness={r.MeanSpectralFlatness:F5}, peakToTail35MsDb={r.PhaseTransientProfile.PeakToTail35MsDb:F2}, peakToTail150MsDb={r.PhaseTransientProfile.PeakToTail150MsDb:F2}, midT20Ms={r.BandDecay.Mid300To2kHzT20Ms:F2}, highMidT20Ms={r.BandDecay.HighMid2kTo6kHzT20Ms:F2}, onsetCount={r.DiscreteOnsets.Count}"));
+                foreach (var segment in r.Segments)
+                    summary.AppendLine(FormattableString.Invariant($"  segment[{segment.StartSec:F2}-{segment.EndSec:F2}s]: rmsDb={segment.RmsDb:F2}, centroidHz={segment.CentroidHz:F1}"));
+            }
+            File.WriteAllText(Path.Combine(phase3Output, "metrics_summary.txt"), summary.ToString(), new UTF8Encoding(false));
+        }
+        var pourPlan = PhysSEEngine.CompileInverse(BuildGlassCupWaterPour());
+        Check(pourPlan.FluidPours.Count == 1, "Pour must generate exactly one fluid pour.");
+        Check(pourPlan.FluidPours[0].EndCavityFreqHz > pourPlan.FluidPours[0].StartCavityFreqHz * 1.4f,
+            "Rising fill must increase cavity frequency by more than 40%.");
+        Check(pourPlan.FluidPours[0].WallFreqRatioEnd < pourPlan.FluidPours[0].WallFreqRatioStart,
+            "Rising fill must lower the fluid-loaded wall frequency ratio.");
+        Check(PhysSEEngine.CompileInverse(BuildPebbleWaterSplash()).FluidImpacts.Count == 1,
+            "Pebble splash must generate exactly one fluid impact.");
+        Check(PhysSEEngine.CompileInverse(BuildMetalBallContainerSplash()).FluidImpacts.Count == 1,
+            "Container splash must generate exactly one fluid impact.");
+        var airflowPlan = PhysSEEngine.CompileInverse(BuildApertureWindCavity());
+        Check(airflowPlan.Airflows.Count == 1 && airflowPlan.Airflows[0].CavityLengthM > 0.01f,
+            "Aperture airflow must couple to a cavity longer than 0.01 m.");
+        var burstPlan = PhysSEEngine.CompileInverse(BuildPressurizedMembraneBurst());
+        Check(burstPlan.Combustions.Count == 1 && burstPlan.Combustions[0].IsPressureBurst,
+            "Pressurized membrane must generate exactly one pressure burst.");
+        var compositePlan = PhysSEEngine.CompileInverse(BuildCompositeWindowWindSheetPour());
+        Check(compositePlan.SheetDeformations.Count >= 1 && compositePlan.FluidPours.Count >= 1 &&
+            compositePlan.Airflows.Count >= 1, "Composite must contain sheet deformation, fluid pour and airflow.");
+        CheckMcp(BuildSheetPageTurn());
+        CheckMcp(BuildGlassCupWaterPour());
+        CheckMcp(BuildApertureWindCavity());
+        CheckMcp(BuildPressurizedMembraneBurst());
+        CheckMcp(BuildCompositeWindowWindSheetPour());
+    }
+
     private static void CheckPhase2StationarySilence()
     {
         var free = BuildGlassVesselDropShatter();
@@ -518,6 +615,131 @@ internal static class InverseAcousticsChecks
                 StartTimeSec = left ? 1.18f : 1.98f, CamTravelM = 0.014f, InterferenceHeightM = 0.0028f,
                 ActuationSpeedMs = left ? 0.14f : 0.15f, PreloadForceN = left ? 9.5f : 10.2f });
         }
+        return s;
+    }
+
+    internal static InverseSceneSpec BuildSheetPageTurn()
+    {
+        var s = new InverseSceneSpec { Name = "SheetPageTurn", DurationSec = 1.8f };
+        s.Parts.Add(Box("book", MaterialId.HardwoodOak, new Vec3(0.22f, 0.035f, 0.31f),
+            0f, 0, new Vec3(0f, 0.80f, 0f), Surface(0.9f, 0.65f)));
+        s.Parts.Add(Box("sheet", MaterialId.SoftwoodCedar, new Vec3(0.21f, 0.001f, 0.297f),
+            0f, 0, new Vec3(0f, 0.818f, 0f), Free()));
+        s.SheetDeformations.Add(new InverseSheetDeformationSpec { SheetPartId = "sheet", ContactPartId = "book",
+            ThicknessM = 0.00011f, BendingModulusGpa = 3.5f, BendAngleRad = 2.85f,
+            BendingAngularSpeedRadSec = 4.5f, DurationSec = 1.25f, CycleCount = 2 });
+        return s;
+    }
+
+    internal static InverseSceneSpec BuildClothFabricRub()
+    {
+        var s = BuildSheetPageTurn(); s.Name = "ClothFabricRub"; s.DurationSec = 1.8f;
+        foreach (var p in s.Parts) { p.Material = MaterialId.ClothFabric; p.DimensionsM = new Vec3(0.28f, 0.001f, 0.32f); }
+        s.Parts[0].PositionM = new Vec3(0f, 0.80f, 0f);
+        s.Parts[1].PositionM = new Vec3(0f, 0.80045f, 0f);
+        s.SheetDeformations.Clear();
+        s.SheetDeformations.Add(new InverseSheetDeformationSpec { SheetPartId = "sheet", ContactPartId = "book",
+            ThicknessM = 0.00045f, BendingModulusGpa = 0.022f, SlidingSpeedMs = 0.55f,
+            NormalContactForceN = 2.2f, DurationSec = 1.25f });
+        return s;
+    }
+
+    internal static InverseSceneSpec BuildSheetPaperTear()
+    {
+        var s = BuildSheetPageTurn(); s.Name = "SheetPaperTear";
+        s.SheetDeformations.Clear();
+        s.SheetDeformations.Add(new InverseSheetDeformationSpec { SheetPartId = "sheet",
+            ThicknessM = 0.00010f, BendingModulusGpa = 3.2f, TearingSpeedMs = 0.85f, DurationSec = 0.65f });
+        return s;
+    }
+
+    internal static InverseSceneSpec BuildThinPolymerBuckle()
+    {
+        var s = BuildSheetPageTurn(); s.Name = "ThinPolymerBuckle"; s.DurationSec = 1.8f;
+        s.Parts.Single(p => p.Id == "sheet").Material = MaterialId.HardPlastic;
+        s.SheetDeformations.Clear();
+        s.SheetDeformations.Add(new InverseSheetDeformationSpec { SheetPartId = "sheet", ThicknessM = 0.00007f,
+            BendingModulusGpa = 0.45f, CurvatureChangePerM = 55f, BendAngleRad = 1.8f,
+            BendingAngularSpeedRadSec = 6.5f, BucklingSnapCount = 9, DurationSec = 1.1f });
+        return s;
+    }
+
+    internal static InverseSceneSpec BuildGlassCupWaterPour()
+    {
+        var s = new InverseSceneSpec { Name = "GlassCupWaterPour", DurationSec = 3.6f };
+        var cup = RoundPart("cup", MaterialId.Glass, ShapeKind.Cylinder, new Vec3(0.076f, 0.135f, 0.076f),
+            new Vec3(0f, 0.85f, 0f), Surface(0.9f, 0.65f));
+        cup.WallThicknessM = 0.003f; cup.OpenFaces = 1; s.Parts.Add(cup);
+        s.FluidInteractions.Add(new InverseFluidInteractionSpec { ContainerPartId = "cup",
+            VolumeFlowRateM3PerSec = 0.00014f, JetDiameterM = 0.007f, JetDropHeightM = 0.22f,
+            InitialFillRatio = 0.06f, DurationSec = 3.2f });
+        return s;
+    }
+
+    internal static InverseSceneSpec BuildPebbleWaterSplash()
+    {
+        var s = new InverseSceneSpec { Name = "PebbleWaterSplash", DurationSec = 3f };
+        s.Parts.Add(RoundPart("pool", MaterialId.Water, ShapeKind.WaterPool,
+            new Vec3(1.4f, 0.35f, 1.4f), new Vec3(0f, 0.175f, 0f), Surface(1.4f, 1f)));
+        s.Parts.Add(RoundPart("pebble", MaterialId.Pebble, ShapeKind.Sphere,
+            new Vec3(0.045f, 0.045f, 0.045f), new Vec3(0f, 1.2225f, 0f), Free()));
+        s.FluidInteractions.Add(new InverseFluidInteractionSpec { FluidPartId = "pool", ImpactorPartId = "pebble",
+            DropHeightM = 0.85f, EntryPositionM = new Vec3(0f, 0.35f, 0f) });
+        return s;
+    }
+
+    internal static InverseSceneSpec BuildMetalBallContainerSplash()
+    {
+        var s = BuildGlassCupWaterPour(); s.Name = "MetalBallContainerSplash";
+        s.Parts[0].DimensionsM = new Vec3(0.11f, 0.16f, 0.11f);
+        s.Parts.Add(RoundPart("sphere", MaterialId.Steel, ShapeKind.Sphere,
+            new Vec3(0.024f, 0.024f, 0.024f), new Vec3(0f, 1.32135f, 0f), Free()));
+        s.FluidInteractions.Clear();
+        s.FluidInteractions.Add(new InverseFluidInteractionSpec { ContainerPartId = "cup", ImpactorPartId = "sphere",
+            InitialFillRatio = 0.55f, DropHeightM = 0.45f, EntryPositionM = new Vec3(0f, 0.85935f, 0f) });
+        return s;
+    }
+
+    internal static InverseSceneSpec BuildApertureWindCavity()
+    {
+        var s = new InverseSceneSpec { Name = "ApertureWindCavity", DurationSec = 3.6f };
+        s.Parts.Add(Box("duct", MaterialId.HollowWoodBox, new Vec3(0.30f, 0.28f, 0.22f),
+            0.015f, 1, new Vec3(-0.35f, 1.1f, 0f), Surface(0.9f, 0.65f)));
+        s.Airflows.Add(new InverseAirflowSpec { ObstaclePartId = "duct", CavityPartId = "duct",
+            ApertureDiameterM = 0.016f, FlowSpeedStartMs = 9f, FlowSpeedEndMs = 22f,
+            TurbulenceIntensity = 0.55f, GustIntensity = 0.72f, PorousElementDensity = 0.42f, DurationSec = 3f });
+        return s;
+    }
+
+    internal static InverseSceneSpec BuildWoodCombustionFire()
+    {
+        var s = new InverseSceneSpec { Name = "WoodCombustionFire", DurationSec = 3.6f };
+        s.Parts.Add(Box("fuel", MaterialId.SoftwoodCedar, new Vec3(0.24f, 0.12f, 0.18f),
+            0f, 0, new Vec3(0f, 0.12f, 0f), Surface(0.9f, 0.65f)));
+        s.Combustion.Add(new InverseCombustionSpec { SourcePartId = "fuel", HeatReleaseRateW = 6500f,
+            Regularity = 0.04f, TurbulenceIntensity = 0.60f, DurationSec = 3f });
+        return s;
+    }
+
+    internal static InverseSceneSpec BuildPressurizedMembraneBurst()
+    {
+        var s = new InverseSceneSpec { Name = "PressurizedMembraneBurst", DurationSec = 1.5f };
+        var membrane = RoundPart("membrane", MaterialId.Rubber, ShapeKind.Sphere,
+            new Vec3(0.24f, 0.24f, 0.24f), new Vec3(0f, 1f, 0f), Free());
+        membrane.WallThicknessM = 0.0005f; membrane.OpenFaces = 0; s.Parts.Add(membrane);
+        s.Combustion.Add(new InverseCombustionSpec { SourcePartId = "membrane", EnclosurePartId = "membrane",
+            OverpressurePa = 18000f, ExpansionSpeedMs = 140f });
+        return s;
+    }
+
+    internal static InverseSceneSpec BuildCompositeWindowWindSheetPour()
+    {
+        var s = BuildApertureWindCavity(); s.Name = "CompositeWindowWindSheetPour"; s.DurationSec = 3.6f;
+        var page = BuildSheetPageTurn(); page.SheetDeformations[0].StartTimeSec = 0.45f;
+        s.Parts.AddRange(page.Parts); s.SheetDeformations.AddRange(page.SheetDeformations);
+        var pour = BuildGlassCupWaterPour(); pour.Parts[0].PositionM = new Vec3(0.32f, 0.85f, 0f);
+        pour.FluidInteractions[0].StartTimeSec = 0.85f; pour.FluidInteractions[0].DurationSec = 2.75f;
+        s.Parts.AddRange(pour.Parts); s.FluidInteractions.AddRange(pour.FluidInteractions);
         return s;
     }
 

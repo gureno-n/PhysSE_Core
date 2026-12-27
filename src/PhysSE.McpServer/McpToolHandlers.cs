@@ -1756,6 +1756,11 @@ namespace PhysSE.McpServer
                 ["rollingCount"] = compiled.Rolls.Count,
                 ["rotaryRatchetCount"] = compiled.RotaryRatchets.Count,
                 ["elasticRingCount"] = compiled.ElasticRings.Count,
+                ["sheetDeformationCount"] = compiled.SheetDeformations.Count,
+                ["fluidPourCount"] = compiled.FluidPours.Count,
+                ["fluidImpactCount"] = compiled.FluidImpacts.Count,
+                ["airflowCount"] = compiled.Airflows.Count,
+                ["combustionCount"] = compiled.Combustions.Count,
                 ["isSilent"] = isSilent,
                 ["clipped"] = clipped,
                 ["wasSoftLimited"] = result.WasSoftLimited

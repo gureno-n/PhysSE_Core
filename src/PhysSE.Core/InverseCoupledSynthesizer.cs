@@ -65,6 +65,21 @@ namespace PhysSE.Core
                     int seed = unchecked(spec.Seed + idx * 311 + 73);
                     SynthesizeSlideEvent(dryMono, sr, sl, durationSec, seed);
                 }
+                for (int idx = 0; idx < plan.SheetDeformations.Count; idx++)
+                    if (plan.SheetDeformations[idx].StartTimeSec < durationSec)
+                        SynthesizeSheetDeformationEvent(dryMono, sr, plan.SheetDeformations[idx], durationSec, unchecked(spec.Seed + idx * 457 + 457));
+                for (int idx = 0; idx < plan.FluidPours.Count; idx++)
+                    if (plan.FluidPours[idx].StartTimeSec < durationSec)
+                        SynthesizeFluidPourEvent(dryMono, sr, plan.FluidPours[idx], durationSec, unchecked(spec.Seed + idx * 467 + 467));
+                for (int idx = 0; idx < plan.FluidImpacts.Count; idx++)
+                    if (plan.FluidImpacts[idx].TimeSec < durationSec)
+                        SynthesizeFluidImpactEvent(dryMono, sr, plan.FluidImpacts[idx], durationSec, unchecked(spec.Seed + idx * 479 + 479));
+                for (int idx = 0; idx < plan.Airflows.Count; idx++)
+                    if (plan.Airflows[idx].StartTimeSec < durationSec)
+                        SynthesizeAirflowEvent(dryMono, sr, plan.Airflows[idx], durationSec, unchecked(spec.Seed + idx * 487 + 487));
+                for (int idx = 0; idx < plan.Combustions.Count; idx++)
+                    if (plan.Combustions[idx].StartTimeSec < durationSec)
+                        SynthesizeCombustionEvent(dryMono, sr, plan.Combustions[idx], durationSec, unchecked(spec.Seed + idx * 499 + 499));
                 for (int i = 0; i < plan.AirEvents.Count; i++) AddAir(dryMono, sr, plan.AirEvents[i], unchecked(spec.Seed + i * 137));
                 if (plan.DynamicCavities != null)
                     foreach (var track in plan.DynamicCavities) ApplyDynamicCavity(dryMono, sr, track);
@@ -183,6 +198,55 @@ namespace PhysSE.Core
                     AddAir(scratch, sr, ae, unchecked(spec.Seed + idx * 137));
                     Flush(Math.Max(0f, ae.PeakTimeSec - ae.DurationSec * 0.5f), ae.PositionM, null, null);
                 }
+                for (int idx = 0; idx < plan.SheetDeformations.Count; idx++)
+                {
+                    var ev = plan.SheetDeformations[idx];
+                    if (ev.StartTimeSec >= durationSec) continue;
+                    SynthesizeSheetDeformationEvent(scratch, sr, ev, durationSec, unchecked(spec.Seed + idx * 457 + 457));
+                    if (Vec3.Distance(ev.StartPositionM, ev.EndPositionM) > 0.04f && ev.DurationSec > 0.04f)
+                    {
+                        int startSample = Start(ev.StartTimeSec, sr, scratch.Length);
+                        ApplyCavities(scratch, startSample, ev.SheetPart, ev.ContactPart);
+                        Sanitize(scratch, startSample);
+                        mixer.MixMovingAndClear(scratch, ev.StartTimeSec, ev.DurationSec, ev.StartPositionM, ev.EndPositionM);
+                    }
+                    else Flush(ev.StartTimeSec, Vec3.Lerp(ev.StartPositionM, ev.EndPositionM, 0.5f), ev.SheetPart, ev.ContactPart);
+                }
+                for (int idx = 0; idx < plan.FluidPours.Count; idx++)
+                {
+                    var ev = plan.FluidPours[idx];
+                    if (ev.StartTimeSec >= durationSec) continue;
+                    SynthesizeFluidPourEvent(scratch, sr, ev, durationSec, unchecked(spec.Seed + idx * 467 + 467));
+                    Flush(ev.StartTimeSec, ev.EntryPositionM, ev.ContainerPart, ev.FluidPart);
+                }
+                for (int idx = 0; idx < plan.FluidImpacts.Count; idx++)
+                {
+                    var ev = plan.FluidImpacts[idx];
+                    if (ev.TimeSec >= durationSec) continue;
+                    SynthesizeFluidImpactEvent(scratch, sr, ev, durationSec, unchecked(spec.Seed + idx * 479 + 479));
+                    Flush(ev.TimeSec, ev.EntryPositionM, ev.ContainerPart, ev.FluidPart);
+                }
+                for (int idx = 0; idx < plan.Airflows.Count; idx++)
+                {
+                    var ev = plan.Airflows[idx];
+                    if (ev.StartTimeSec >= durationSec) continue;
+                    SynthesizeAirflowEvent(scratch, sr, ev, durationSec, unchecked(spec.Seed + idx * 487 + 487));
+                    if (Vec3.Distance(ev.StartPositionM, ev.EndPositionM) > 0.04f && ev.DurationSec > 0.04f)
+                    {
+                        int startSample = Start(ev.StartTimeSec, sr, scratch.Length);
+                        ApplyCavities(scratch, startSample, ev.ObstaclePart, ev.CavityPart);
+                        Sanitize(scratch, startSample);
+                        mixer.MixMovingAndClear(scratch, ev.StartTimeSec, ev.DurationSec, ev.StartPositionM, ev.EndPositionM);
+                    }
+                    else Flush(ev.StartTimeSec, Vec3.Lerp(ev.StartPositionM, ev.EndPositionM, 0.5f), ev.ObstaclePart, ev.CavityPart);
+                }
+                for (int idx = 0; idx < plan.Combustions.Count; idx++)
+                {
+                    var ev = plan.Combustions[idx];
+                    if (ev.StartTimeSec >= durationSec) continue;
+                    SynthesizeCombustionEvent(scratch, sr, ev, durationSec, unchecked(spec.Seed + idx * 499 + 499));
+                    Flush(ev.StartTimeSec, ev.PositionM, ev.SourcePart, ev.EnclosurePart);
+                }
                 output = mixer.Finish(out channels);
             }
             Sanitize(output);
@@ -229,9 +293,415 @@ namespace PhysSE.Core
             foreach (var rr in plan.RotaryRatchets) Include(rr.ContactPositionM);
             foreach (var er in plan.ElasticRings) Include(er.PositionM);
             foreach (var ae in plan.AirEvents) Include(ae.PositionM);
+            foreach (var ev in plan.SheetDeformations) { Include(ev.StartPositionM); Include(ev.EndPositionM); }
+            foreach (var ev in plan.FluidPours) Include(ev.EntryPositionM);
+            foreach (var ev in plan.FluidImpacts) Include(ev.EntryPositionM);
+            foreach (var ev in plan.Airflows) { Include(ev.StartPositionM); Include(ev.EndPositionM); }
+            foreach (var ev in plan.Combustions) Include(ev.PositionM);
             repPos = plan.Impacts.Count > 0 ? plan.Impacts[0].ContactPositionM
                 : count > 0 ? first : plan.Scene.Parts[0].PositionM;
             return count >= 2 && (max - min).Length > 0.10f;
+        }
+
+
+        private static void SynthesizeSheetDeformationEvent(float[] target, int sr, InverseSheetDeformationEvent sh, float durationSec, int seed)
+        {
+            float span = Math.Max(0f, MathEx.Sanitize(sh.DurationSec));
+            if (span <= 0f || target.Length == 0) return;
+            var local = new float[(int)Math.Min(target.Length, Math.Ceiling(((double)span + 0.25) * sr))];
+            int active = (int)Math.Min(local.Length, Math.Ceiling((double)span * sr));
+            float por = MathEx.Clamp01(MathEx.Sanitize(sh.Porosity));
+            float visco = MathEx.Clamp01(MathEx.Sanitize(sh.ViscoelasticLoss));
+            float stiff = MathEx.Clamp01(MathEx.Sanitize(sh.Stiffness01));
+            float thick = MathEx.Clamp01(MathEx.Sanitize(sh.ThicknessM) / 0.002f);
+            float resSup = MathEx.Clamp(0.45f + 0.50f * por, 0.35f, 0.95f);
+            var paper = sh.DerivedPaperParams;
+            if (paper != null && (paper.FrictionMix > 1e-4f || paper.SnapMix > 1e-4f || paper.FlutterMix > 1e-4f))
+            {
+                var bendBuf = new float[active];
+                PaperSheetSynthesizer.Synthesize(bendBuf, sr, paper, unchecked(seed + 17), resSup);
+                var lp = new SvfFilter(); lp.SetCoefficients(MathEx.Lerp(7500f, 3200f, por), 0.707f, sr);
+                float gain = 0.42f * (float)Math.Sqrt(Math.Max(0f, MathEx.Sanitize(sh.AreaM2)) / 0.045f) * (1f - 0.5f * por);
+                bool bucklingDominant = sh.BucklingSnapTimesSec.Count >= 3;
+                var bendHp = new SvfFilter(); bendHp.SetCoefficients(260f, 0.707f, sr);
+                if (bucklingDominant) gain *= 0.28f;
+                for (int i = 0; i < active; i++)
+                {
+                    float bend = por > 0.55f ? lp.ProcessLowPass(bendBuf[i]) : bendBuf[i];
+                    local[i] += gain * (bucklingDominant ? bendHp.ProcessHighPass(bend) : bend);
+                }
+            }
+            var rng = new DeterministicRng(unchecked(seed + 37));
+            for (int k = 0; k < sh.BucklingSnapTimesSec.Count; k++)
+            {
+                if (k >= sh.BucklingSnapEnergiesJ.Count) break;
+                float time = sh.BucklingSnapTimesSec[k] - sh.StartTimeSec;
+                if (!MathEx.IsFinite(time) || time < 0f || time >= span) continue;
+                float energy = Math.Max(0f, MathEx.Sanitize(sh.BucklingSnapEnergiesJ[k]));
+                float thickness = Math.Max(1e-7f, MathEx.Sanitize(sh.ThicknessM));
+                float patch = (float)Math.Sqrt(Math.Max(1e-6f, thickness * Math.Max(0f, sh.LengthM)));
+                float waveSpeed = sh.SheetPart != null
+                    ? (float)Math.Sqrt(Math.Max(1f, sh.SheetPart.MaterialDef.YoungsModulusGpa * 1e9)
+                        / Math.Max(1f, sh.SheetPart.MaterialDef.DensityKgM3)) : 1000f;
+                float hz = MathEx.Clamp(0.42f * waveSpeed * thickness / (patch * patch), 850f, 5200f);
+                float tau = MathEx.Clamp(sh.SnapPulseWidthSec * 0.14f, 0.00035f, 0.0028f);
+                float gain = MathEx.Clamp(0.095f * (float)Math.Sqrt(2f * energy / Math.Max(0.0003f, tau)) / (1f + 2.5f * visco), 0.04f, 0.85f);
+                int chains = 2 + (int)(rng.NextFloat() * 3f);
+                for (int chain = 0; chain <= chains; chain++)
+                {
+                    float delay = chain == 0 ? 0f : MathEx.Lerp(0.0015f, 0.014f, chain / (float)chains);
+                    int start = Start(time + delay, sr, local.Length);
+                    var hp = new SvfFilter(); hp.SetCoefficients(0.65f * hz, 0.707f, sr);
+                    var lp = new SvfFilter(); lp.SetCoefficients(Math.Min(sr * 0.4f, Math.Min(11500f, 3.8f * hz)), 0.707f, sr);
+                    var air = new SvfFilter(); air.SetCoefficients(MathEx.Lerp(420f, 1200f, rng.NextFloat()), 0.72f, sr);
+                    var dipole = new SvfFilter(); dipole.SetCoefficients(260f, 0.707f, sr);
+                    float amplitude = chain == 0 ? 1f : MathEx.Lerp(0.15f, 0.42f, rng.NextFloat());
+                    int count = Math.Min(local.Length - start, (int)(0.022f * sr));
+                    for (int i = 0; i < count; i++)
+                    {
+                        float t = i / (float)sr;
+                        float force = t < tau ? (float)Math.Sin(2f * Pi * t / tau) : 0f;
+                        float noise = (rng.NextFloat() * 2f - 1f) * (float)Math.Exp(-t / Math.Min(0.001f, tau));
+                        float crack = lp.ProcessLowPass(hp.ProcessHighPass(force + noise));
+                        float breath = dipole.ProcessHighPass(air.ProcessBandPassUnity(force));
+                        local[start + i] += MathEx.Sanitize(gain * amplitude * (crack + 0.08f * breath));
+                    }
+                }
+            }
+            if (sh.SlidingSpeedMs > 1e-4f && sh.SheetPart != null)
+            {
+                var a = sh.SheetPart.EquivalentBody.Clone();
+                var b = (sh.ContactPart ?? sh.SheetPart).EquivalentBody.Clone();
+                b.IsStatic = true;
+                var friction = new float[local.Length];
+                var ev = new FrictionEvent(0f, span, sh.StartPositionM, sh.EndPositionM,
+                    sh.SlidingSpeedMs, sh.SlidingSpeedMs, Math.Max(0f, sh.NormalContactForceN) / 12f);
+                FrictionSynthesizer.SynthesizeFriction(friction, sr, ev, a, b, unchecked(seed + 41), resSup, 0.55f);
+                bool fibers = por > 0.55f && stiff < 0.35f;
+                var yarn = new PourResonator(); var silk = new PourResonator();
+                var fiberHp = new SvfFilter(); fiberHp.SetCoefficients(950f, 0.707f, sr);
+                float pitch = MathEx.Clamp(0.00028f + 0.00065f * (1f - sh.Roughness), 0.00022f, 0.00095f);
+                var pink = new PinkNoiseFilter();
+                var hp = new SvfFilter(); hp.SetCoefficients(MathEx.Lerp(2400f, 1200f, thick), 0.707f, sr);
+                var lp = new SvfFilter(); lp.SetCoefficients(MathEx.Lerp(6800f, 3800f, visco), 0.707f, sr);
+                var flutter = new SvfFilter(); flutter.SetCoefficients(MathEx.Clamp(sh.FlexFreqHz, 45f, 450f), 0.55f, sr);
+                float gain = PressureScale * Math.Max(0f, MathEx.Sanitize(sh.SlidingSpeedMs))
+                    * Math.Max(0f, MathEx.Sanitize(sh.NormalContactForceN)) * por * 0.12f;
+                float handHz = MathEx.Lerp(3f, 9f, MathEx.Clamp01(sh.SlidingSpeedMs));
+                for (int i = 0; i < local.Length; i++)
+                {
+                    float strokePhase = (i / (float)sr * MathEx.Lerp(1.4f, 2.8f, MathEx.Clamp01(sh.SlidingSpeedMs))) % 1f;
+                    float stroke = strokePhase < 0.22f ? 0f : (float)Math.Pow(Math.Sin(Pi * (strokePhase - 0.22f) / 0.78f), 2.0);
+                    stroke *= 0.8f + 0.2f * (float)Math.Sin(2f * Pi * 0.73f * i / sr);
+                    local[i] += friction[i] * PressureScale * (fibers ? 0.12f * stroke : 1f);
+                    if (fibers && i < active)
+                    {
+                        float hz = MathEx.Clamp(sh.SlidingSpeedMs * stroke / pitch, 1400f, 5200f);
+                        yarn.Ramp(hz, hz, 0.72f, 0.72f, 1, sr);
+                        silk.Ramp(hz * 1.9f, hz * 1.9f, 0.85f, 0.85f, 1, sr);
+                        float source = fiberHp.ProcessHighPass(rng.NextFloat() * 2f - 1f);
+                        local[i] += 0.42f * (float)Math.Sqrt(Math.Max(0f, sh.NormalContactForceN) / 12f)
+                            * stroke * EventFade(i, active, sr, 0.025f, 0.04f)
+                            * (yarn.Process(source) + 0.24f * silk.Process(source));
+                        continue;
+                    }
+                    if (por <= 0.35f || i >= active) continue;
+                    float noise = pink.Process(rng.NextFloat() * 2f - 1f);
+                    float modulation = 0.7f + 0.3f * (float)Math.Sin(2f * Pi * handHz * i / sr);
+                    float env = EventFade(i, active, sr, 0.025f, 0.04f);
+                    local[i] += gain * env * modulation * (lp.ProcessLowPass(hp.ProcessHighPass(noise)) + 0.18f * flutter.ProcessBandPassUnity(noise));
+                }
+            }
+            if (sh.TearSeverity > 1e-4f)
+            {
+                var tearBuf = new float[active];
+                float severity = MathEx.Clamp01(MathEx.Sanitize(sh.TearSeverity));
+                float tempo = MathEx.Clamp(0.46f / Math.Max(0.20f, sh.DurationSec), 0.35f, 2.2f);
+                float force = MathEx.Clamp(severity * (0.4f + 1.2f * thick + 0.6f * stiff), 0.2f, 2.2f);
+                float crisp = MathEx.Clamp01(stiff * (1f - 0.5f * por) + 0.2f * (1f - thick));
+                PaperSheetSynthesizer.SynthesizePaperTear(tearBuf, sr, tempo, force, crisp, unchecked(seed + 53));
+                var lp = new SvfFilter(); lp.SetCoefficients(MathEx.Lerp(11000f, 4200f, por), 0.707f, sr);
+                for (int i = 0; i < active; i++) local[i] += 0.45f * severity * (por > 0.50f ? lp.ProcessLowPass(tearBuf[i]) : tearBuf[i]);
+            }
+            AddPhysicalLocal(target, local, sr, sh.StartTimeSec);
+        }
+
+        private static float EventFade(int i, int count, int sr, float attack, float release)
+        {
+            float a = MathEx.Clamp01(i / (attack * sr));
+            float b = MathEx.Clamp01((count - 1 - i) / (release * sr));
+            return a * a * (3f - 2f * a) * b * b * (3f - 2f * b);
+        }
+
+        private static void AddPhysicalLocal(float[] target, float[] local, int sr, float time)
+        {
+            // Remove residual finite-window DC without introducing a constant offset at either edge.
+            double sum = 0, windowSum = 0;
+            for (int i = 0; i < local.Length; i++)
+            {
+                local[i] = MathEx.Sanitize(local[i]);
+                sum += local[i];
+                windowSum += Math.Sin(Math.PI * i / Math.Max(1, local.Length - 1));
+            }
+            int start = Start(time, sr, target.Length);
+            for (int i = 0; i < local.Length && start + i < target.Length; i++)
+            {
+                float dc = windowSum > 0 ? (float)(sum / windowSum * Math.Sin(Math.PI * i / Math.Max(1, local.Length - 1))) : 0f;
+                target[start + i] = MathEx.Sanitize(target[start + i] + local[i] - dc);
+            }
+        }
+
+        // TPT SVF: interpolate its stable integrator and damping coefficients over each control block.
+        private struct PourResonator
+        {
+            private float g, k, dg, dk, s1, s2;
+            public void Ramp(float fromHz, float toHz, float fromQ, float toQ, int count, int sr)
+            {
+                g = (float)Math.Tan(Pi * MathEx.Clamp(MathEx.Sanitize(fromHz), 20f, sr * 0.4f) / sr);
+                float end = (float)Math.Tan(Pi * MathEx.Clamp(MathEx.Sanitize(toHz), 20f, sr * 0.4f) / sr);
+                k = 1f / fromQ; dg = (end - g) / count; dk = (1f / toQ - k) / count;
+            }
+            public float Process(float x)
+            {
+                float a = 1f / (1f + g * (g + k));
+                float v1 = a * (s1 + g * (x - s2));
+                float v2 = s2 + g * v1;
+                s1 = MathEx.Sanitize(2f * v1 - s1); s2 = MathEx.Sanitize(2f * v2 - s2);
+                float result = MathEx.Sanitize(k * v1);
+                g += dg; k += dk;
+                return result;
+            }
+        }
+
+        private static void SynthesizeFluidPourEvent(float[] target, int sr, InverseFluidPourEvent fp, float durationSec, int seed)
+        {
+            float span = Math.Max(0f, MathEx.Sanitize(fp.DurationSec));
+            if (span <= 0f || target.Length == 0 || fp.DerivedFlowParams == null) return;
+            var local = new float[(int)Math.Min(target.Length, Math.Ceiling(((double)span + 0.25) * sr))];
+            int active = (int)Math.Min(local.Length, Math.Ceiling((double)span * sr));
+            var flowBuf = new float[local.Length];
+            FlowingWaterSynthesizer.Synthesize(flowBuf, sr, fp.DerivedFlowParams, unchecked(seed + 29), 0f);
+            float power = 0.5f * 1000f * Math.Max(0f, MathEx.Sanitize(fp.VolumeFlowRateM3PerSec))
+                * Math.Max(0f, MathEx.Sanitize(fp.JetSpeedMs * fp.JetSpeedMs));
+            float gain = 0.38f * (float)Math.Sqrt(power);
+            if (fp.ContainerPart == null)
+            {
+                for (int i = 0; i < active; i++) local[i] = gain * flowBuf[i] * EventFade(i, active, sr, 0.035f, 0.055f);
+                AddPhysicalLocal(target, local, sr, fp.StartTimeSec);
+                return;
+            }
+            float inH = Math.Max(0.001f, MathEx.Sanitize(fp.ContainerInnerHeightM));
+            float inR = Math.Max(0.001f, MathEx.Sanitize(fp.ContainerInnerRadiusM));
+            float openR = Math.Max(0.0001f, MathEx.Sanitize(fp.ContainerOpenRadiusM));
+            float wallM = Math.Max(0.0001f, MathEx.Sanitize(fp.ContainerWallThicknessM));
+            float Fill(int i) => MathEx.Clamp(MathEx.Sanitize(MathEx.Lerp(fp.InitialFillRatio, fp.FinalFillRatio, MathEx.Clamp01(i / Math.Max(1f, active - 1f)))), 0f, 0.999f);
+            float Cavity(int i) => WarpDistilledPhysics.ComputeVariableCavityFreqHz(inH * (1f - Fill(i)), inR, openR, wallM);
+            float Wall(int i) => fp.ContainerPart.PanelFreqXyHz * WarpDistilledPhysics.ComputeFluidLoadedWallFreqRatio(Fill(i), inR, wallM, Math.Max(1f, MathEx.Sanitize(fp.ContainerPart.MaterialDef.DensityKgM3)));
+            var rng = new DeterministicRng(unchecked(seed + 71));
+            // Minnaert oscillators: cavity-relative bubble sizes, independent arrivals and polarity.
+            var ages = new float[32]; var frequencies = new float[32];
+            var lives = new float[32]; var phases = new float[32]; var amps = new float[32];
+            var fundamental = new PourResonator(); var odd = new PourResonator(); var wall = new PourResonator();
+            var radiation = new SvfFilter(); radiation.SetCoefficients(1600f, 0.707f, sr);
+            var turbulence = new SvfFilter(); turbulence.SetCoefficients(3800f, 0.707f, sr);
+            float cavityHz = Cavity(0);
+            float nextDrip = span - Math.Min(0.16f, span * 0.3f);
+            int drips = 0;
+            for (int i = 0; i < local.Length; i++)
+            {
+                if ((i & 7) == 0)
+                {
+                    int block = Math.Min(8, local.Length - i);
+                    float f0 = Cavity(i), f1 = Cavity(i + block);
+                    cavityHz = f0;
+                    fundamental.Ramp(f0, f1, MathEx.Lerp(4.6f, 6.2f, Fill(i)), MathEx.Lerp(4.6f, 6.2f, Fill(i + block)), block, sr);
+                    odd.Ramp(Math.Min(sr * 0.40f, f0 * 2.85f), Math.Min(sr * 0.40f, f1 * 2.85f), 4.2f, 4.2f, block, sr);
+                    wall.Ramp(Wall(i), Wall(i + block), 6.5f, 6.5f, block, sr);
+                }
+                float time = i / (float)sr;
+                float flowEnvelope = i < active ? EventFade(i, active, sr, 0.035f, 0.22f) : 0f;
+                float rate = MathEx.Lerp(35f, 95f, MathEx.Clamp01(fp.DerivedFlowParams.Aeration));
+                bool drip = drips < 3 && time >= nextDrip;
+                if (drip || rng.NextFloat() < 1f - (float)Math.Exp(-rate * flowEnvelope / sr))
+                {
+                    int voice = 0;
+                    for (int v = 0; v < ages.Length; v++)
+                        if (amps[v] == 0f || ages[v] > ages[voice]) { voice = v; if (amps[v] == 0f) break; }
+                    frequencies[voice] = Math.Min(sr * 0.32f, cavityHz * MathEx.Lerp(0.85f, 3.2f, rng.NextFloat()));
+                    lives[voice] = MathEx.Lerp(0.006f, 0.018f, rng.NextFloat());
+                    ages[voice] = phases[voice] = 0f;
+                    amps[voice] = (rng.NextFloat() < 0.5f ? -1f : 1f) * MathEx.Lerp(0.35f, 1f, rng.NextFloat())
+                        * (drip ? 0.55f : (float)Math.Sqrt(flowEnvelope));
+                    if (drip) { drips++; nextDrip += MathEx.Lerp(0.045f, 0.085f, rng.NextFloat()); }
+                }
+                float bubbles = 0f;
+                for (int v = 0; v < ages.Length; v++)
+                {
+                    if (amps[v] == 0f) continue;
+                    float age = ages[v], life = lives[v];
+                    if (age >= life) { amps[v] = 0f; continue; }
+                    float hz = frequencies[v] * (1f + 0.22f * age / life);
+                    phases[v] += 2f * Pi * hz / sr;
+                    bubbles += amps[v] * (float)Math.Sin(phases[v])
+                        * (1f - (float)Math.Exp(-age / 0.0004f)) * (float)Math.Exp(-5f * age / life)
+                        * MathEx.Clamp01((life - age) / 0.001f);
+                    ages[v] += 1f / sr;
+                }
+                float exc = turbulence.ProcessLowPass(i < active ? flowBuf[i] : 0f) * 0.38f * flowEnvelope + bubbles;
+                // All liquid-surface excitation passes through the cavity before radiation.
+                float primary = fundamental.Process(exc);
+                float value = primary + 0.34f * odd.Process(primary) + 0.24f * radiation.ProcessHighPass(exc);
+                value += fp.WallCouplingGain * 0.22f * wall.Process(exc);
+                local[i] = MathEx.Sanitize(gain * value);
+            }
+            AddPhysicalLocal(target, local, sr, fp.StartTimeSec);
+        }
+
+        private static void SynthesizeFluidImpactEvent(float[] target, int sr, InverseFluidImpactEvent fi, float durationSec, int seed)
+        {
+            float clipSec = MathEx.Clamp(MathEx.Sanitize(fi.EstimatedTailSec) + 0.35f, 0.45f, 6.0f);
+            var local = new float[Math.Min(target.Length, Math.Max(64, (int)Math.Ceiling(clipSec * sr)))];
+            BodyParams impBody = fi.ImpactorPart.EquivalentBody.Clone();
+            BodyParams poolBody = fi.FluidPart != null ? fi.FluidPart.EquivalentBody.Clone() : new BodyParams
+            {
+                Material = MaterialId.Water, Shape = ShapeKind.WaterPool,
+                Size = fi.ContainerPart != null ? fi.ContainerPart.EquivalentBody.Size : 1.2f,
+                Hardness = 0.22f, Resonance = 0.55f, IsStatic = true
+            };
+            poolBody.Material = MaterialId.Water;
+            poolBody.Shape = ShapeKind.WaterPool;
+            poolBody.WaterDepth = MathEx.Sanitize(fi.WaterDepthM);
+            poolBody.IsStatic = true;
+            var impactEv = new ImpactEvent(0f, fi.EntryPositionM, Vec3.UnitY, fi.ImpactSpeedMs, 0f, 1f);
+            WaterSynthesizer.SynthesizeWaterImpact(local, sr, impactEv, impBody, poolBody, fi.SplashAmount, unchecked(seed + 131));
+            Sanitize(local);
+            if (fi.ContainerPart != null)
+            {
+                float wallGain = MathEx.Sanitize(fi.WallCouplingGain);
+                // Retain the water pressure drive before adding acoustic cavity feedback.
+                float[] drive = wallGain > 0.01f ? (float[])local.Clone() : null;
+                if (fi.CavityLengthM > CavityResonator.BypassLengthThresholdM)
+                    CavityResonator.ApplyInPlace(local, sr, new CavityParams
+                    {
+                        LengthM = fi.CavityLengthM, Damping = 0.22f, ApertureBrightness = 0.62f, WetMix = 0.58f
+                    }, 0f);
+                if (drive != null)
+                {
+                    float fWall = MathEx.Sanitize(fi.ContainerPart.PanelFreqXyHz * fi.WallFreqRatio);
+                    var wall = new SvfFilter(); var second = new SvfFilter();
+                    float loss = MathEx.Clamp01(fi.ContainerPart.MaterialDef.BaseDamping / 58f * 0.72f
+                        + fi.ContainerPart.MaterialDef.ViscoelasticLoss * 0.90f);
+                    wall.SetCoefficients(MathEx.Clamp(fWall, 20f, sr * 0.4f), MathEx.Lerp(14f, 4f, loss), sr);
+                    second.SetCoefficients(MathEx.Clamp(1.72f * fWall, 20f, sr * 0.4f), 10f, sr);
+                    for (int i = 0; i < local.Length; i++)
+                    {
+                        float response = MathEx.Sanitize(wall.ProcessBandPassUnity(drive[i])
+                            + 0.5f * second.ProcessBandPassUnity(drive[i]));
+                        local[i] = MathEx.Sanitize(local[i] + response * wallGain * 0.55f);
+                    }
+                }
+            }
+            int start = Start(fi.TimeSec, sr, target.Length);
+            for (int i = 0; i < local.Length && start + i < target.Length; i++)
+                target[start + i] = MathEx.Sanitize(target[start + i] + MathEx.Sanitize(local[i]) * 0.42f);
+        }
+
+        private static void SynthesizeAirflowEvent(float[] target, int sr, InverseAirflowEvent af, float durationSec, int seed)
+        {
+            int len = Math.Min(target.Length, Math.Max(64, (int)Math.Ceiling(MathEx.Sanitize(af.DurationSec) * sr)));
+            var local = new float[len];
+            AirWindSynthesizer.Synthesize(local, sr, af.DerivedAirWindParams, unchecked(seed + 211), 0f);
+            Sanitize(local);
+            if (af.CavityPart != null && af.CavityLengthM > CavityResonator.BypassLengthThresholdM)
+            {
+                CavityResonator.ApplyInPlace(local, sr, new CavityParams
+                {
+                    LengthM = af.CavityLengthM, Damping = 0.24f, ApertureBrightness = 0.58f,
+                    WetMix = MathEx.Sanitize(af.CavityWetMix)
+                }, 0f);
+                float lockExcess = Math.Max(0f, MathEx.Sanitize(af.CavityLockInGain) - 1f);
+                if (lockExcess > 0.01f)
+                {
+                    var column = new SvfFilter();
+                    column.SetCoefficients(MathEx.Sanitize(af.CavityFreqHz), 3.6f, sr);
+                    for (int i = 0; i < len; i++)
+                    {
+                        float source = MathEx.Sanitize(local[i]);
+                        float resonance = MathEx.Sanitize(column.ProcessBandPassUnity(source));
+                        local[i] = MathEx.Sanitize(source + resonance * lockExcess * 0.22f);
+                    }
+                }
+            }
+            float vMean = 0.5f * (Math.Max(0f, MathEx.Sanitize(af.FlowSpeedStartMs))
+                + Math.Max(0f, MathEx.Sanitize(af.FlowSpeedEndMs)));
+            float gain = 0.14f * MathEx.Clamp((float)Math.Pow(vMean / 15f, 0.85), 0.25f, 1.8f);
+            int start = Start(af.StartTimeSec, sr, target.Length);
+            int count = Math.Min(len, target.Length - start);
+            for (int i = 0; i < count; i++)
+                target[start + i] = MathEx.Sanitize(target[start + i]
+                    + MathEx.Sanitize(local[i]) * gain * EventFade(i, count, sr, 0.012f, 0.012f));
+        }
+
+        private static void SynthesizeCombustionEvent(float[] target, int sr, InverseCombustionEvent cb, float durationSec, int seed)
+        {
+            int len = Math.Min(target.Length, Math.Max(64, (int)Math.Ceiling((MathEx.Sanitize(cb.DurationSec) + 0.12f) * sr)));
+            var local = new float[len];
+            PhenomenonId phen = cb.IsPressureBurst ? PhenomenonId.BalloonBurst : PhenomenonId.FlameCombustion;
+            CombustionSynthesizer.Synthesize(local, sr, phen, cb.DerivedCombustionParams, unchecked(seed + 307), 0f);
+            Sanitize(local);
+            if (cb.EnclosurePart != null && cb.CavityLengthM > CavityResonator.BypassLengthThresholdM)
+            {
+                bool exciteWalls = cb.IsSingleShot && cb.EnclosurePart.IsHollow;
+                float[] drive = exciteWalls ? (float[])local.Clone() : null;
+                float coupling = MathEx.Sanitize(cb.EnclosureCouplingGain);
+                CavityResonator.ApplyInPlace(local, sr, new CavityParams
+                {
+                    LengthM = cb.CavityLengthM, Damping = 0.34f, ApertureBrightness = 0.55f,
+                    WetMix = MathEx.Clamp(coupling, 0.15f, 0.65f)
+                }, 0f);
+                if (drive != null)
+                {
+                    var xy = new SvfFilter(); var xz = new SvfFilter();
+                    xy.SetCoefficients(MathEx.Sanitize(cb.EnclosurePart.PanelFreqXyHz), 1.8f, sr);
+                    xz.SetCoefficients(MathEx.Sanitize(cb.EnclosurePart.PanelFreqXzHz), 1.6f, sr);
+                    for (int i = 0; i < len; i++)
+                    {
+                        // Stable low-Q modes decay naturally after the pressure pulse.
+                        float response = MathEx.Sanitize(xy.ProcessBandPassUnity(drive[i])
+                            + 0.5f * xz.ProcessBandPassUnity(drive[i]));
+                        local[i] = MathEx.Sanitize(local[i] + response * MathEx.Clamp01(coupling) * 0.18f);
+                    }
+                }
+            }
+            if (!cb.IsSingleShot && cb.DerivedCombustionParams != null && cb.DerivedCombustionParams.Regularity < 0.45f)
+            {
+                for (int i = 0; i < len; i++) local[i] *= 1.45f;
+                var rng = new DeterministicRng(unchecked(seed + 331));
+                float mix = MathEx.Clamp01(cb.DerivedCombustionParams.CrackleMix);
+                float rate = MathEx.Lerp(12f, 28f, mix);
+                int active = Math.Min(len, Math.Max(0, (int)(cb.DurationSec * sr)));
+                for (int i = 0; i < active; i++)
+                {
+                    if (rng.NextFloat() >= 1f - (float)Math.Exp(-rate / sr)) continue;
+                    float life = MathEx.Lerp(0.0004f, 0.0018f, rng.NextFloat());
+                    float hz = MathEx.Lerp(2500f, 7500f, rng.NextFloat());
+                    float amplitude = 0.62f * mix * MathEx.Lerp(0.12f, 0.75f, rng.NextFloat());
+                    var hp = new SvfFilter(); hp.SetCoefficients(2500f, 0.707f, sr);
+                    var bp = new SvfFilter(); bp.SetCoefficients(Math.Min(sr * 0.4f, hz), 0.85f, sr);
+                    int count = Math.Min(len - i, (int)(0.006f * sr));
+                    for (int j = 0; j < count; j++)
+                    {
+                        float t = j / (float)sr;
+                        float source = t < life ? (rng.NextFloat() * 2f - 1f) * (float)Math.Sin(Pi * t / life) : 0f;
+                        local[i + j] += amplitude * bp.ProcessBandPassUnity(hp.ProcessHighPass(source))
+                            * (float)Math.Exp(-t / life) * EventFade(i + j, active, sr, 0.01f, 0.02f);
+                    }
+                }
+            }
+            float gain = cb.IsSingleShot ? 0.55f : 0.36f;
+            int start = Start(cb.StartTimeSec, sr, target.Length);
+            for (int i = 0; i < len && start + i < target.Length; i++)
+                target[start + i] = MathEx.Sanitize(target[start + i] + MathEx.Sanitize(local[i]) * gain);
         }
 
         private static void SynthesizeSlideEvent(float[] target, int sr, InverseContinuousSlideEvent sl, float durationSec, int seed)
