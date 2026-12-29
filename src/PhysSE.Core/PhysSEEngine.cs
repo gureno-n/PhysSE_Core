@@ -28,6 +28,7 @@ namespace PhysSE.Core
         public SimulationTimeline Timeline { get; }
         public double RenderTimeMs { get; }
         public float TrimLeadOffsetSec { get; }
+        public InverseRenderDiagnostics InverseDiagnostics { get; }
 
         public RenderResult(
             float[] samples,
@@ -38,7 +39,8 @@ namespace PhysSE.Core
             bool wasSoftLimited,
             SimulationTimeline timeline,
             double renderTimeMs,
-            float trimLeadOffsetSec = 0f)
+            float trimLeadOffsetSec = 0f,
+            InverseRenderDiagnostics inverseDiagnostics = null)
         {
             Samples = samples;
             Channels = channels;
@@ -50,6 +52,7 @@ namespace PhysSE.Core
             Timeline = timeline;
             RenderTimeMs = renderTimeMs;
             TrimLeadOffsetSec = trimLeadOffsetSec;
+            InverseDiagnostics = inverseDiagnostics;
         }
     }
 
@@ -96,7 +99,8 @@ namespace PhysSE.Core
                 new PhenomenonDescriptor(PhenomenonId.SpringRatchet, "spring_ratchet", "supported", true, "ばね・ラチェット機構モデル"),
                 new PhenomenonDescriptor(PhenomenonId.SizzleCut, "sizzle_cut", "supported", true, "揚げ物・焼き音・切断モデル"),
                 new PhenomenonDescriptor(PhenomenonId.CompoundAction, "compound_action", "supported", true, "複合ステップ物理アクションモデル"),
-                new PhenomenonDescriptor(PhenomenonId.AtomicRecipe, "atomic_recipe", "dedicated_tool", false, "15プリミティブ原子レシピ（MCP では synthesize_recipe ツールを使用）")
+                new PhenomenonDescriptor(PhenomenonId.AtomicRecipe, "atomic_recipe", "dedicated_tool", false, "15プリミティブ原子レシピ（MCP では synthesize_recipe ツールを使用）"),
+                new PhenomenonDescriptor(PhenomenonId.InverseScene, "inverse_scene", "dedicated_tool", false, "3D物理構造・運動仕様からの逆算連成合成（MCP では synthesize_inverse ツールを使用）")
             });
 
         public static string GetPhenomenonSnakeCase(PhenomenonId id)
@@ -356,6 +360,12 @@ namespace PhysSE.Core
         {
             if (state == null) throw new ArgumentNullException(nameof(state));
             ValidateRenderablePhenomenon(state.Phenomenon);
+
+            if (state.Phenomenon == PhenomenonId.InverseScene || (state.InverseScene != null && state.InverseScene.Spec != null))
+            {
+                if (state.InverseScene == null || state.InverseScene.Spec == null) throw new InvalidOperationException("InverseScene document is missing.");
+                return InverseCoupledSynthesizer.RenderDocument(state.InverseScene);
+            }
 
             var sw = Stopwatch.StartNew();
             SynthesisMode effectiveMode = ResolveEffectiveMode(state);

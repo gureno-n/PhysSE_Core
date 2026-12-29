@@ -21,7 +21,8 @@ namespace PhysSE.Core
         SpringRatchet = 6,
         SizzleCut = 7,
         CompoundAction = 8,
-        AtomicRecipe = 9
+        AtomicRecipe = 9,
+        InverseScene = 10
     }
 
     public enum CompoundActionKind
@@ -722,6 +723,7 @@ namespace PhysSE.Core
         public SizzleCutParams SizzleCut = new SizzleCutParams();
         public CompoundActionParams CompoundAction = new CompoundActionParams();
         public AtomicRecipe AtomicRecipe = new AtomicRecipe();
+        public InverseSceneDocument InverseScene;
 
         public PhysSESceneState Clone()
         {
@@ -746,7 +748,8 @@ namespace PhysSE.Core
                 SpringRatchet = (SpringRatchet ?? new SpringRatchetParams()).Clone(),
                 SizzleCut = (SizzleCut ?? new SizzleCutParams()).Clone(),
                 CompoundAction = (CompoundAction ?? new CompoundActionParams()).Clone(),
-                AtomicRecipe = (AtomicRecipe ?? new AtomicRecipe()).Clone()
+                AtomicRecipe = (AtomicRecipe ?? new AtomicRecipe()).Clone(),
+                InverseScene = InverseScene == null ? null : InverseScene.Clone()
             };
         }
 

@@ -36,6 +36,10 @@ namespace PhysSE.Core
 
             // マイク向きベクトルから左右パン (-1..+1) を計算
             float yawRad = (float)(mic.YawDeg * Math.PI / 180.0);
+            float pitchRad = (float)(mic.PitchDeg * Math.PI / 180.0);
+            Vec3 micForward = new Vec3((float)(Math.Sin(yawRad) * Math.Cos(pitchRad)), (float)Math.Sin(pitchRad), (float)(Math.Cos(yawRad) * Math.Cos(pitchRad)));
+            float dirFactor = 0.78f + 0.22f * Vec3.Dot(toSource.Normalized, micForward);
+            directGain *= dirFactor;
             Vec3 micRight = new Vec3((float)Math.Cos(yawRad), 0f, -(float)Math.Sin(yawRad));
             float pan = useStereo ? MathEx.Clamp(Vec3.Dot(toSource.Normalized, micRight) * mic.StereoWidth, -0.9f, 0.9f) : 0f;
 
@@ -121,6 +125,7 @@ namespace PhysSE.Core
 
             for (int k = 0; k < images.Length; k++)
             {
+                if (k == 2 && !room.EnableFloor) continue;
                 Vec3 imgToMic = images[k] - mic.Position;
                 float imgDist = Math.Max(dist + 0.3f, imgToMic.Length);
                 int delaySamples = Math.Max(1, (int)(((imgDist - dist) / SpeedOfSound) * sampleRate));
@@ -187,6 +192,7 @@ namespace PhysSE.Core
             private readonly bool _stereo;
             private readonly bool _wet;
             private readonly Vec3 _micRight;
+            private readonly Vec3 _micForward;
             private readonly float[] _left;
             private readonly float[] _right;
             private readonly float[] _send;
@@ -204,6 +210,8 @@ namespace PhysSE.Core
                 _stereo = !forceMonoDry && mic.StereoWidth > 0.02f;
                 _wet = !forceMonoDry && room.EnableReverb;
                 float yaw = mic.YawDeg * (float)(Math.PI / 180.0);
+                float pitch = (float)(mic.PitchDeg * Math.PI / 180.0);
+                _micForward = new Vec3((float)(Math.Sin(yaw) * Math.Cos(pitch)), (float)Math.Sin(pitch), (float)(Math.Cos(yaw) * Math.Cos(pitch)));
                 _micRight = new Vec3((float)Math.Cos(yaw), 0f, -(float)Math.Sin(yaw));
 
                 int maxFrames = Math.Max(dryFrames, 20 * sampleRate);
@@ -238,6 +246,8 @@ namespace PhysSE.Core
                 Vec3 toSource = position - _mic.Position;
                 float dist = Math.Max(0.25f, toSource.Length);
                 float gain = MathEx.Clamp(1.35f / (0.65f + dist), 0.12f, 1.6f);
+                float dirFactor = 0.78f + 0.22f * Vec3.Dot(toSource.Normalized, _micForward);
+                gain *= dirFactor;
                 float alpha = MathEx.Clamp(1f - dist * 0.03f, 0.35f, 0.98f);
                 MixPath(dry, start, stop, toSource, gain, alpha, 0.9f, direct: true);
 
@@ -249,6 +259,7 @@ namespace PhysSE.Core
                     float reflection = MathEx.Clamp(1f - _room.Absorption, 0.12f, 0.92f) * 0.52f;
                     for (int wall = 0; wall < 6; wall++)
                     {
+                        if (wall == 2 && !_room.EnableFloor) continue;
                         Vec3 image = wall switch
                         {
                             0 => new Vec3(-2f * halfW - position.X, position.Y, position.Z),
@@ -300,6 +311,8 @@ namespace PhysSE.Core
                     float pathDelay = MathEx.Sanitize(toSource.Length * (_sampleRate / SpeedOfSound), _left.Length);
                     if (i + (int)pathDelay >= _left.Length) continue;
                     float gain = MathEx.Clamp(1.35f / (0.65f + dist), 0.12f, 1.6f);
+                    float dirFactor = 0.78f + 0.22f * Vec3.Dot(toSource.Normalized, _micForward);
+                    gain *= dirFactor;
                     float alpha = MathEx.Clamp(1f - dist * 0.03f, 0.35f, 0.98f);
                     float pan = _stereo ? MathEx.Clamp(Vec3.Dot(toSource.Normalized, _micRight) * _mic.StereoWidth, -0.9f, 0.9f) : 0f;
                     float gainL = _stereo ? gain * (float)Math.Sqrt(0.5f * (1f - pan)) : gain;
@@ -327,6 +340,7 @@ namespace PhysSE.Core
                     float reflection = MathEx.Clamp(1f - _room.Absorption, 0.12f, 0.92f) * 0.52f;
                     for (int wall = 0; wall < 6; wall++)
                     {
+                        if (wall == 2 && !_room.EnableFloor) continue;
                         Vec3 image = wall switch
                         {
                             0 => new Vec3(-2f * halfW - midPos.X, midPos.Y, midPos.Z),

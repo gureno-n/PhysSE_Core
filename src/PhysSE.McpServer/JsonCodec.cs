@@ -131,6 +131,10 @@ namespace PhysSE.McpServer
                 case "atomicrecipe":
                     id = PhenomenonId.AtomicRecipe;
                     return true;
+                case "inverse_scene":
+                case "inversescene":
+                    id = PhenomenonId.InverseScene;
+                    return true;
                 default:
                     if (Enum.TryParse(raw.Trim(), ignoreCase: true, out id) && Enum.IsDefined(typeof(PhenomenonId), id))
                         return true;
@@ -189,10 +193,14 @@ namespace PhysSE.McpServer
                     int i = 0;
                     while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
                     {
-                        if (i < 3 && reader.TokenType == JsonTokenType.Number)
-                            arr[i] = reader.GetSingle();
+                        if (i >= 3 || reader.TokenType != JsonTokenType.Number
+                            || !reader.TryGetSingle(out float value) || !float.IsFinite(value))
+                            throw new JsonException("Vec3 array must contain exactly 3 finite numbers.");
+                        arr[i] = value;
                         i++;
                     }
+                    if (i != 3 || reader.TokenType != JsonTokenType.EndArray)
+                        throw new JsonException("Vec3 array must contain exactly 3 finite numbers.");
                     return new Vec3(arr[0], arr[1], arr[2]);
                 }
 
@@ -1333,7 +1341,7 @@ namespace PhysSE.McpServer
             if (recipeEl.ValueKind != JsonValueKind.Object)
                 throw new ArgumentException("'recipe' は JSON オブジェクトである必要があります。");
 
-            bool hasMotion = TryGetProp(recipeEl, "sliderMotion", out var motionEl);
+            bool hasMotion = TryGetProp(recipeEl, "sliderMotion", out var motionEl) && motionEl.ValueKind != JsonValueKind.Null;
             bool hasActionParts = TryGetProp(recipeEl, "actionParts", out var partsEl);
             if (hasActionParts && (partsEl.ValueKind != JsonValueKind.Array || partsEl.GetArrayLength() is < 1 or > 32))
                 throw new ArgumentException("'recipe.actionParts' must be an array with 1–32 entries.");
@@ -1517,18 +1525,30 @@ namespace PhysSE.McpServer
             if (TryGetProp(item, "sizeAMm", out v) && v.ValueKind != JsonValueKind.Null) layer.SizeAMm = RequireFiniteFloat(v, $"{prefix}.sizeAMm");
             if (TryGetProp(item, "sizeBMm", out v) && v.ValueKind != JsonValueKind.Null) layer.SizeBMm = RequireFiniteFloat(v, $"{prefix}.sizeBMm");
             if (TryGetProp(item, "wallThicknessMm", out v) && v.ValueKind != JsonValueKind.Null) layer.WallThicknessMm = RequireFiniteFloat(v, $"{prefix}.wallThicknessMm");
-            if (TryGetProp(item, "wallThicknessAMm", out v))
+            if (TryGetProp(item, "wallThicknessAMm", out v) && v.ValueKind != JsonValueKind.Null)
             {
-                if (kind != AtomicPrimitiveKind.MaterialImpact || (layer.ShapeA != ShapeKind.Box && layer.ShapeA != ShapeKind.Cylinder))
-                    throw new ArgumentException($"{prefix}.wallThicknessAMm requires a MaterialImpact layer with shapeA Box or Cylinder.");
-                layer.WallThicknessAMm = RequireRange(v, $"{prefix}.wallThicknessAMm", 0.2f, 500f);
+                float thickness = RequireFiniteFloat(v, $"{prefix}.wallThicknessAMm");
+                if (thickness <= 0f)
+                    layer.WallThicknessAMm = -1f;
+                else
+                {
+                    if (kind != AtomicPrimitiveKind.MaterialImpact || (layer.ShapeA != ShapeKind.Box && layer.ShapeA != ShapeKind.Cylinder))
+                        throw new ArgumentException($"{prefix}.wallThicknessAMm requires a MaterialImpact layer with shapeA Box or Cylinder.");
+                    layer.WallThicknessAMm = RequireRange(v, $"{prefix}.wallThicknessAMm", 0.2f, 500f);
+                }
             }
-            if (TryGetProp(item, "wallThicknessBMm", out v))
+            if (TryGetProp(item, "wallThicknessBMm", out v) && v.ValueKind != JsonValueKind.Null)
             {
-                if (kind != AtomicPrimitiveKind.MaterialImpact && kind != AtomicPrimitiveKind.MaterialFriction
-                    && kind != AtomicPrimitiveKind.MechLatch && kind != AtomicPrimitiveKind.RailSlide)
-                    throw new ArgumentException($"{prefix}.wallThicknessBMm requires MaterialImpact, MaterialFriction, MechLatch or RailSlide.");
-                layer.WallThicknessBMm = RequireRange(v, $"{prefix}.wallThicknessBMm", 0.2f, 500f);
+                float thickness = RequireFiniteFloat(v, $"{prefix}.wallThicknessBMm");
+                if (thickness <= 0f)
+                    layer.WallThicknessBMm = -1f;
+                else
+                {
+                    if (kind != AtomicPrimitiveKind.MaterialImpact && kind != AtomicPrimitiveKind.MaterialFriction
+                        && kind != AtomicPrimitiveKind.MechLatch && kind != AtomicPrimitiveKind.RailSlide)
+                        throw new ArgumentException($"{prefix}.wallThicknessBMm requires MaterialImpact, MaterialFriction, MechLatch or RailSlide.");
+                    layer.WallThicknessBMm = RequireRange(v, $"{prefix}.wallThicknessBMm", 0.2f, 500f);
+                }
             }
             if (TryGetProp(item, "speedMs", out v) && v.ValueKind != JsonValueKind.Null) layer.SpeedMs = RequireFiniteFloat(v, $"{prefix}.speedMs");
             if (TryGetProp(item, "speedEndMs", out v) && v.ValueKind != JsonValueKind.Null) layer.SpeedEndMs = RequireFiniteFloat(v, $"{prefix}.speedEndMs");
@@ -1745,15 +1765,9 @@ namespace PhysSE.McpServer
 
         public static InverseSceneSpec ParseInverseScene(JsonElement el)
         {
-            if (el.ValueKind != JsonValueKind.Object)
-                throw new ArgumentException("Inverse scene must be a JSON object.", nameof(el));
-
             try
             {
-                var spec = JsonSerializer.Deserialize<InverseSceneSpec>(el.GetRawText(), SceneJsonOptions)
-                    ?? throw new ArgumentException("Inverse scene must not be null.", nameof(el));
-                spec.Validate();
-                return spec;
+                return InverseSceneJsonCodec.ParseInverseScene(el);
             }
             catch (JsonException ex)
             {

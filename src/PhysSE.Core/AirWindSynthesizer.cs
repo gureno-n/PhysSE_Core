@@ -46,8 +46,10 @@ namespace PhysSE.Core
             AirWindParams p = parameters ?? new AirWindParams();
             float resSup = MathEx.Clamp01(MathEx.Sanitize(resonanceSuppression, 0f));
 
-            float vStart = MathEx.Clamp(MathEx.Sanitize(p.WindSpeedStartMs, 15f), 0.5f, 100.0f);
-            float vEnd = MathEx.Clamp(MathEx.Sanitize(p.WindSpeedEndMs, 15f), 0.5f, 100.0f);
+            float vStartRaw = MathEx.Clamp(MathEx.Sanitize(p.WindSpeedStartMs, 15f), 0.0005f, 100.0f);
+            float vEndRaw = MathEx.Clamp(MathEx.Sanitize(p.WindSpeedEndMs, 15f), 0.0005f, 100.0f);
+            float vStart = Math.Max(0.5f, vStartRaw);
+            float vEnd = Math.Max(0.5f, vEndRaw);
             float obstacleMm = MathEx.Clamp(MathEx.Sanitize(p.ObstacleSizeMm, 18f), 1.0f, 5000.0f);
             float obstacleM = obstacleMm * 0.001f;
             float turbulence = MathEx.Clamp01(MathEx.Sanitize(p.Turbulence, 0.45f));
@@ -189,6 +191,8 @@ namespace PhysSE.Core
                 float t = i * invSr;
                 float u = n > 1 ? (float)i / (n - 1) : 0f;
                 float vBase = vStart + (vEnd - vStart) * u;
+                float vRawInst = vStartRaw + (vEndRaw - vStartRaw) * u;
+                float lowSpeedScale = MathEx.Clamp01((float)Math.Pow(Math.Min(0.5f, vRawInst) / 0.5f, 1.35));
 
                 slowDrift += slowDriftAlpha * (rng.NextGaussian() - slowDrift);
                 midFlutter += midFlutterAlpha * (rng.NextGaussian() - midFlutter);
@@ -242,6 +246,8 @@ namespace PhysSE.Core
                         for (int k = 0; k < 3; k++)
                         {
                             float localV = vEffCtrl * (1.0f + vortexModState[k] * 0.14f);
+                            if (vRawInst < 0.5f)
+                                localV *= Math.Max(0.05f, vRawInst) / vBase;
                             float rawFs = (StrouhalNumber * localV) / (obstacleM * vortexSizeRatios[k]);
                             float qk = MathEx.Clamp(vortexQBase * (k == 0 ? 1.0f : (k == 1 ? 0.85f : 1.15f)), 4.0f, 32.0f);
                             // Keep both fundamental and 2nd harmonic moving continuously with U/D.
@@ -378,6 +384,7 @@ namespace PhysSE.Core
                     sample *= (float)(n - 1 - i) / Math.Max(1, fadeSamples);
                 }
 
+                sample *= lowSpeedScale;
                 monoBuffer[i] += MathEx.IsFinite(sample) ? sample : 0f;
             }
         }

@@ -1239,6 +1239,10 @@ namespace PhysSE.McpServer
                 throw new ArgumentException(
                     "物理現象 'atomic_recipe' は generate_material ではなく専用ツール 'synthesize_recipe' を使用してください。");
             }
+            if (phenomenon == PhenomenonId.InverseScene)
+            {
+                throw new ArgumentException("Phenomenon 'inverse_scene' requires the 'synthesize_inverse' tool.");
+            }
             PhysSEEngine.ValidateRenderablePhenomenon(phenomenon);
         }
 
@@ -1705,19 +1709,18 @@ namespace PhysSE.McpServer
         {
             if (!JsonCodec.TryGetProp(args, "inverseScene", out var invEl))
                 throw new ArgumentException("Required parameter 'inverseScene' is missing.");
-            InverseSceneSpec spec = JsonCodec.ParseInverseScene(invEl);
+            InverseSceneSpec spec = InverseSceneJsonCodec.ParseInverseScene(invEl);
             bool writePhysse = ReadWritePhysseFlag(args);
             bool allowOverwrite = ReadOverwriteFlag(args);
-            WavBitDepth bitDepth = WavBitDepth.Pcm16;
+            WavBitDepth? topLevelBitDepth = null;
             if (JsonCodec.TryGetProp(args, "bitDepth", out var bdEl) && JsonCodec.TryGetInt(bdEl, out int bdv))
             {
-                bitDepth = bdv switch
+                topLevelBitDepth = bdv switch
                 {
                     24 => WavBitDepth.Pcm24,
                     32 => WavBitDepth.Float32,
                     _ => WavBitDepth.Pcm16
                 };
-                spec.Export.BitDepth = bitDepth;
             }
 
             string? rawOutputPath = JsonCodec.TryGetProp(args, "outputPath", out var opEl) && opEl.ValueKind == JsonValueKind.String
@@ -1738,51 +1741,15 @@ namespace PhysSE.McpServer
             EnsureParentDirectory(outputPath);
 
             CompiledInversePlan compiled = PhysSEEngine.CompileInverse(spec);
-            RenderResult result = InverseCoupledSynthesizer.RenderPlan(compiled);
-            WavEncoder.WriteWavFile(outputPath, result, bitDepth);
-            if (physsePath != null)
-                JsonCodec.SavePhysseDocumentForRecipe(physsePath, compiled.BuildCompanionAtomicRecipe(), null, null, bitDepth);
+            InverseResolvedConfig resolved = InverseResolvedConfig.Resolve(spec, compiled.EstimatedDurationSec, topLevelBitDepth);
+            RenderResult result = InverseCoupledSynthesizer.RenderPlan(compiled, topLevelBitDepth);
+            WavEncoder.WriteWavFile(outputPath, result, resolved.BitDepth);
+            InverseSceneDocument? savedDoc = physsePath != null
+                ? InverseSceneJsonCodec.SavePhysseDocumentForInverse(physsePath, compiled, resolved, Path.GetFileName(outputPath))
+                : null;
             ComputeSignalHealth(result.Samples, out bool isSilent, out bool clipped);
-
-            var response = new Dictionary<string, object>
-            {
-                ["name"] = spec.Name,
-                ["outputPath"] = outputPath,
-                ["physsePath"] = PhyssePathForResponse(physsePath),
-                ["durationSec"] = Math.Round(result.DurationSec, 4),
-                ["impactCount"] = compiled.Impacts.Count,
-                ["slideCount"] = compiled.Slides.Count,
-                ["fractureCount"] = compiled.Fractures.Count,
-                ["rollingCount"] = compiled.Rolls.Count,
-                ["rotaryRatchetCount"] = compiled.RotaryRatchets.Count,
-                ["elasticRingCount"] = compiled.ElasticRings.Count,
-                ["sheetDeformationCount"] = compiled.SheetDeformations.Count,
-                ["fluidPourCount"] = compiled.FluidPours.Count,
-                ["fluidImpactCount"] = compiled.FluidImpacts.Count,
-                ["airflowCount"] = compiled.Airflows.Count,
-                ["combustionCount"] = compiled.Combustions.Count,
-                ["isSilent"] = isSilent,
-                ["clipped"] = clipped,
-                ["wasSoftLimited"] = result.WasSoftLimited
-            };
-            if (JsonCodec.TryGetProp(args, "includeDerivedSummary", out var summaryEl) && summaryEl.ValueKind == JsonValueKind.True)
-            {
-                var derivedParts = new List<object>(spec.Parts.Count);
-                foreach (var part in spec.Parts)
-                {
-                    DerivedPartPhysics derived = compiled.PartsById[part.Id];
-                    derivedParts.Add(new
-                    {
-                        massKg = derived.MassKg,
-                        isHollow = derived.IsHollow,
-                        panelFreqXzHz = derived.PanelFreqXzHz,
-                        enclosedAirSpringFreqHz = derived.EnclosedAirSpringFreqHz,
-                        derivedSupportDecayMs = derived.DerivedSupportDecayMs
-                    });
-                }
-                response["derivedParts"] = derivedParts;
-            }
-            return response;
+            bool includeDerivedSummary = JsonCodec.TryGetProp(args, "includeDerivedSummary", out var summaryEl) && summaryEl.ValueKind == JsonValueKind.True;
+            return InverseSceneJsonCodec.BuildInverseResponse(compiled, result, resolved, savedDoc, outputPath, physsePath, includeDerivedSummary, isSilent, clipped);
         }
 
         public object HandleSynthesizeRecipe(JsonElement args)

@@ -59,7 +59,8 @@ namespace PhysSE.Core
             CombustionParams p = parameters ?? new CombustionParams();
             float resSup = MathEx.Clamp01(MathEx.Sanitize(resonanceSuppression, 0f));
 
-            float energyJ = MathEx.Clamp(MathEx.Sanitize(p.ReleaseEnergyJ, 120f), 0.1f, 1e6f);
+            float energyJRaw = MathEx.Clamp(MathEx.Sanitize(p.ReleaseEnergyJ, 120f), 1e-6f, 1e6f);
+            float energyJ = Math.Max(0.1f, energyJRaw);
             float expansionMs = MathEx.Clamp(MathEx.Sanitize(p.ExpansionMs, 18f), 0.5f, 500f);
             float turbMix = MathEx.Clamp01(MathEx.Sanitize(p.TurbulenceMix, 0.35f));
             float pulseMix = MathEx.Clamp01(MathEx.Sanitize(p.PulseMix, 1.0f));
@@ -68,8 +69,10 @@ namespace PhysSE.Core
             float rateStart = MathEx.Clamp(MathEx.Sanitize(p.PulseRateStartHz, 0f), 0f, 300f);
             float rateEnd = MathEx.Clamp(MathEx.Sanitize(p.PulseRateEndHz, 0f), 0f, 300f);
 
-            float energyFreqScale = MathEx.Clamp((float)Math.Pow(120.0 / energyJ, 0.22), 0.22f, 2.8f);
-            float energyAmp = MathEx.Clamp((float)Math.Pow(energyJ / 120.0, 0.18), 0.32f, 2.1f);
+            float energyFreqScale = MathEx.Clamp((float)Math.Pow(120.0 / energyJ, 0.22), 0.22f, 3.4f);
+            float energyAmp = energyJRaw >= 0.1f
+                ? MathEx.Clamp((float)Math.Pow(energyJRaw / 120.0, 0.18), 0.32f, 2.1f)
+                : 0.32f * (float)Math.Pow(energyJRaw / 0.1f, 0.38);
 
             var rng = new DeterministicRng(seed ^ (int)phenomenon * 7919 + 1337);
 

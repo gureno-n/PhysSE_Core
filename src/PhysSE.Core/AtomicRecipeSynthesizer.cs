@@ -1250,6 +1250,7 @@ namespace PhysSE.Core
             float[] buf, int ch, int totalFrames, int sr, int startFrame, int durFrames,
             AtomicLayer p, float gain, float panL, float panR, float pitchScale, int layerSeed)
         {
+            if (MathEx.IsFinite(p.SpeedMs) && p.SpeedMs == 0f) return;
             var defA = MaterialLibrary.Get(p.MaterialA);
             var defB = MaterialLibrary.Get(p.MaterialB);
 
@@ -1281,11 +1282,11 @@ namespace PhysSE.Core
                 Material = p.MaterialB,
                 Shape = p.ShapeB,
                 Size = sizeBM,
-                Hardness = p.Hardness >= 0f ? hard : defB.DefaultHardness,
-                SupportDecayMs = p.SupportDecayMs,
-                Resonance = p.Resonance >= 0f ? res : defB.DefaultResonance,
-                Roughness = roughB,
-                Unevenness = unevenB,
+                Hardness = p.HardnessB >= 0f ? MathEx.Clamp01(p.HardnessB) : (p.Hardness >= 0f ? hard : defB.DefaultHardness),
+                SupportDecayMs = p.SupportDecayBMs >= 0f ? p.SupportDecayBMs : p.SupportDecayMs,
+                Resonance = p.ResonanceB >= 0f ? MathEx.Clamp01(p.ResonanceB) : (p.Resonance >= 0f ? res : defB.DefaultResonance),
+                Roughness = p.RoughnessB >= 0f ? MathEx.Clamp01(p.RoughnessB) : (roughB),
+                Unevenness = p.UnevennessB >= 0f ? MathEx.Clamp01(p.UnevennessB) : (unevenB),
                 IsStatic = true
             };
 
@@ -1519,6 +1520,7 @@ namespace PhysSE.Core
             float[] buf, int ch, int totalFrames, int sr, int startFrame, int durFrames,
             AtomicLayer p, float gain, float panL, float panR, float pitchScale, int layerSeed)
         {
+            if (MathEx.IsFinite(p.SpeedMs) && p.SpeedMs == 0f && (!MathEx.IsFinite(p.SpeedEndMs) || p.SpeedEndMs <= 0f)) return;
             var defA = MaterialLibrary.Get(p.MaterialA);
             var defB = MaterialLibrary.Get(p.MaterialB);
 
@@ -1555,10 +1557,10 @@ namespace PhysSE.Core
                 Material = p.MaterialB,
                 Shape = p.ShapeB,
                 Size = sizeBM,
-                Hardness = p.Hardness >= 0f ? hard : defB.DefaultHardness,
-                Resonance = p.Resonance >= 0f ? res : defB.DefaultResonance,
-                Roughness = roughB,
-                Unevenness = unevenB,
+                Hardness = p.HardnessB >= 0f ? MathEx.Clamp01(p.HardnessB) : (p.Hardness >= 0f ? hard : defB.DefaultHardness),
+                Resonance = p.ResonanceB >= 0f ? MathEx.Clamp01(p.ResonanceB) : (p.Resonance >= 0f ? res : defB.DefaultResonance),
+                Roughness = p.RoughnessB >= 0f ? MathEx.Clamp01(p.RoughnessB) : (roughB),
+                Unevenness = p.UnevennessB >= 0f ? MathEx.Clamp01(p.UnevennessB) : (unevenB),
                 IsStatic = true
             };
 
@@ -3260,6 +3262,7 @@ namespace PhysSE.Core
             float[] buf, int ch, int totalFrames, int sr, int startFrame, int durFrames,
             AtomicLayer p, float gain, float panL, float panR, float pitchScale, int layerSeed, ref FastDeterministicRng rng)
         {
+            if (MathEx.IsFinite(p.SpeedMs) && p.SpeedMs == 0f) return;
             var defA = MaterialLibrary.Get(p.MaterialA);
             float sizeAM = MathEx.Clamp(ResolvePositive(p.SizeAMm, 65f) * 0.001f, 0.006f, 2.0f);
             float cA = ComputeMaterialSoundSpeed(defA);

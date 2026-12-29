@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Buffers;
 using System.Runtime.CompilerServices;
 
@@ -442,9 +442,10 @@ namespace PhysSE.Core
             BodyParams rollingBody,
             BodyParams floorBody,
             int seed,
-            float resonanceSuppression)
+            float resonanceSuppression,
+            float endSpeedMs = -1f)
         {
-            if (buffer == null || ev.DurationSec <= 0.02f || ev.InitialSpeed <= 0.04f) return;
+            if (buffer == null || ev.DurationSec <= 0.02f || Math.Max(ev.InitialSpeed, endSpeedMs >= 0f ? endSpeedMs : 0f) <= 0.002f) return;
             var defRoll = MaterialLibrary.Get(rollingBody.Material);
             var defFloor = MaterialLibrary.Get(floorBody.Material);
             if (defRoll.IsLiquid || defFloor.IsLiquid) return;
@@ -521,7 +522,7 @@ namespace PhysSE.Core
                 {
                     float progress = (float)i / totalSamples;
                     // クーロン転がり減速プロファイル v(t) = v0 * (1 - u)
-                    double vNow = ev.InitialSpeed * Math.Max(0.0, 1.0 - progress);
+                    double vNow = endSpeedMs >= 0f ? Math.Max(0.0, ev.InitialSpeed + (endSpeedMs - ev.InitialSpeed) * progress) : (ev.InitialSpeed * Math.Max(0.0, 1.0 - progress));
                     rollX += vNow * dtSample;
                     theta += (vNow / radius) * dtSample;
 
@@ -538,11 +539,13 @@ namespace PhysSE.Core
                     // 球・円柱の偏心による周期接触力変調＋丸みのある微小凹凸通過パルス（停止直前に コロ…コッ… と疎になり減衰）
                     double eccentricity = ev.IsRollableShape ? (0.35 + 0.35 * Math.Abs(Math.Sin(theta))) : 0.25;
                     nextTickDist -= vNow * dtSample;
-                    if (nextTickDist <= 0.0 && vNow > 0.05)
+                    if (nextTickDist <= 0.0 && vNow > 0.004)
                     {
                         double step = rng.Range(0.012f, 0.038f) * Math.Max(0.55, 1.45 - 0.55 * avgRough);
                         nextTickDist += ev.IsRollableShape ? step : step * 1.8;
-                        double speedPow = MathEx.FastPow125(Math.Min(vNow, 8.0) / 1.5);
+                        double speedPow = endSpeedMs >= 0f
+                            ? Math.Pow(Math.Min(vNow, 8.0) / 1.5, 0.90)
+                            : MathEx.FastPow125(Math.Min(vNow, 8.0) / 1.5);
                         grainTarget += rng.Range(0.32f, 0.95f) * speedPow * (0.18 + 0.65 * avgRough + 0.70 * uneven);
                     }
                     grainTarget *= grainDecay;
@@ -550,10 +553,12 @@ namespace PhysSE.Core
 
                     double speedRatio = Math.Min(vNow, 12.0) / 2.2;
                     double continuousBump = (hVal * 0.42 * roughExcite + slopeVal * 0.10 * roughExcite + Math.Max(0.0, macroBump) * uneven * 0.95)
-                                          * Math.Pow(Math.Max(0.0, speedRatio), 1.35) * eccentricity;
+                                          * Math.Pow(Math.Max(0.0, speedRatio), endSpeedMs >= 0f ? 0.90 : 1.35) * eccentricity;
 
                     // 球体接触パッチによる2次ローパスフィルタ（高域のザラザラ摩擦スクレープ成分を物理的に遮断）
-                    double fcPatch = MathEx.Clamp((float)((vNow / patchLen) * (0.95 + 1.45 * avgRough)), 75.0f, fcPatchMax);
+                    double fcPatch = endSpeedMs >= 0f
+                        ? MathEx.Clamp((float)((Math.Max(0.12, vNow) / patchLen) * (0.95 + 1.45 * avgRough)), 95.0f, fcPatchMax)
+                        : MathEx.Clamp((float)((vNow / patchLen) * (0.95 + 1.45 * avgRough)), 75.0f, fcPatchMax);
                     double alphaLp = 1.0 - Math.Exp(-2.0 * Math.PI * fcPatch * dtSample);
                     double fRaw = (continuousBump * 0.72 + grainSmooth * 1.45) * forceScale;
                     lpForce1 += alphaLp * (fRaw - lpForce1);
@@ -579,7 +584,11 @@ namespace PhysSE.Core
                     if (i < atkSamples) env = (float)i / Math.Max(1, atkSamples);
                     else if (i > totalSamples - relSamples) env = (float)(totalSamples - 1 - i) / Math.Max(1, relSamples);
 
-                    float val = (float)(hp * env * Math.Pow(Math.Max(0.0, 1.0 - progress), 0.85));
+                    double vRef = Math.Max(0.02, Math.Max(ev.InitialSpeed, endSpeedMs));
+                    double velProfile = endSpeedMs >= 0f
+                        ? Math.Pow(Math.Max(0.0, vNow / vRef), 0.45)
+                        : Math.Pow(Math.Max(0.0, 1.0 - progress), 0.85);
+                    float val = (float)(hp * env * velProfile);
                     if (float.IsNaN(val) || float.IsInfinity(val)) val = 0f;
                     buffer[startSample + i] += MathEx.Clamp(val, -0.35f, 0.35f);
                 }

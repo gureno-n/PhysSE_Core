@@ -127,6 +127,7 @@ namespace PhysSE.Core
         public float Resonance = -1f;
         /// <summary>支持・拘束ダンピング (0.0=自由支持, 0.3=接地, 0.6=手持ち・ガイド保持, 0.85-1.0=強拘束; 負数で省略)</summary>
         public float SupportDecayMs = -1f;
+        public float HardnessB = -1f, ResonanceB = -1f, RoughnessB = -1f, UnevennessB = -1f, SupportDecayBMs = -1f;
 
         public AtomicLayer Clone()
         {
@@ -165,7 +166,12 @@ namespace PhysSE.Core
                 NormalLoad = NormalLoad,
                 Hardness = Hardness,
                 Resonance = Resonance,
-                SupportDecayMs = SupportDecayMs
+                SupportDecayMs = SupportDecayMs,
+                HardnessB = HardnessB,
+                ResonanceB = ResonanceB,
+                RoughnessB = RoughnessB,
+                UnevennessB = UnevennessB,
+                SupportDecayBMs = SupportDecayBMs
             };
         }
     }
