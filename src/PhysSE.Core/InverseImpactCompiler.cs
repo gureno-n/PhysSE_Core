@@ -63,7 +63,7 @@ namespace PhysSE.Core
             float w = p.IsHollow ? p.EffectiveWallM : MinDimension(p), slend = w / Math.Max(0.01f, p.EquivalentBody.Size);
             return slend < 0.25f ? MathEx.Clamp((float)Math.Pow(0.25f / Math.Max(0.005f, slend), 0.42), 1f, 3.2f) : 1f;
         }
-        internal static void CompileFreeImpacts(InverseSceneSpec spec, CompiledInversePlan plan, DeterministicRng rng)
+        internal static void CompileFreeImpacts(InverseSceneSpec spec, CompiledInversePlan plan, InverseEventSeedTracker seedTracker)
         {
             foreach (var fi in spec.FreeImpacts)
             {
@@ -129,6 +129,7 @@ namespace PhysSE.Core
                     });
                     continue;
                 }
+                var rng = new DeterministicRng(seedTracker.NextSeed(InverseEventSeed.ForFreeImpactSpec(spec.Seed, fi)));
                 float severity = 0f, fracDamp = 0f, intactScale = 1f;
                 bool fracA = false;
                 if (fi.AllowBrittleFracture && (moving.MaterialDef.CanBrittleFracture || target.MaterialDef.CanBrittleFracture))

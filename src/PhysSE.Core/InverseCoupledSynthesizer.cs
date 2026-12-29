@@ -45,6 +45,7 @@ namespace PhysSE.Core
 
         private static void SynthesizeEvents(CompiledInversePlan plan, InverseResolvedConfig config, InverseSpatialBus bus)
         {
+            var seedTracker = new InverseEventSeedTracker();
             var spec = plan.Scene;
             int sr = config.SampleRate;
             float durationSec = config.DurationSec;
@@ -53,21 +54,21 @@ namespace PhysSE.Core
             {
                 var ev = plan.Impacts[idx];
                 if (ev.TimeSec >= durationSec) continue;
-                InverseImpactSynthesizer.SynthesizeImpactEvent(scratch, sr, ev, unchecked(spec.Seed + idx * 197 + 31));
+                InverseImpactSynthesizer.SynthesizeImpactEvent(scratch, sr, ev, seedTracker.NextSeed(InverseEventSeed.ForImpactEvent(spec.Seed, ev)));
                 bus.SubmitStatic("Impacts", ev.TimeSec, durationSec, ev.ContactPositionM, ev.Receiver, ev.HostEnclosure, InverseEnergyGain.ComputeContactDissipatedWorkJ(ev.EffectiveMassKg, ev.NormalSpeedMs));
             }
             for (int idx = 0; idx < plan.Fractures.Count; idx++)
             {
                 var frac = plan.Fractures[idx];
                 if (frac.TimeSec >= durationSec) continue;
-                int seed = unchecked(spec.Seed + idx * 401 + 109);
+                int seed = seedTracker.NextSeed(InverseEventSeed.ForFractureEvent(spec.Seed, frac));
                 InverseImpactSynthesizer.SynthesizeFractureEvent(scratch, sr, frac, durationSec, seed, bus);
             }
             for (int idx = 0; idx < plan.Rolls.Count; idx++)
             {
                 var rl = plan.Rolls[idx];
                 if (rl.StartTimeSec >= durationSec || rl.DurationSec <= 0f) continue;
-                int seed = unchecked(spec.Seed + idx * 419 + 127);
+                int seed = seedTracker.NextSeed(InverseEventSeed.ForRollingEvent(spec.Seed, rl));
                 InverseImpactSynthesizer.SynthesizeRollingEvent(scratch, sr, rl, durationSec, seed);
                 bus.SubmitMoving("Rolls", rl.StartTimeSec, rl.DurationSec, rl.StartPositionM, rl.EndPositionM,
                     rl.SurfacePart, null, InverseEnergyGain.ComputeFrictionPowerW(rl.NormalForceN, rl.InitialSpeedMs) * rl.DurationSec);
@@ -76,62 +77,62 @@ namespace PhysSE.Core
             {
                 var rr = plan.RotaryRatchets[idx];
                 if (rr.StartTimeSec >= durationSec) continue;
-                InverseMechanismSynthesizer.SynthesizeRotaryRatchetEvent(scratch, sr, rr, unchecked(spec.Seed + idx * 431 + 149));
+                InverseMechanismSynthesizer.SynthesizeRotaryRatchetEvent(scratch, sr, rr, seedTracker.NextSeed(InverseEventSeed.ForRotaryRatchetEvent(spec.Seed, rr)));
                 bus.SubmitStatic("RotaryRatchets", rr.StartTimeSec, rr.StartTimeSec + rr.DurationSec, rr.ContactPositionM, rr.StatorPart, rr.HostEnclosure, InverseMechanismSynthesizer.RatchetWork(rr));
             }
             for (int idx = 0; idx < plan.ElasticRings.Count; idx++)
             {
                 var er = plan.ElasticRings[idx];
                 if (er.TimeSec >= durationSec) continue;
-                InverseMechanismSynthesizer.SynthesizeElasticRingEvent(scratch, sr, er, durationSec, unchecked(spec.Seed + idx * 443 + 167));
+                InverseMechanismSynthesizer.SynthesizeElasticRingEvent(scratch, sr, er, durationSec, seedTracker.NextSeed(InverseEventSeed.ForElasticRingEvent(spec.Seed, er)));
                 bus.SubmitStatic("ElasticRings", er.TimeSec, durationSec, er.PositionM, er.ElasticPart, er.HostEnclosure, er.EnergyJ);
             }
             for (int idx = 0; idx < plan.Slides.Count; idx++)
             {
                 var sl = plan.Slides[idx];
                 if (sl.StartTimeSec >= durationSec || sl.DurationSec <= 0f) continue;
-                InverseMechanismSynthesizer.SynthesizeSlideEvent(scratch, sr, sl, durationSec, unchecked(spec.Seed + idx * 311 + 73));
+                InverseMechanismSynthesizer.SynthesizeSlideEvent(scratch, sr, sl, durationSec, seedTracker.NextSeed(InverseEventSeed.ForSlideEvent(spec.Seed, sl)));
                 bus.SubmitMoving("Slides", sl.StartTimeSec, sl.DurationSec, sl.StartPositionM, sl.EndPositionM, sl.GuidePart, sl.HostEnclosure ?? sl.MovingPart, InverseEnergyGain.ComputeFrictionPowerW(sl.NormalForceN, sl.PeakSpeedMs) * sl.DurationSec);
             }
             for (int idx = 0; idx < plan.AirEvents.Count; idx++)
             {
                 var ae = plan.AirEvents[idx];
-                InverseMechanismSynthesizer.AddAir(scratch, sr, ae, unchecked(spec.Seed + idx * 137));
+                InverseMechanismSynthesizer.AddAir(scratch, sr, ae, seedTracker.NextSeed(InverseEventSeed.ForAirEvent(spec.Seed, ae)));
                 bus.SubmitStatic("AirEvents", Math.Max(0f, ae.PeakTimeSec - ae.DurationSec * 0.5f), ae.PeakTimeSec + ae.DurationSec * 0.5f, ae.PositionM, null, null, InverseMechanismSynthesizer.AirDisplacementWork(ae));
             }
             for (int idx = 0; idx < plan.SheetDeformations.Count; idx++)
             {
                 var ev = plan.SheetDeformations[idx];
                 if (ev.StartTimeSec >= durationSec) continue;
-                InverseSheetSynthesizer.SynthesizeSheetDeformationEvent(scratch, sr, ev, durationSec, unchecked(spec.Seed + idx * 457 + 457));
+                InverseSheetSynthesizer.SynthesizeSheetDeformationEvent(scratch, sr, ev, durationSec, seedTracker.NextSeed(InverseEventSeed.ForSheetDeformationEvent(spec.Seed, ev)));
                 bus.SubmitMoving("SheetDeformations", ev.StartTimeSec, ev.DurationSec, ev.StartPositionM, ev.EndPositionM, ev.SheetPart, ev.ContactPart, InverseEnergyGain.ComputeFrictionPowerW(ev.NormalContactForceN, ev.SlidingSpeedMs) * ev.DurationSec + InverseAirCombustionSynthesizer.SumEnergy(ev.BucklingSnapEnergiesJ));
             }
             for (int idx = 0; idx < plan.FluidPours.Count; idx++)
             {
                 var ev = plan.FluidPours[idx];
                 if (ev.StartTimeSec >= durationSec) continue;
-                InverseFluidSynthesizer.SynthesizeFluidPourEvent(scratch, sr, ev, durationSec, unchecked(spec.Seed + idx * 467 + 467));
+                InverseFluidSynthesizer.SynthesizeFluidPourEvent(scratch, sr, ev, durationSec, seedTracker.NextSeed(InverseEventSeed.ForFluidPourEvent(spec.Seed, ev)));
                 bus.SubmitStatic("FluidPours", ev.StartTimeSec, ev.StartTimeSec + ev.DurationSec, ev.EntryPositionM, ev.ContainerPart, ev.FluidPart, InverseEnergyGain.ComputeFluidJetPowerW(ev.VolumeFlowRateM3PerSec, ev.JetSpeedMs) * ev.DurationSec);
             }
             for (int idx = 0; idx < plan.FluidImpacts.Count; idx++)
             {
                 var ev = plan.FluidImpacts[idx];
                 if (ev.TimeSec >= durationSec) continue;
-                InverseFluidSynthesizer.SynthesizeFluidImpactEvent(scratch, sr, ev, durationSec, unchecked(spec.Seed + idx * 479 + 479));
+                InverseFluidSynthesizer.SynthesizeFluidImpactEvent(scratch, sr, ev, durationSec, seedTracker.NextSeed(InverseEventSeed.ForFluidImpactEvent(spec.Seed, ev)));
                 bus.SubmitStatic("FluidImpacts", ev.TimeSec, durationSec, ev.EntryPositionM, ev.ContainerPart, ev.FluidPart, InverseEnergyGain.ComputeContactDissipatedWorkJ(ev.ImpactorPart.MassKg, ev.ImpactSpeedMs));
             }
             for (int idx = 0; idx < plan.Airflows.Count; idx++)
             {
                 var ev = plan.Airflows[idx];
                 if (ev.StartTimeSec >= durationSec) continue;
-                InverseAirCombustionSynthesizer.SynthesizeAirflowEvent(scratch, sr, ev, durationSec, unchecked(spec.Seed + idx * 487 + 487));
+                InverseAirCombustionSynthesizer.SynthesizeAirflowEvent(scratch, sr, ev, durationSec, seedTracker.NextSeed(InverseEventSeed.ForAirflowEvent(spec.Seed, ev)));
                 bus.SubmitMoving("Airflows", ev.StartTimeSec, ev.DurationSec, ev.StartPositionM, ev.EndPositionM, ev.ObstaclePart, ev.CavityPart, InverseEnergyGain.ComputeFluidJetPowerW(0.25f * Pi * ev.ApertureDiameterM * ev.ApertureDiameterM * InverseAirCombustionSynthesizer.MeanAirSpeed(ev), InverseAirCombustionSynthesizer.MeanAirSpeed(ev), 1.225f) * ev.DurationSec);
             }
             for (int idx = 0; idx < plan.Combustions.Count; idx++)
             {
                 var ev = plan.Combustions[idx];
                 if (ev.StartTimeSec >= durationSec) continue;
-                InverseAirCombustionSynthesizer.SynthesizeCombustionEvent(scratch, sr, ev, durationSec, unchecked(spec.Seed + idx * 499 + 499));
+                InverseAirCombustionSynthesizer.SynthesizeCombustionEvent(scratch, sr, ev, durationSec, seedTracker.NextSeed(InverseEventSeed.ForCombustionEvent(spec.Seed, ev)));
                 bus.SubmitStatic("Combustions", ev.StartTimeSec, ev.StartTimeSec + ev.DurationSec, ev.PositionM, ev.SourcePart, ev.EnclosurePart, ev.IsSingleShot ? ev.ReleaseEnergyJ : ev.HeatReleaseRateW * ev.DurationSec);
             }
         }

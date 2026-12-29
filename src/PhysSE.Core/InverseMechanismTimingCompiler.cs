@@ -5,7 +5,7 @@ namespace PhysSE.Core
 {
     internal static class InverseMechanismTimingCompiler
     {
-        internal static void CompileRotaryRatchets(InverseSceneSpec spec, CompiledInversePlan plan, DeterministicRng rng)
+        internal static void CompileRotaryRatchets(InverseSceneSpec spec, CompiledInversePlan plan, InverseEventSeedTracker seedTracker)
         {
             foreach (var rr in spec.RotaryRatchets)
             {
@@ -50,7 +50,10 @@ namespace PhysSE.Core
                 double speedScale = rr.TotalRotationRad / (0.5 * (rr.InitialAngularSpeedRadSec + rr.EndAngularSpeedRadSec) * dur);
                 double w0 = rr.InitialAngularSpeedRadSec * speedScale;
                 double accel = (rr.EndAngularSpeedRadSec - rr.InitialAngularSpeedRadSec) * speedScale / dur;
+                var rng = new DeterministicRng(seedTracker.NextSeed(InverseEventSeed.ForRotaryRatchetSpec(spec.Seed, rr)));
                 double theta = dTheta;
+                float jitter = MathEx.Lerp(0.28f, 0.025f, MathEx.Clamp01(rr.Regularity));
+                float lastLocalTime = -0.001f;
                 while (theta <= rr.TotalRotationRad && ev.DetentTimesSec.Count < maxDiscrete)
                 {
                     double omega = Math.Sqrt(Math.Max(0.0, w0 * w0 + 2.0 * accel * theta));
@@ -66,7 +69,10 @@ namespace PhysSE.Core
                     float clickSpeed = MathEx.Clamp(basePawlSpeed * (0.78f + 0.22f * MathEx.Clamp(vRim / 0.4f, 0f, 2f))
                         * rng.Range(0.86f, 1.14f), 0.02f, 16f);
                     clickSpeed *= Math.Min(2.4f, (float)Math.Sqrt(g));
-                    ev.DetentTimesSec.Add(rr.StartTimeSec + tLocal);
+                    float stepSpan = dt * g;
+                    float tJittered = MathEx.Clamp(tLocal + stepSpan * rng.Range(-0.45f * jitter, 0.45f * jitter), Math.Max(0f, lastLocalTime + 0.0002f), dur);
+                    lastLocalTime = tJittered;
+                    ev.DetentTimesSec.Add(rr.StartTimeSec + tJittered);
                     ev.DetentSpeedsMs.Add(clickSpeed);
                     theta += dTheta * (double)g;
                 }
@@ -74,7 +80,7 @@ namespace PhysSE.Core
             }
         }
 
-        internal static void CompileThreadedRotations(InverseSceneSpec spec, CompiledInversePlan plan, DeterministicRng rng)
+        internal static void CompileThreadedRotations(InverseSceneSpec spec, CompiledInversePlan plan, InverseEventSeedTracker seedTracker)
         {
             foreach (var tr in spec.ThreadedRotations)
             {
@@ -87,6 +93,7 @@ namespace PhysSE.Core
                 int strokes = MathEx.Clamp(tr.TurnStrokes, 1, 16);
                 float strokeRad = tr.TotalRotationRad / strokes;
                 float tCur = tr.StartTimeSec, vPeakLast = 0.05f;
+                var rng = new DeterministicRng(seedTracker.NextSeed(InverseEventSeed.ForThreadedRotationSpec(spec.Seed, tr)));
                 for (int s = 0; s < strokes; s++)
                 {
                     float strokeDur = MathEx.Clamp(strokeRad / tr.MeanAngularSpeedRadSec, 0.045f, 4.0f);

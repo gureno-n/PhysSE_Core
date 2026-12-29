@@ -1706,51 +1706,7 @@ namespace PhysSE.McpServer
         }
 
         public object HandleSynthesizeInverse(JsonElement args)
-        {
-            if (!JsonCodec.TryGetProp(args, "inverseScene", out var invEl))
-                throw new ArgumentException("Required parameter 'inverseScene' is missing.");
-            InverseSceneSpec spec = InverseSceneJsonCodec.ParseInverseScene(invEl);
-            bool writePhysse = ReadWritePhysseFlag(args);
-            bool allowOverwrite = ReadOverwriteFlag(args);
-            WavBitDepth? topLevelBitDepth = null;
-            if (JsonCodec.TryGetProp(args, "bitDepth", out var bdEl) && JsonCodec.TryGetInt(bdEl, out int bdv))
-            {
-                topLevelBitDepth = bdv switch
-                {
-                    24 => WavBitDepth.Pcm24,
-                    32 => WavBitDepth.Float32,
-                    _ => WavBitDepth.Pcm16
-                };
-            }
-
-            string? rawOutputPath = JsonCodec.TryGetProp(args, "outputPath", out var opEl) && opEl.ValueKind == JsonValueKind.String
-                ? opEl.GetString()
-                : null;
-            if (string.IsNullOrWhiteSpace(rawOutputPath))
-            {
-                string safeName = SanitizeFileName(string.IsNullOrWhiteSpace(spec.Name) ? "inverse_scene" : spec.Name);
-                rawOutputPath = Path.Combine(_defaultOutputDir, $"{safeName}_{spec.Seed}.wav");
-            }
-
-            var plan = _pathGuard.CreatePlan();
-            string outputPath = plan.AddOutput("outputPath", rawOutputPath!, OutputFileKind.Wav);
-            string? physsePath = writePhysse
-                ? plan.AddOutput("physsePath", BuildCompanionPhyssePath(outputPath), OutputFileKind.Physse)
-                : null;
-            plan.Validate(allowOverwrite);
-            EnsureParentDirectory(outputPath);
-
-            CompiledInversePlan compiled = PhysSEEngine.CompileInverse(spec);
-            InverseResolvedConfig resolved = InverseResolvedConfig.Resolve(spec, compiled.EstimatedDurationSec, topLevelBitDepth);
-            RenderResult result = InverseCoupledSynthesizer.RenderPlan(compiled, topLevelBitDepth);
-            WavEncoder.WriteWavFile(outputPath, result, resolved.BitDepth);
-            InverseSceneDocument? savedDoc = physsePath != null
-                ? InverseSceneJsonCodec.SavePhysseDocumentForInverse(physsePath, compiled, resolved, Path.GetFileName(outputPath))
-                : null;
-            ComputeSignalHealth(result.Samples, out bool isSilent, out bool clipped);
-            bool includeDerivedSummary = JsonCodec.TryGetProp(args, "includeDerivedSummary", out var summaryEl) && summaryEl.ValueKind == JsonValueKind.True;
-            return InverseSceneJsonCodec.BuildInverseResponse(compiled, result, resolved, savedDoc, outputPath, physsePath, includeDerivedSummary, isSilent, clipped);
-        }
+            => InverseToolHandler.Handle(args, _pathGuard, _defaultOutputDir);
 
         public object HandleSynthesizeRecipe(JsonElement args)
         {

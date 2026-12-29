@@ -111,7 +111,7 @@ namespace PhysSE.Core
                 }
             }
         }
-        internal static void CompileLinearSlides(InverseSceneSpec spec, CompiledInversePlan plan, DeterministicRng rng)
+        internal static void CompileLinearSlides(InverseSceneSpec spec, CompiledInversePlan plan, InverseEventSeedTracker seedTracker)
         {
             foreach (var s in spec.LinearSlides)
             {
@@ -154,6 +154,7 @@ namespace PhysSE.Core
                 }
                 if (s.RailClearanceM > 0.0002f && dur >= 0.14f)
                 {
+                    var rng = new DeterministicRng(seedTracker.NextSeed(InverseEventSeed.ForLinearSlideSpec(spec.Seed, s)));
                     float[] fractions = { 0.22f, 0.51f, 0.79f };
                     foreach (float fraction in fractions)
                     {

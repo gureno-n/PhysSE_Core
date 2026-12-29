@@ -5,33 +5,106 @@ using static PhysSE.McpServer.JsonCodec;
 
 namespace PhysSE.McpServer;
 
+public sealed record InverseAppliedDefault(string Path, object Value);
+
 public static class InverseSceneJsonCodec
 {
-    public static InverseSceneSpec ParseInverseScene(JsonElement el)
+    public static InverseSceneSpec ParseInverseScene(JsonElement el) => ParseInverseScene(el, out _);
+
+    public static InverseSceneSpec ParseInverseScene(JsonElement el, out List<InverseAppliedDefault> appliedDefaults)
     {
-        if (el.ValueKind != JsonValueKind.Object)
-            throw new ArgumentException("Inverse scene must be a JSON object.", nameof(el));
-        var spec = JsonSerializer.Deserialize<InverseSceneSpec>(el.GetRawText(), JsonCodec.SceneJsonOptions)
-            ?? throw new ArgumentException("Inverse scene must not be null.", nameof(el));
-        spec.Microphone = TryGetProp(el, "microphone", out var mic) && mic.ValueKind != JsonValueKind.Null
-            ? MergeMicrophone(mic) : InverseSceneDefaults.CreateMicrophone();
-        spec.Room = TryGetProp(el, "room", out var room) && room.ValueKind != JsonValueKind.Null
-            ? MergeRoom(room) : InverseSceneDefaults.CreateRoom();
-        spec.Export = TryGetProp(el, "export", out var export) && export.ValueKind != JsonValueKind.Null
-            ? MergeExport(export) : InverseSceneDefaults.CreateExport();
-        if (spec.Parts != null && TryGetProp(el, "parts", out var parts) && parts.ValueKind == JsonValueKind.Array)
+        appliedDefaults = new();
+        try
         {
+            if (el.ValueKind != JsonValueKind.Object)
+                throw new ArgumentException("Inverse scene must be a JSON object.", nameof(el));
+            if (!TryGetProp(el, "parts", out var parts) || parts.ValueKind != JsonValueKind.Array)
+                throw new ArgumentException("Inverse scene parts must be an array.", nameof(el));
             int i = 0;
             foreach (var part in parts.EnumerateArray())
             {
-                var target = spec.Parts[i++];
-                if (target == null) continue;
+                if (part.ValueKind != JsonValueKind.Object || !TryGetProp(part, "id", out _))
+                    throw new ArgumentException($"parts[{i}] must be an object with an id.", nameof(el));
+                i++;
+            }
+            if (TryGetProp(el, "export", out var export) && export.ValueKind == JsonValueKind.Object)
+                ValidateSingleShotExport(export);
+            var spec = JsonSerializer.Deserialize<InverseSceneSpec>(el.GetRawText(), SceneJsonOptions)
+                ?? throw new ArgumentException("Inverse scene must not be null.", nameof(el));
+            spec.Microphone = TryGetProp(el, "microphone", out var mic) && mic.ValueKind != JsonValueKind.Null
+                ? MergeMicrophone(mic) : InverseSceneDefaults.CreateMicrophone();
+            spec.Room = TryGetProp(el, "room", out var room) && room.ValueKind != JsonValueKind.Null
+                ? MergeRoom(room) : InverseSceneDefaults.CreateRoom();
+            spec.Export = export.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null)
+                ? MergeExport(export) : InverseSceneDefaults.CreateExport();
+            i = 0;
+            foreach (var part in parts.EnumerateArray())
+            {
+                var target = spec.Parts[i];
                 target.Support = TryGetProp(part, "support", out var support) && support.ValueKind != JsonValueKind.Null
                     ? MergeSupport(support) : new InverseSupportSpec();
+                RecordMissing(part, $"parts[{i}]", appliedDefaults,
+                    ("material", target.Material.ToString()), ("shape", target.Shape.ToString()),
+                    ("dimensionsM", VecArray(target.DimensionsM)), ("positionM", VecArray(target.PositionM)),
+                    ("support", new { kind = target.Support.Kind.ToString(), supportMaterial = target.Support.SupportMaterial.ToString(),
+                        supportThicknessM = target.Support.SupportThicknessM, supportSpanM = target.Support.SupportSpanM,
+                        contactAreaRatio = target.Support.ContactAreaRatio }));
+                i++;
             }
+            RecordGroupDefaults(mic, room, export, spec, appliedDefaults);
+            spec.Validate();
+            return spec;
         }
-        spec.Validate();
-        return spec;
+        catch (JsonException ex)
+        {
+            throw new ArgumentException($"Invalid inverse scene JSON: {ex.Message}", nameof(el), ex);
+        }
+    }
+
+    private static float[] VecArray(Vec3 v) => new[] { v.X, v.Y, v.Z };
+
+    private static void RecordMissing(JsonElement obj, string path, List<InverseAppliedDefault> defaults,
+        params (string Name, object Value)[] fields)
+    {
+        foreach (var field in fields)
+            if (!TryGetProp(obj, field.Name, out _))
+                defaults.Add(new InverseAppliedDefault($"{path}.{field.Name}", field.Value));
+    }
+
+    private static void RecordGroupDefaults(JsonElement mic, JsonElement room, JsonElement export,
+        InverseSceneSpec spec, List<InverseAppliedDefault> defaults)
+    {
+        var m = spec.Microphone;
+        var r = spec.Room;
+        var e = spec.Export;
+        if (mic.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
+            defaults.Add(new("microphone", new { position = VecArray(m.Position), yawDeg = m.YawDeg,
+                pitchDeg = m.PitchDeg, stereoWidth = m.StereoWidth }));
+        else RecordMissing(mic, "microphone", defaults, ("position", VecArray(m.Position)),
+            ("yawDeg", m.YawDeg), ("pitchDeg", m.PitchDeg), ("stereoWidth", m.StereoWidth));
+        if (room.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
+            defaults.Add(new("room", new { dimensions = VecArray(r.Dimensions), absorption = r.Absorption,
+                enableReverb = r.EnableReverb, enableFloor = r.EnableFloor, floorMaterial = r.FloorMaterial.ToString() }));
+        else RecordMissing(room, "room", defaults, ("dimensions", VecArray(r.Dimensions)), ("absorption", r.Absorption),
+            ("enableReverb", r.EnableReverb), ("enableFloor", r.EnableFloor), ("floorMaterial", r.FloorMaterial.ToString()));
+        if (export.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
+            defaults.Add(new("export", new { sampleRate = e.SampleRate, bitDepth = e.BitDepth.ToString(),
+                usagePreset = e.UsagePreset.ToString(), autoNormalize = e.AutoNormalize, targetPeakDb = e.TargetPeakDb,
+                outputGainDb = e.OutputGainDb, trimSilence = e.TrimSilence }));
+        else RecordMissing(export, "export", defaults, ("sampleRate", e.SampleRate), ("bitDepth", e.BitDepth.ToString()),
+            ("usagePreset", e.UsagePreset.ToString()), ("autoNormalize", e.AutoNormalize),
+            ("targetPeakDb", e.TargetPeakDb), ("outputGainDb", e.OutputGainDb), ("trimSilence", e.TrimSilence));
+    }
+
+    private static void ValidateSingleShotExport(JsonElement obj)
+    {
+        foreach (string name in new[] { "batchVelocitySteps", "batchVariationsPerStep" })
+            if (TryGetProp(obj, name, out var v) &&
+                (v.ValueKind != JsonValueKind.Number || !v.TryGetInt32(out int n) || n != 3))
+                throw new ArgumentException($"{name} is not supported by single-shot synthesize_inverse.");
+        if (TryGetProp(obj, "fileNamePrefix", out var prefix) &&
+            (prefix.ValueKind != JsonValueKind.String || prefix.GetString() != "PhysSE"))
+            throw new ArgumentException("fileNamePrefix is not supported by single-shot synthesize_inverse.");
     }
 
     private static T ParseEnum<T>(JsonElement value) where T : struct, Enum
@@ -77,10 +150,7 @@ public static class InverseSceneJsonCodec
         if (TryGetProp(obj, "targetPeakDb", out v)) value.TargetPeakDb = v.GetSingle();
         if (TryGetProp(obj, "outputGainDb", out v)) value.OutputGainDb = v.GetSingle();
         if (TryGetProp(obj, "trimSilence", out v)) value.TrimSilence = v.GetBoolean();
-        if (TryGetProp(obj, "batchVelocitySteps", out v)) value.BatchVelocitySteps = v.GetInt32();
-        if (TryGetProp(obj, "batchVariationsPerStep", out v)) value.BatchVariationsPerStep = v.GetInt32();
-        if (TryGetProp(obj, "fileNamePrefix", out v))
-            value.FileNamePrefix = v.GetString() ?? throw new ArgumentException("fileNamePrefix must not be null.");
+        ValidateSingleShotExport(obj);
         return value;
     }
 
@@ -131,69 +201,4 @@ public static class InverseSceneJsonCodec
         return document;
     }
 
-    public static Dictionary<string, object> BuildInverseResponse(CompiledInversePlan compiled,
-        RenderResult result, InverseResolvedConfig resolved, InverseSceneDocument? document,
-        string outputPath, string? physsePath, bool includeDerivedSummary, bool isSilent, bool clipped)
-    {
-        var response = new Dictionary<string, object>
-        {
-            ["name"] = compiled.Scene.Name, ["outputPath"] = outputPath,
-            // Preserve explicit JSON null even when McpResultOptions omits CLR nulls.
-            ["physsePath"] = physsePath is null ? JsonSerializer.SerializeToElement<string?>(null) : physsePath,
-            ["durationSec"] = Math.Round(result.DurationSec, 4),
-            ["impactCount"] = compiled.Impacts.Count, ["slideCount"] = compiled.Slides.Count,
-            ["fractureCount"] = compiled.Fractures.Count, ["rollingCount"] = compiled.Rolls.Count,
-            ["rotaryRatchetCount"] = compiled.RotaryRatchets.Count,
-            ["elasticRingCount"] = compiled.ElasticRings.Count,
-            ["sheetDeformationCount"] = compiled.SheetDeformations.Count,
-            ["fluidPourCount"] = compiled.FluidPours.Count, ["fluidImpactCount"] = compiled.FluidImpacts.Count,
-            ["airflowCount"] = compiled.Airflows.Count, ["combustionCount"] = compiled.Combustions.Count,
-            ["isSilent"] = isSilent, ["clipped"] = clipped, ["wasSoftLimited"] = result.WasSoftLimited,
-            ["diagnosticNotes"] = result.InverseDiagnostics?.Notes ?? new List<string>(),
-            ["resolvedConfig"] = new
-            {
-                sampleRate = resolved.SampleRate, wasSampleRateClamped = resolved.WasSampleRateClamped,
-                durationSec = resolved.DurationSec, wasDurationClamped = resolved.WasDurationClamped,
-                channels = resolved.Channels, bitDepth = resolved.BitDepth.ToString(),
-                bitDepthOverriddenByTopLevel = resolved.BitDepthOverriddenByTopLevel,
-                autoNormalize = resolved.AutoNormalize, outputGainDb = resolved.OutputGainDb,
-                trimSilence = resolved.TrimSilence, enableReverb = resolved.EnableReverb,
-                seed = resolved.Seed, modelVersion = InversePhysicsContract.ModelVersion
-            }
-        };
-        if (result.InverseDiagnostics is { } diagnostics)
-        {
-            double peakDb = 20.0 * Math.Log10(diagnostics.PrePostPeakLinear);
-            response["signalHealth"] = new
-            {
-                prePostPeakDb = double.IsFinite(peakDb) ? peakDb : -180.0,
-                nonFiniteCount = diagnostics.PrePostNonFiniteCount,
-                maxLimiterAttenuationDb = diagnostics.MaxLimiterAttenuationDb,
-                soundingEventCount = diagnostics.SoundingEventCount, skippedEventCount = diagnostics.SkippedEventCount
-            };
-        }
-        if (document?.CompanionPreview is { } preview)
-            response["companionPreview"] = new
-            {
-                isApproximatePreview = preview.IsApproximatePreview, totalPlannedLayers = preview.TotalPlannedLayers,
-                emittedPreviewLayers = preview.EmittedPreviewLayers, truncatedLayerCount = preview.TruncatedLayerCount,
-                omittedFeatures = preview.OmittedFeatures, notice = preview.Notice
-            };
-        if (includeDerivedSummary)
-        {
-            var derivedParts = new List<object>(compiled.Scene.Parts.Count);
-            foreach (var part in compiled.Scene.Parts)
-            {
-                DerivedPartPhysics derived = compiled.PartsById[part.Id];
-                derivedParts.Add(new
-                {
-                    massKg = derived.MassKg, isHollow = derived.IsHollow, panelFreqXzHz = derived.PanelFreqXzHz,
-                    enclosedAirSpringFreqHz = derived.EnclosedAirSpringFreqHz,
-                    derivedSupportDecayMs = derived.DerivedSupportDecayMs
-                });
-            }
-            response["derivedParts"] = derivedParts;
-        }
-        return response;
-    }
 }

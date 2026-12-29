@@ -552,13 +552,18 @@ namespace PhysSE.Core
                     grainSmooth += grainAtk * (grainTarget - grainSmooth);
 
                     double speedRatio = Math.Min(vNow, 12.0) / 2.2;
-                    double continuousBump = (hVal * 0.42 * roughExcite + slopeVal * 0.10 * roughExcite + Math.Max(0.0, macroBump) * uneven * 0.95)
-                                          * Math.Pow(Math.Max(0.0, speedRatio), endSpeedMs >= 0f ? 0.90 : 1.35) * eccentricity;
-
-                    // 球体接触パッチによる2次ローパスフィルタ（高域のザラザラ摩擦スクレープ成分を物理的に遮断）
                     double fcPatch = endSpeedMs >= 0f
                         ? MathEx.Clamp((float)((Math.Max(0.12, vNow) / patchLen) * (0.95 + 1.45 * avgRough)), 95.0f, fcPatchMax)
                         : MathEx.Clamp((float)((vNow / patchLen) * (0.95 + 1.45 * avgRough)), 75.0f, fcPatchMax);
+                    // Inverse のみ接触パッチ内の微細アスペリティを補い、既存経路の乱数列・演算を維持する。
+                    double microBwNorm = endSpeedMs >= 0f ? Math.Sqrt(sampleRate / (2.0 * Math.PI * Math.Max(30.0, fcPatch))) : 0.0;
+                    double microAsperity = endSpeedMs >= 0f ? (rng.NextFloat() * 2.0 - 1.0) * 0.18 * roughExcite * microBwNorm : 0.0;
+                    double continuousBump = (endSpeedMs >= 0f
+                                            ? hVal * 0.42 * roughExcite + slopeVal * 0.10 * roughExcite + Math.Max(0.0, macroBump) * uneven * 0.95 + microAsperity
+                                            : hVal * 0.42 * roughExcite + slopeVal * 0.10 * roughExcite + Math.Max(0.0, macroBump) * uneven * 0.95)
+                                          * Math.Pow(Math.Max(0.0, speedRatio), endSpeedMs >= 0f ? 0.90 : 1.35) * eccentricity;
+
+                    // 球体接触パッチによる2次ローパスフィルタ（高域のザラザラ摩擦スクレープ成分を物理的に遮断）
                     double alphaLp = 1.0 - Math.Exp(-2.0 * Math.PI * fcPatch * dtSample);
                     double fRaw = (continuousBump * 0.72 + grainSmooth * 1.45) * forceScale;
                     lpForce1 += alphaLp * (fRaw - lpForce1);

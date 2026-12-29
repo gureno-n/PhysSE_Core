@@ -11,18 +11,18 @@ namespace PhysSE.Core
             var plan = new CompiledInversePlan { Scene = spec };
             foreach (var part in spec.Parts)
                 plan.PartsById[part.Id] = DerivedPartPhysics.Derive(part, spec.Microphone);
-            var rng = new DeterministicRng(spec.Seed ^ 0x5E2D91A3);
+            var seedTracker = new InverseEventSeedTracker();
 
             InverseMechanismCompiler.CompileHingedClosures(spec, plan);
-            InverseMechanismCompiler.CompileLinearSlides(spec, plan, rng);
+            InverseMechanismCompiler.CompileLinearSlides(spec, plan, seedTracker);
             InverseMechanismCompiler.CompileCamSnaps(spec, plan);
-            InverseImpactCompiler.CompileFreeImpacts(spec, plan, rng);
+            InverseImpactCompiler.CompileFreeImpacts(spec, plan, seedTracker);
             InverseImpactCompiler.CompileRolling(spec, plan);
-            InverseMechanismTimingCompiler.CompileRotaryRatchets(spec, plan, rng);
-            InverseMechanismTimingCompiler.CompileThreadedRotations(spec, plan, rng);
+            InverseMechanismTimingCompiler.CompileRotaryRatchets(spec, plan, seedTracker);
+            InverseMechanismTimingCompiler.CompileThreadedRotations(spec, plan, seedTracker);
             InverseMechanismTimingCompiler.CompileElasticReleases(spec, plan);
-            InverseSheetFluidCompiler.CompileSheetDeformations(spec, plan, rng);
-            InverseSheetFluidCompiler.CompileFluidInteractions(spec, plan, rng);
+            InverseSheetFluidCompiler.CompileSheetDeformations(spec, plan, seedTracker);
+            InverseSheetFluidCompiler.CompileFluidInteractions(spec, plan);
             InverseAirCombustionCompiler.CompileAirflows(spec, plan);
             InverseAirCombustionCompiler.CompileCombustion(spec, plan);
 

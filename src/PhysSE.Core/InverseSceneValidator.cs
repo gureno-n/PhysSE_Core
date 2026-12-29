@@ -69,8 +69,8 @@ namespace PhysSE.Core
             CheckRatio(spec.Room.FloorRoughness, nameof(spec.Room.FloorRoughness));
             CheckRatio(spec.Room.FloorUnevenness, nameof(spec.Room.FloorUnevenness));
             RequireObject(spec.Export, nameof(spec.Export));
-            if (spec.Export.SampleRate <= 0 || spec.Export.BatchVelocitySteps <= 0 || spec.Export.BatchVariationsPerStep <= 0)
-                throw new ArgumentException("Export counts and sample rate must be positive.", nameof(spec.Export));
+            if (spec.Export.SampleRate <= 0)
+                throw new ArgumentException("Export sample rate must be positive.", nameof(spec.Export));
             CheckEnum(spec.Export.BitDepth, nameof(spec.Export.BitDepth));
             CheckEnum(spec.Export.UsagePreset, nameof(spec.Export.UsagePreset));
             CheckFinite(spec.Export.TargetPeakDb, nameof(spec.Export.TargetPeakDb));

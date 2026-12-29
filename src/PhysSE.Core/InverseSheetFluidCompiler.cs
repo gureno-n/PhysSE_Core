@@ -3,7 +3,7 @@ namespace PhysSE.Core
 {
     internal static class InverseSheetFluidCompiler
     {
-        internal static void CompileSheetDeformations(InverseSceneSpec spec, CompiledInversePlan plan, DeterministicRng rng)
+        internal static void CompileSheetDeformations(InverseSceneSpec spec, CompiledInversePlan plan, InverseEventSeedTracker seedTracker)
         {
             foreach (var s in spec.SheetDeformations)
             {
@@ -57,6 +57,7 @@ namespace PhysSE.Core
                     NormalContactForceN = s.NormalContactForceN, TearingSpeedMs = s.TearingSpeedMs,
                     CycleCount = s.CycleCount, DerivedPaperParams = paperParams
                 };
+                var rng = new DeterministicRng(seedTracker.NextSeed(InverseEventSeed.ForSheetDeformationSpec(spec.Seed, s)));
                 float kappaCrit = 2.5f / Math.Max(0.04f, lenM);
                 int snaps = s.BucklingSnapCount > 0 ? MathEx.Clamp(s.BucklingSnapCount, 1, 32)
                     : (s.CurvatureChangePerM > kappaCrit
@@ -98,7 +99,7 @@ namespace PhysSE.Core
                 }
             }
         }
-        internal static void CompileFluidInteractions(InverseSceneSpec spec, CompiledInversePlan plan, DeterministicRng rng)
+        internal static void CompileFluidInteractions(InverseSceneSpec spec, CompiledInversePlan plan)
         {
             foreach (var s in spec.FluidInteractions)
             {
